@@ -456,7 +456,7 @@ public static class Aarch64JumpTableResolver
             || !TryGetDirectTarget(gotAdrp, out var gotPageAddress)
             || (gotPageAddress.Value & 0xFFFUL) != 0
             || !TryGetExternalGotLoad(gotLoad, gotPageRegister, out var gotPointerRegister, out var gotOffset)
-            || !TryGetExternalIndexedSignedLoad(
+            || !TryGetIndexedSignedLoad(
                 indexedLoad,
                 out var indexedBaseRegister,
                 out var indexRegister,
@@ -953,7 +953,7 @@ public static class Aarch64JumpTableResolver
         return true;
     }
 
-    private static bool TryGetExternalIndexedSignedLoad(
+    private static bool TryGetIndexedSignedLoad(
         Aarch64Instruction instruction,
         out Aarch64RegisterView baseRegister,
         out Aarch64RegisterView indexRegister,
@@ -1279,10 +1279,210 @@ public static class Aarch64JumpTableResolver
             .ToArray());
         hasObservedAdditionalOwner = facts
             .Where(reference => !reference.IsSelectedFunction)
-            .GroupBy(reference => (reference.OwnerFunctionName, reference.OwnerFunctionStart, reference.OwnerFunctionSize))
-            .Any(group => group.Any(reference => reference.RelocationType is
-                    ElfConstants.RArm64AdrPrelPgHi21 or ElfConstants.RArm64AdrPrelPgHi21Nc)
-                && group.Any(reference => reference.RelocationType == ElfConstants.RArm64AddAbsLo12Nc));
+            .GroupBy(reference => (
+                Name: reference.OwnerFunctionName,
+                Start: reference.OwnerFunctionStart,
+                Size: reference.OwnerFunctionSize,
+                SectionIndex: reference.OwnerFunctionSectionIndex))
+            .Any(group =>
+            {
+                var owners = file.FunctionSymbols
+                    .Where(function => function.Name == group.Key.Name
+                        && function.Value == group.Key.Start
+                        && function.Size == group.Key.Size
+                        && function.SectionIndex == group.Key.SectionIndex)
+                    .GroupBy(function => (function.Name, function.Value, function.Size, function.SectionIndex))
+                    .Select(ownerGroup => ownerGroup.First())
+                    .ToArray();
+                return owners.Length == 1
+                    && HasValidatedAdditionalTableRead(file, owners[0], tableAddress, tableSize, group.ToArray());
+            });
+    }
+
+    private static bool HasValidatedAdditionalTableRead(
+        ElfFile file,
+        ElfFunctionSymbol owner,
+        ulong tableAddress,
+        ulong tableSize,
+        IReadOnlyList<Aarch64JumpTableOwnerReference> ownerRows)
+    {
+        if (ownerRows.Count != 2
+            || owner.Size < 3 * InstructionSize
+            || owner.Value % InstructionSize != 0
+            || owner.Size % InstructionSize != 0
+            || !owner.TryGetEnd(out var ownerEnd)
+            || ownerRows.Any(reference => reference.IsSelectedFunction
+                || reference.OwnerFunctionName != owner.Name
+                || reference.OwnerFunctionStart != owner.Value
+                || reference.OwnerFunctionSize != owner.Size
+                || reference.OwnerFunctionSectionIndex != owner.SectionIndex))
+        {
+            return false;
+        }
+
+        var pageRows = ownerRows.Where(reference => reference.RelocationType is
+                ElfConstants.RArm64AdrPrelPgHi21 or ElfConstants.RArm64AdrPrelPgHi21Nc)
+            .ToArray();
+        var addRows = ownerRows.Where(reference =>
+            reference.RelocationType == ElfConstants.RArm64AddAbsLo12Nc).ToArray();
+        if (pageRows.Length != 1
+            || addRows.Length != 1
+            || pageRows[0].SymbolTableSectionIndex != addRows[0].SymbolTableSectionIndex
+            || pageRows[0].SymbolIndex != addRows[0].SymbolIndex
+            || pageRows[0].SymbolName != addRows[0].SymbolName
+            || pageRows[0].SymbolSectionIndex != addRows[0].SymbolSectionIndex
+            || pageRows[0].SymbolValue != addRows[0].SymbolValue
+            || pageRows[0].SymbolSize != addRows[0].SymbolSize
+            || pageRows[0].TargetSectionIndex != addRows[0].TargetSectionIndex
+            || !TryAdd(pageRows[0].InstructionAddress, InstructionSize, out var addAddress)
+            || addRows[0].InstructionAddress != addAddress
+            || !TryAdd(addAddress, InstructionSize, out var loadAddress)
+            || pageRows[0].InstructionAddress < owner.Value
+            || loadAddress < owner.Value
+            || pageRows[0].InstructionAddress >= ownerEnd
+            || InstructionSize > ownerEnd - pageRows[0].InstructionAddress
+            || loadAddress >= ownerEnd
+            || InstructionSize > ownerEnd - loadAddress
+            || owner.SectionIndex == 0
+            || owner.SectionIndex == ElfConstants.ShnXindex)
+        {
+            return false;
+        }
+
+        var ownerSections = ownerRows
+            .Select(reference => (
+                SectionIndex: reference.OwnerFunctionSectionIndex,
+                Section: reference.OwnerFunctionSection))
+            .Distinct()
+            .ToArray();
+        if (ownerSections.Length != 1
+            || ownerSections[0].SectionIndex != owner.SectionIndex
+            || ownerSections[0].Section.Type == ElfConstants.ShtNobits
+            || (ownerSections[0].Section.Flags & ElfConstants.ShfExecInstr) == 0
+            || ownerSections[0].Section.Address > owner.Value
+            || owner.Value - ownerSections[0].Section.Address
+                > ownerSections[0].Section.Size
+            || owner.Size > ownerSections[0].Section.Size
+                - (owner.Value - ownerSections[0].Section.Address))
+        {
+            return false;
+        }
+
+        var executableSegments = file.LoadMap.Segments
+            .Where(segment => segment.IsExecutable
+                && segment.ContainsVirtualAddress(owner.Value, owner.Size))
+            .ToArray();
+        if (executableSegments.Length != 1)
+        {
+            return false;
+        }
+
+        var ownerSegment = executableSegments[0];
+        var ownerDelta = owner.Value - ownerSegment.VirtualAddress;
+        if (!TryAdd(ownerSegment.FileOffset, ownerDelta, out var ownerFileOffset)
+            || !ownerSegment.ContainsFileOffset(ownerFileOffset, owner.Size)
+            || ownerFileOffset > (ulong)file.Bytes.Length
+            || owner.Size > (ulong)file.Bytes.Length - ownerFileOffset
+            || ownerFileOffset > int.MaxValue)
+        {
+            return false;
+        }
+
+        if (tableSize == 0
+            || tableSize % sizeof(int) != 0
+            || tableAddress % sizeof(int) != 0)
+        {
+            return false;
+        }
+
+        var tableMappings = 0;
+        foreach (var segment in file.LoadMap.Segments)
+        {
+            if (!segment.ContainsVirtualAddress(tableAddress, tableSize))
+            {
+                continue;
+            }
+
+            var tableDelta = tableAddress - segment.VirtualAddress;
+            if (!TryAdd(segment.FileOffset, tableDelta, out var tableFileOffset)
+                || !segment.ContainsFileOffset(tableFileOffset, tableSize)
+                || tableFileOffset > (ulong)file.Bytes.Length
+                || tableSize > (ulong)file.Bytes.Length - tableFileOffset)
+            {
+                continue;
+            }
+
+            tableMappings++;
+        }
+
+        if (tableMappings != 1)
+        {
+            return false;
+        }
+
+        var decoder = new AsmStoneAdapter();
+        if (!TryDecodeOwnerInstruction(pageRows[0].InstructionAddress, out var adrp)
+            || !TryDecodeOwnerInstruction(addAddress, out var add)
+            || !TryDecodeOwnerInstruction(loadAddress, out var load)
+            || !string.Equals(adrp!.Mnemonic, "adrp", StringComparison.OrdinalIgnoreCase)
+            || !TryGetDirectTarget(adrp, out var pageAddress)
+            || pageAddress.Value != (tableAddress & ~0xFFFUL)
+            || !TryGetOutputRegister(adrp, out var tableBaseRegister)
+            || tableBaseRegister.Width != 64
+            || !string.Equals(add!.Mnemonic, "add", StringComparison.OrdinalIgnoreCase)
+            || !TryGetImmediateAdd(add, tableBaseRegister, out var tableLow12)
+            || tableLow12 != (tableAddress & 0xFFFUL)
+            // R_AARCH64_ADD_ABS_LO12_NC supplies the unshifted low 12 bits.
+            || (add.Encoding & (1u << 22)) != 0
+            || !TryGetOutputRegister(add, out var addOutputRegister)
+            || addOutputRegister != tableBaseRegister
+            || pageAddress.Value > ulong.MaxValue - tableLow12
+            || pageAddress.Value + tableLow12 != tableAddress
+            || !TryGetIndexedSignedLoad(
+                load!,
+                out var loadBaseRegister,
+                out _,
+                out _,
+                out _)
+            || loadBaseRegister != tableBaseRegister)
+        {
+            return false;
+        }
+
+        return true;
+
+        bool TryDecodeOwnerInstruction(ulong address, out Aarch64Instruction? instruction)
+        {
+            instruction = null;
+            if (address < owner.Value
+                || address >= ownerEnd
+                || InstructionSize > ownerEnd - address)
+            {
+                return false;
+            }
+
+            var instructionDelta = address - owner.Value;
+            if (instructionDelta > owner.Size
+                || InstructionSize > owner.Size - instructionDelta
+                || !TryAdd(ownerFileOffset, instructionDelta, out var instructionFileOffset)
+                || instructionFileOffset > int.MaxValue
+                || instructionFileOffset > (ulong)file.Bytes.Length
+                || InstructionSize > (ulong)file.Bytes.Length - instructionFileOffset)
+            {
+                return false;
+            }
+
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)instructionFileOffset), sizeof(uint)));
+            var decoded = decoder.Decode(encoding, address);
+            if (!decoded.IsSuccess)
+            {
+                return false;
+            }
+
+            instruction = decoded.Instruction;
+            return true;
+        }
     }
 
     private static bool TryGetValidatedOwnerSection(

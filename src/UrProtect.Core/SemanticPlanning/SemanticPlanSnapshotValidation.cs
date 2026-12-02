@@ -793,14 +793,6 @@ public static partial class SemanticPlanSnapshotCodec
                         "A table cannot be classified shared without one retained additional owner's ADRP/ADD relocation pair.",
                         jumpTable.TableRange.FileOffset.Value);
                 }
-                if (jumpTable.Ownership == SemanticJumpTableOwnership.Ambiguous && hasSharedOwnerProof)
-                {
-                    diagnostics.Error(
-                        DiagnosticCode.SemanticPlanSnapshotMalformed,
-                        "Positive additional-owner relocation evidence cannot be downgraded to ambiguous ownership.",
-                        jumpTable.TableRange.FileOffset.Value);
-                }
-
                 break;
             case SemanticCfiEffectExtension cfi:
                 ValidateEntityId(cfi.SourceIdentity, "CFI source identity", diagnostics);
