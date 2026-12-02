@@ -42,9 +42,10 @@ public sealed class SharedJumpTableOwnerWorkflowTests
             .Distinct()
             .Count());
 
-        var repeatedOwner = Assert.Single(owners.Where(owner => !owner.IsSelectedFunction)
-            .GroupBy(owner => owner.OwnerFunctionStart)
-            .Where(group => group.Count() == 4));
+        var repeatedOwner = Assert.Single(
+            owners.Where(owner => !owner.IsSelectedFunction)
+                .GroupBy(owner => owner.OwnerFunctionStart),
+            group => group.Count() == 4);
         Assert.Equal(2, repeatedOwner.Count(owner => owner.RelocationType is
             ElfConstants.RArm64AdrPrelPgHi21 or ElfConstants.RArm64AdrPrelPgHi21Nc));
         Assert.Equal(2, repeatedOwner.Count(owner =>
