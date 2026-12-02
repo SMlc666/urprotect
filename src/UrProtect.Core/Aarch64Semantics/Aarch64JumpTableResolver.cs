@@ -1221,6 +1221,11 @@ public static class Aarch64JumpTableResolver
                     tableSize))
             .ToArray();
         var facts = new List<Aarch64JumpTableOwnerReference>();
+        var ownersByIdentity = new Dictionary<(
+            string Name,
+            ulong Start,
+            ulong Size,
+            uint SectionIndex), ElfFunctionSymbol>();
         foreach (var relocation in matchingRows)
         {
             var ownerFunctions = file.FunctionSymbols
@@ -1246,6 +1251,9 @@ public static class Aarch64JumpTableResolver
             }
 
             var owner = ownerFunctions[0];
+            ownersByIdentity.TryAdd(
+                (owner.Name, owner.Value, owner.Size, owner.SectionIndex),
+                owner);
             facts.Add(new Aarch64JumpTableOwnerReference(
                 relocation.Relocation.Offset,
                 relocation.RelocationSectionIndex,
@@ -1286,16 +1294,8 @@ public static class Aarch64JumpTableResolver
                 SectionIndex: reference.OwnerFunctionSectionIndex))
             .Any(group =>
             {
-                var owners = file.FunctionSymbols
-                    .Where(function => function.Name == group.Key.Name
-                        && function.Value == group.Key.Start
-                        && function.Size == group.Key.Size
-                        && function.SectionIndex == group.Key.SectionIndex)
-                    .GroupBy(function => (function.Name, function.Value, function.Size, function.SectionIndex))
-                    .Select(ownerGroup => ownerGroup.First())
-                    .ToArray();
-                return owners.Length == 1
-                    && HasValidatedAdditionalTableRead(file, owners[0], tableAddress, tableSize, group.ToArray());
+                return ownersByIdentity.TryGetValue(group.Key, out var owner)
+                    && HasValidatedAdditionalTableRead(file, owner, tableAddress, tableSize, group.ToArray());
             });
     }
 
@@ -1373,6 +1373,30 @@ public static class Aarch64JumpTableResolver
                 && segment.ContainsVirtualAddress(owner.Value, owner.Size))
             .ToArray();
         if (executableSegments.Length != 1)
+        {
+            return false;
+        }
+
+        var overlappingExecutableMappings = 0;
+        foreach (var segment in file.LoadMap.Segments)
+        {
+            if (!segment.IsExecutable || segment.FileSize == 0)
+            {
+                continue;
+            }
+
+            if (!TryAdd(segment.VirtualAddress, segment.FileSize, out var segmentFileBackedEnd))
+            {
+                return false;
+            }
+
+            if (segment.VirtualAddress < ownerEnd && owner.Value < segmentFileBackedEnd)
+            {
+                overlappingExecutableMappings++;
+            }
+        }
+
+        if (overlappingExecutableMappings != 1)
         {
             return false;
         }
