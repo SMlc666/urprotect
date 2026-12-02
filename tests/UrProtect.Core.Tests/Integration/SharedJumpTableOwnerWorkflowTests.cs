@@ -309,6 +309,67 @@ public sealed class SharedJumpTableOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void AdditionalOwnerWithoutUniqueExecutableFileMappingRemainsAmbiguous()
+    {
+        var source = ReadSource();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var observer = Assert.Single(file.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_observer");
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(observer.Value),
+            observer.Size,
+            out var observerFileOffset));
+
+        var duplicateHeaderOffset = checked(file.Header.ProgramHeaderOffset
+            + ((ulong)file.Header.ProgramHeaderCount - 1) * file.Header.ProgramHeaderEntrySize);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.Type), sizeof(uint)),
+            ElfConstants.PtLoad);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.Flags), sizeof(uint)),
+            ElfConstants.PfR | ElfConstants.PfX);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.FileOffset), sizeof(ulong)),
+            observerFileOffset.Value);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.VirtualAddress), sizeof(ulong)),
+            observer.Value);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.PhysicalAddress), sizeof(ulong)),
+            observer.Value);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.FileSize), sizeof(ulong)),
+            observer.Size);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.MemorySize), sizeof(ulong)),
+            observer.Size);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)duplicateHeaderOffset + ElfProgramHeaderOffsets.Alignment), sizeof(ulong)),
+            sizeof(uint));
+
+        var duplicateParse = ElfParser.Parse(source);
+        Assert.True(duplicateParse.IsSuccess, string.Join(Environment.NewLine, duplicateParse.Diagnostics));
+        Assert.Equal(2, duplicateParse.File!.LoadMap.Segments.Count(segment => segment.IsExecutable
+            && segment.ContainsVirtualAddress(observer.Value, observer.Size)));
+        var selected = Assert.Single(duplicateParse.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_entry");
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.Equal(4, table.OwnerReferences.Count);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SectionMismatchedShInfoDiscardsTheCompleteSharedOwnerProof()
     {
         var source = ReadSource();
