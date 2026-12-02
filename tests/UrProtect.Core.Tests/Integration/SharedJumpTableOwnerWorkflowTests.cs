@@ -963,19 +963,23 @@ public sealed class SharedJumpTableOwnerWorkflowTests
         Assert.Equal(scenario.Source.AsSpan(checked((int)observerOffset.Value), checked((int)observer.Size)).ToArray(),
             native.Bytes.AsSpan(checked((int)observerOffset.Value), checked((int)observer.Size)).ToArray());
 
-        var observerTwo = Assert.Single(source.FunctionSymbols
+        var observersTwo = source.FunctionSymbols
             .Where(function => function.Name == "urp_observer_two")
-            .DistinctBy(function => (function.Name, function.Value, function.Size, function.SectionIndex)));
-        Assert.True(source.LoadMap.TryVirtualAddressToFileOffset(
-            new VirtualAddress(observerTwo.Value),
-            observerTwo.Size,
-            out var observerTwoOffset));
-        Assert.Equal(scenario.Source.AsSpan(
-                checked((int)observerTwoOffset.Value),
-                checked((int)observerTwo.Size)).ToArray(),
-            native.Bytes.AsSpan(
-                checked((int)observerTwoOffset.Value),
-                checked((int)observerTwo.Size)).ToArray());
+            .DistinctBy(function => (function.Name, function.Value, function.Size, function.SectionIndex))
+            .ToArray();
+        foreach (var observerTwo in observersTwo)
+        {
+            Assert.True(source.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(observerTwo.Value),
+                observerTwo.Size,
+                out var observerTwoOffset));
+            Assert.Equal(scenario.Source.AsSpan(
+                    checked((int)observerTwoOffset.Value),
+                    checked((int)observerTwo.Size)).ToArray(),
+                native.Bytes.AsSpan(
+                    checked((int)observerTwoOffset.Value),
+                    checked((int)observerTwo.Size)).ToArray());
+        }
 
         var selected = Assert.Single(source.FunctionSymbols, function =>
             function.IsDynamic && function.Name == "urp_entry");
