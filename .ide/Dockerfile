@@ -26,10 +26,13 @@ RUN apt-get update \
   && rm -rf /var/lib/apt/lists/*
 
 # code-server in the image -> CNB starts the dev environment in
-# single-container mode (recommended). Extensions: CNB welcome + C# + YAML.
+# single-container mode (recommended). Extensions: CNB welcome + YAML.
+# Note: ms-dotnettools.csharp is deliberately NOT installed here — Microsoft
+# does not publish it to the Open VSX registry that code-server uses, so the
+# install fails and takes the whole image build down with it. For C# support,
+# install it from inside the IDE, or use Rider via JetBrains Gateway.
 RUN curl -fsSL https://code-server.dev/install.sh | sh \
   && code-server --install-extension cnbcool.cnb-welcome \
-  && code-server --install-extension ms-dotnettools.csharp \
   && code-server --install-extension redhat.vscode-yaml \
   && echo done
 

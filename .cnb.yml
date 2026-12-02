@@ -7,10 +7,11 @@ $:
         tags: cnb:arch:arm64:v8
         cpus: 8
       docker:
-        # Custom environment from .ide/Dockerfile (pinned .NET SDK 8.0.424 arm64);
-        # the default CNB dev image is only a fallback if that build fails.
+        # Custom environment from .ide/Dockerfile (pinned .NET SDK 8.0.424 arm64).
+        # No fallback image on purpose: if the Dockerfile build breaks, the
+        # launch must fail loudly instead of silently opening the default
+        # image without the pinned toolchain.
         build: .ide/Dockerfile
-        image: cnbcool/default-dev-env:latest
         volumes:
           # Dependency caches survive across dev sessions (copy-on-write).
           # Note: .gitignore'd workspace files are not part of CNB's code
