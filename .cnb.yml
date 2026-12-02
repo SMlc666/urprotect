@@ -1,0 +1,25 @@
+# CNB is used only for cloud development environments.
+# CI stays on GitHub Actions; no build pipelines are defined here on purpose.
+$:
+  vscode:
+    - runner:
+        # Native ARM64 dev machine: 8 cores / 16 GiB.
+        tags: cnb:arch:arm64:v8
+        cpus: 8
+      docker:
+        # Custom environment from .ide/Dockerfile (pinned .NET SDK 8.0.424 arm64);
+        # the default CNB dev image is only a fallback if that build fails.
+        build: .ide/Dockerfile
+        image: cnbcool/default-dev-env:latest
+        volumes:
+          # Dependency caches survive across dev sessions (copy-on-write).
+          # Note: .gitignore'd workspace files are not part of CNB's code
+          # backup, so these volumes are what keep restores fast.
+          - /root/.nuget/packages:copy-on-write
+          - /root/.cache/pip:copy-on-write
+      services:
+        - vscode
+        - docker
+      stages:
+        - name: restore dotnet dependencies
+          script: dotnet restore UrProtect.sln

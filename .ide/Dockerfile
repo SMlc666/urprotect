@@ -1,0 +1,37 @@
+# CNB cloud dev environment for urprotect.
+# Base is the official .NET SDK image pinned to the exact version global.json
+# requires (8.0.424, rollForward disabled). The image is multi-arch; on an
+# arm64 node (see .cnb.yml runner.tags) the arm64 variant is used, so dotnet,
+# the native toolchain and the produced AArch64 binaries all run natively.
+FROM mcr.microsoft.com/dotnet/sdk:8.0.424
+
+# Toolchain the repo's scripts and native builds expect
+# (scripts/package-release.sh and scripts/install-runtime-musl-toolchain.sh
+# check for: dotnet file git make python3 readelf sha256sum tar, plus gcc/ar/ld/sudo),
+# plus openssh-server so local VS Code / Cursor / JetBrains can use Remote-SSH.
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends \
+    build-essential \
+    binutils \
+    file \
+    git \
+    wget \
+    unzip \
+    curl \
+    ca-certificates \
+    python3 \
+    python3-pip \
+    sudo \
+    openssh-server \
+  && rm -rf /var/lib/apt/lists/*
+
+# code-server in the image -> CNB starts the dev environment in
+# single-container mode (recommended). Extensions: CNB welcome + C# + YAML.
+RUN curl -fsSL https://code-server.dev/install.sh | sh \
+  && code-server --install-extension cnbcool.cnb-welcome \
+  && code-server --install-extension ms-dotnettools.csharp \
+  && code-server --install-extension redhat.vscode-yaml \
+  && echo done
+
+ENV LANG=C.UTF-8
+ENV LANGUAGE=C.UTF-8
