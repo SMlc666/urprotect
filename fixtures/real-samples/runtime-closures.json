@@ -15,8 +15,8 @@
     "musl": {
       "family": "alpine-v3.22-main-aarch64",
       "packageIndexUrl": "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz",
-      "packageIndexSha256": "e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb",
-      "registryObservationIndexSha256": "e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb",
+      "packageIndexSha256": "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798",
+      "registryObservationIndexSha256": "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798",
       "repositoryRoot": "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/",
       "loader": "/lib/ld-musl-aarch64.so.1",
       "archiveFormat": "apk",
