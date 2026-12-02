@@ -370,9 +370,9 @@ public sealed class SharedJumpTableOwnerWorkflowTests
         Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
         var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
         Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
         Assert.False(table.OwnerInventoryComplete);
         Assert.Equal(4, table.OwnerReferences.Count);
-        AssertUnselectedObserverDoesNotProveShared(source);
     }
 
     [Fact]
@@ -410,9 +410,9 @@ public sealed class SharedJumpTableOwnerWorkflowTests
         Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
         var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
         Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
         Assert.False(table.OwnerInventoryComplete);
         Assert.Equal(4, table.OwnerReferences.Count);
-        AssertUnselectedObserverDoesNotProveShared(source);
     }
 
     [Fact]
