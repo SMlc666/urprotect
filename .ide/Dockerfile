@@ -35,3 +35,8 @@ RUN curl -fsSL https://code-server.dev/install.sh | sh \
 
 ENV LANG=C.UTF-8
 ENV LANGUAGE=C.UTF-8
+
+# The SDK puts dotnet in /usr/share/dotnet, which is only on PATH via the
+# image's ENV. Shells that run with a sanitized environment (e.g. CNB stage
+# scripts) miss it, so link dotnet into the default PATH as well.
+RUN ln -sf /usr/share/dotnet/dotnet /usr/local/bin/dotnet
