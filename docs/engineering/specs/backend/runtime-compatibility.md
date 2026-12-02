@@ -906,6 +906,20 @@ typed selected-consumer companion at **9**, without changing these ordinals or
 the outer Protected Image ABI v1. Existing provider-only SPS6 bytes remain
 identical; the companion is not an edit to that record's wire grammar.
 
+For the scoped in-image signed-relative-32 shared-table case, a retained
+additional-owner ADRP/ADD relocation pair is not sufficient to classify the
+table `Shared`. One unselected owner must have a uniquely file-backed
+executable function range whose source bytes decode as adjacent ADRP and ADD
+instructions followed immediately by an indexed signed LDRSW using the same
+table base and `UXTW #2`; the ADRP/ADD must resolve to the exact source table
+address. Rehydration re-decodes this bounded source sequence and requires its
+derived ownership classification to match the snapshot before Native Image
+publication. A relocation pair may remain in an `Ambiguous` snapshot when the
+source read is absent or mismatched. With `OwnerInventoryComplete=false`, that
+absence proves neither `SelectedFunctionPrivate` nor a complete owner set, so
+the distinct `PF_R` copy fallback remains. This scoped check does not close
+`child.general-ownership` or promote runtime support.
+
 The provider reader is a bounded facts reader, not a provider loader. After
 rejecting raw input larger than 8 MiB and before hashing or parsing, it copies
 the caller input once into a private snapshot. SHA-256 pin verification, the

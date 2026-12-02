@@ -21,10 +21,18 @@ and demand-driven.
   have managed and/or native AArch64/glibc evidence as recorded in the
   [runtime compatibility contract](../../engineering/specs/backend/runtime-compatibility.md).
 - Managed `Ambiguous` fallback exists only for the bounded in-image signed-32
-  table with the exact selected ADRP/ADD reference when no validated extra-owner
-  pair is available. It clones to a distinct `PF_R` range, retargets the
-  selected consumer, and preserves the original and unselected/unknown refs.
-  This does not infer private ownership or establish runtime support.
+  table with the exact selected ADRP/ADD reference when no additional-owner
+  read passes source validation. It clones to a distinct `PF_R` range,
+  retargets the selected consumer, and preserves the original and
+  unselected/unknown refs. A retained relocation pair alone does not upgrade
+  this result to `Shared`.
+- In the scoped signed-relative-32 fixture, an unselected consumer is counted
+  as `Shared` only when one uniquely file-backed executable function range has
+  adjacent source ADRP/ADD instructions followed immediately by an indexed
+  signed LDRSW through the same table base with `UXTW #2`, and the decoded base
+  equals the source table address. Rehydration rederives this classification;
+  owner inventory remains incomplete and this does not infer privacy or
+  establish runtime support.
 - Runtime identity evidence checkers enforce unique file-backed and page-rounded
   `p_memsz` `PT_LOAD` ownership. With known bias, wrong-VA candidates are skipped
   before permission filtering; address-matching incompatible owners and
@@ -37,11 +45,12 @@ and demand-driven.
   for the exact signed-32 table/reference family; no broader ownership or
   runtime claim follows.
 - [ ] **open: child.general-ownership** — complete consumer-owner enumeration
-  and private-versus-shared inference beyond a validated additional-owner pair
-  are not established. Also unproven are other table encodings/instruction
-  chains, fully symbol-less selection, native metadata-missing variants, and
-  general indirect-call or runtime target-translation behavior. Absence of an
-  observed extra owner does not prove privacy.
+  and private-versus-shared inference beyond this one source-validated
+  additional-owner read are not established. Also unproven are other table
+  encodings/instruction chains, fully symbol-less selection, native
+  metadata-missing variants, and general indirect-call or runtime
+  target-translation behavior. Absence of an observed extra owner does not
+  prove privacy.
 - [x] **complete: child.cross-runtime-evidence** — Fresh full workflow run
   `40226790546` after the Bionic identity correction, pinned image-digest fix,
   NOBITS checker fix, artifact-root fix, and zero-file TLS parser fix passed
