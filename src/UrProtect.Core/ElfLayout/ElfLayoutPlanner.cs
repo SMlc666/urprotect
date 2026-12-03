@@ -181,7 +181,14 @@ public static class ElfLayoutPlanner
             var sourceHeaders = sourceFile.ProgramHeaders.ToArray();
             var plannedHeaders = sourceHeaders.ToList();
             var programHeaderCount = sourceHeaders.Length;
-            var segmentAlignment = options.SegmentAlignment;
+            var sourceLoadAlignment = sourceHeaders
+                .Where(header => header.Type == ElfConstants.PtLoad)
+                .Select(header => header.Alignment)
+                .DefaultIfEmpty(1UL)
+                .Max();
+            var segmentAlignment = Math.Max(
+                options.TargetPageSize,
+                Math.Max(options.SegmentAlignment, sourceLoadAlignment));
             var segmentFileStart = 0UL;
             var segmentVirtualStart = 0UL;
             var codeFileStart = 0UL;
@@ -247,7 +254,7 @@ public static class ElfLayoutPlanner
                 if (!TryGetAlignedPlacement(
                         sourceFile,
                         sourceLength,
-                        options,
+                        segmentAlignment,
                         out segmentFileStart,
                         out segmentVirtualStart,
                         diagnostics))
@@ -1365,11 +1372,14 @@ public static class ElfLayoutPlanner
             || options.MaximumEditCount > ElfLayoutLimits.DefaultMaximumEditCount
             || options.MaximumPaddingBytes > options.MaximumOutputBytes
             || options.SegmentAlignment == 0
+            || options.TargetPageSize == 0
             || options.CodeAlignment == 0
             || !IsPowerOfTwo(options.SegmentAlignment)
+            || !IsPowerOfTwo(options.TargetPageSize)
             || !IsPowerOfTwo(options.CodeAlignment)
             || !IsPowerOfTwo(options.MaximumAlignment)
             || options.SegmentAlignment > options.MaximumAlignment
+            || options.TargetPageSize > options.MaximumAlignment
             || options.CodeAlignment > options.MaximumAlignment
             || (options.RequestedStrategy is { } requested && !Enum.IsDefined(requested)))
         {
@@ -3591,14 +3601,14 @@ public static class ElfLayoutPlanner
     private static bool TryGetAlignedPlacement(
         ElfFile sourceFile,
         ulong sourceLength,
-        ElfLayoutOptions options,
+        ulong segmentAlignment,
         out ulong fileOffset,
         out ulong virtualAddress,
         DiagnosticBag diagnostics)
     {
         fileOffset = 0;
         virtualAddress = 0;
-        if (!TryAlignUp(sourceLength, options.SegmentAlignment, out fileOffset))
+        if (!TryAlignUp(sourceLength, segmentAlignment, out fileOffset))
         {
             diagnostics.Error(DiagnosticCode.AddressOverflow, "The generated file placement alignment overflowed.");
             return false;
@@ -3616,13 +3626,13 @@ public static class ElfLayoutPlanner
             highestVirtualEnd = Math.Max(highestVirtualEnd, end);
         }
 
-        if (!TryAlignUp(highestVirtualEnd, options.SegmentAlignment, out virtualAddress))
+        if (!TryAlignUp(highestVirtualEnd, segmentAlignment, out virtualAddress))
         {
             diagnostics.Error(DiagnosticCode.AddressOverflow, "The generated virtual placement alignment overflowed.");
             return false;
         }
 
-        if (fileOffset % options.SegmentAlignment != virtualAddress % options.SegmentAlignment)
+        if (fileOffset % segmentAlignment != virtualAddress % segmentAlignment)
         {
             diagnostics.Error(DiagnosticCode.InvalidAlignment, "The generated file and virtual placements are not congruent.");
             return false;
