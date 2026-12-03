@@ -750,6 +750,30 @@ request with both passes is normalized to
   wholly contained in exactly one executable `PT_LOAD`. Unsupported decode,
   unresolved indirect control flow, unsupported PC-relative semantics, and
   reserved-register conflicts are explicit per-function outcomes.
+- A per-function `outcome` classifies the reason for a planning result; it is
+  independent of plan success, diagnostics, and output publication. The
+  diagnostic remains an error for a rejected function, and classification does
+  not permit a partial or failed plan to publish protected output:
+  - `InvalidInput` means the selected input or function range does not satisfy
+    the protection request's structural preconditions; it is a hard stop.
+  - `ProvenUnsafe` means a specific verified invariant fails, such as a
+    resolved branch-table target outside an executable `PT_LOAD`; it is a hard
+    stop.
+  - `PassUnsupported` means the requested pass cannot safely handle the
+    function with its current implementation. It is not a claim that the ELF
+    itself is unsafe; until an explicit fallback policy exists, it remains a
+    hard failure for the current request.
+  - `CandidateNeedsValidation` means analysis lacks evidence for a safe
+    transformation, such as an unresolved indirect target. It is not a
+    successful candidate or a production-safety claim.
+  - `ValidationFailed` and `ValidatedWithinScope` are reserved for the later
+    independent validation lane. The latter must retain its tested inputs,
+    environment, checks, and known gaps; it is not a universal equivalence
+    proof.
+- The optional per-function outcome may be absent when planning did not produce
+  a function-scoped classification. It is omitted from JSON when absent. The
+  semantic snapshot codec continues to encode successful plans only; failure
+  classification travels through the function result and report.
 - `AsmStoneAdapter` is the only third-party boundary. Every register-
   permutation instruction is AsmStone decoded, re-encoded, and decoded again
   before emission. Project-owned IR retains semantic operands, implicit

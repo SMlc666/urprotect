@@ -14,6 +14,9 @@ public sealed class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
+    private static string? ProtectionOutcome(FunctionProtectionFunctionResult result) =>
+        result.Outcome?.ToString();
+
     private static ElfFunctionSymbol HostContextEntryFunction(ElfFile file, ulong? size = null) =>
         Assert.Single(file.FunctionSymbols, function =>
             function.IsDynamic
@@ -129,6 +132,7 @@ public sealed class FunctionProtectionTests
         Assert.Contains(
             result.Functions,
             function => function.Transformed && function.Function.Value == 0x1200);
+        Assert.All(result.Functions, function => Assert.Null(ProtectionOutcome(function)));
     }
 
     [Theory]
@@ -375,6 +379,28 @@ public sealed class FunctionProtectionTests
             result.Diagnostics,
             diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
                 && diagnostic.Message == "A signed relative jump-table entry resolves outside the selected function closure.");
+        Assert.Equal("PassUnsupported", ProtectionOutcome(Assert.Single(result.Functions)));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DirectBranchOutsideSelectedFunctionIsClassifiedAsPassUnsupported()
+    {
+        var source = ElfFixture.ExactIndirectBranchFunctionPie();
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(0x200, sizeof(uint)), 0x14000040u);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.AddressUnmapped
+            && diagnostic.Message.Contains("branch target outside its symbol range", StringComparison.Ordinal));
+        Assert.Equal("PassUnsupported", ProtectionOutcome(Assert.Single(result.Functions)));
     }
 
     [Fact]
@@ -405,6 +431,7 @@ public sealed class FunctionProtectionTests
         Assert.Equal(
             "A signed relative jump-table entry resolves outside an executable PT_LOAD range.",
             diagnostic.Message);
+        Assert.Equal("ProvenUnsafe", ProtectionOutcome(Assert.Single(result.Protection.Functions)));
     }
 
     [Fact]
@@ -423,6 +450,7 @@ public sealed class FunctionProtectionTests
         Assert.Contains(
             result.Diagnostics,
             diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+        Assert.Equal("CandidateNeedsValidation", ProtectionOutcome(Assert.Single(result.Functions)));
     }
 
     [Fact]
@@ -906,6 +934,33 @@ public sealed class FunctionProtectionTests
         Assert.Contains(
             result.Diagnostics,
             diagnostic => diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable);
+        Assert.Equal("PassUnsupported", ProtectionOutcome(Assert.Single(result.Functions)));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SelectedFunctionOutsideExecutableLoadIsClassifiedAsInvalidInput()
+    {
+        var source = ElfFixture.ExactIndirectBranchFunctionPie();
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(ElfFixture.SecondProgramHeaderOffset + 32, sizeof(ulong)),
+            sizeof(uint));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(ElfFixture.SecondProgramHeaderOffset + 40, sizeof(ulong)),
+            sizeof(uint));
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable
+            && diagnostic.IsError);
+        Assert.Equal("InvalidInput", ProtectionOutcome(Assert.Single(result.Functions)));
     }
 
     [Fact]
