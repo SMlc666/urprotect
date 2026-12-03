@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,10 +38,18 @@ from real_sample_schema import (
     RUNNER_PREFLIGHT_ENVIRONMENT_OUTCOME,
     RUNNER_PREFLIGHT_OUTCOMES,
     STATIC_RESULTS,
+    TIERS,
     required_execution_policy_errors,
     validate_bionic_node_result,
     validate_isolation_result,
     validate_runner_preflight,
+)
+from real_sample_symbol_inventory import (
+    DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS,
+    MAX_SYMBOL_INVENTORY_OUTPUT_BYTES,
+    MAX_SYMBOL_INVENTORY_RECORDS,
+    TABLE_INDEX_SELECTOR as PROTECTION_SELECTOR_ID,
+    validate_protection_selectors,
 )
 REQUIRED_FILES = (
     "source.txt",
@@ -94,7 +103,664 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="reviewed feature dispositions; defaults beside the manifest",
     )
+    parser.add_argument(
+        "--protection-policy",
+        type=Path,
+        default=Path("fixtures/real-samples/protection-policy.json"),
+    )
     return parser.parse_args()
+
+
+PROTECTION_COUNT_FIELDS = (
+    "eligible",
+    "attempted",
+    "candidateGenerated",
+    "rejected",
+    "validatedPassed",
+    "validatedFailed",
+    "skipped",
+    "actuallyTransformed",
+)
+PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
+PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+
+
+def _protection_identity(value: Any, label: str) -> tuple[tuple[str, int] | None, list[str]]:
+    errors: list[str] = []
+    if not isinstance(value, dict):
+        return None, [f"{label} must be an object"]
+    if set(value) != {"table", "index", "name", "address", "size"}:
+        errors.append(f"{label} must contain exactly table, index, name, address, and size")
+    table = value.get("table")
+    index = value.get("index")
+    name = value.get("name")
+    address = value.get("address")
+    size = value.get("size")
+    if table not in {"symtab", "dynsym"}:
+        errors.append(f"{label}.table must be symtab or dynsym")
+    if not isinstance(index, int) or isinstance(index, bool) or index < 0:
+        errors.append(f"{label}.index must be a non-negative integer")
+    if not isinstance(name, str) or not name or len(name.encode("utf-8", errors="replace")) > 1024:
+        errors.append(f"{label}.name must be a non-empty bounded string")
+    if not isinstance(address, str) or not PROTECTION_ADDRESS.fullmatch(address):
+        errors.append(f"{label}.address must be a hexadecimal address string")
+    if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+        errors.append(f"{label}.size must be a positive integer")
+    if errors or not isinstance(table, str) or not isinstance(index, int):
+        return None, errors
+    return (table, index), errors
+
+
+def _protection_failure(value: Any, label: str, expected_stage: str | None = None) -> tuple[dict[str, Any] | None, list[str]]:
+    if value is None:
+        if expected_stage is None:
+            return None, []
+        return None, [f"{label} is required for {expected_stage}"]
+    errors: list[str] = []
+    if not isinstance(value, dict):
+        return None, [f"{label} must be an object"]
+    stage = value.get("stage")
+    diagnostic = value.get("diagnostic")
+    if not isinstance(stage, str) or not stage or (expected_stage is not None and stage != expected_stage):
+        errors.append(f"{label}.stage must be {expected_stage!r}" if expected_stage else f"{label}.stage must be a non-empty string")
+    if not isinstance(diagnostic, dict):
+        errors.append(f"{label}.diagnostic must be an object")
+        return value, errors
+    code = diagnostic.get("code")
+    message = diagnostic.get("message")
+    if not isinstance(code, str) or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(code):
+        errors.append(f"{label}.diagnostic.code must be a stable diagnostic identifier")
+    if (
+        not isinstance(message, str)
+        or not message.strip()
+        or len(message.encode("utf-8", errors="replace")) > 4096
+        or any(ord(char) < 0x20 and char not in "\t" for char in message)
+    ):
+        errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
+    return value, errors
+
+
+def _protection_root_files(root: Path) -> tuple[dict[str, str], list[str]]:
+    errors: list[str] = []
+    checksum_path = root / "checksums.json"
+    try:
+        require_non_empty(checksum_path, "function-protection/checksums.json")
+        checksums = read_json(checksum_path, "function-protection/checksums.json")
+    except EvidenceError as error:
+        return {}, [str(error)]
+    if not isinstance(checksums, dict) or checksums.get("schemaVersion") != 1:
+        return {}, ["function-protection/checksums.json schemaVersion must be 1"]
+    members = checksums.get("files")
+    if not isinstance(members, dict):
+        return {}, ["function-protection/checksums.json files must be an object"]
+    for relative, digest in members.items():
+        if (
+            not isinstance(relative, str)
+            or not relative
+            or relative.startswith("/")
+            or "\\" in relative
+            or any(part in {"", ".", ".."} for part in relative.split("/"))
+        ):
+            errors.append("function-protection checksum inventory contains an unsafe path")
+            continue
+        if not isinstance(digest, str) or not SHA256.fullmatch(digest):
+            errors.append(f"function-protection checksum for {relative!r} is not SHA-256")
+    expected_root_payload = {"schemaVersion": 1, "files": members}
+    expected_root = hashlib.sha256(
+        json.dumps(expected_root_payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    if checksums.get("rootSha256") != expected_root:
+        errors.append("function-protection checksum rootSha256 does not match its inventory")
+
+    actual: dict[str, str] = {}
+    try:
+        paths = list(root.rglob("*"))
+    except OSError as error:
+        return {}, errors + [f"cannot enumerate function-protection evidence root: {error}"]
+    for path in paths:
+        if path.is_symlink():
+            errors.append(f"function-protection evidence contains a symlink: {path.relative_to(root)}")
+            continue
+        if not path.is_file() or path == checksum_path:
+            continue
+        relative = path.relative_to(root).as_posix()
+        try:
+            stat_result = path.stat()
+            if stat_result.st_size <= 0 or stat_result.st_size > 16 * 1024 * 1024:
+                errors.append(f"function-protection evidence file has an invalid size: {relative}")
+                continue
+            data = path.read_bytes()
+        except OSError as error:
+            errors.append(f"cannot read function-protection evidence file {relative}: {error}")
+            continue
+        if b"\0" in data[:4096]:
+            errors.append(f"function-protection evidence file is binary: {relative}")
+        actual[relative] = hashlib.sha256(data).hexdigest()
+    if set(actual) != set(members):
+        errors.append("function-protection checksum inventory is not closed over retained files")
+    for relative in set(actual) & set(members):
+        if actual[relative] != members[relative]:
+            errors.append(f"function-protection checksum differs for {relative}")
+    return actual, errors
+
+
+def check_function_protection_report(
+    root: Path,
+    *,
+    expected_project_id: str,
+    expected_identity_key: str,
+    expected_member_path: str,
+    expected_archive_url: str,
+    expected_archive_version: str,
+    expected_archive_sha256: str,
+    expected_runtime: str,
+    expected_source_sha256: str | None,
+    expected_runtime_closure_sha256: str,
+    expected_passes: list[str],
+    policy_selectors: list[str],
+    policy_selection_status: str = "selected",
+    measured_ineligible_symbols: list[dict[str, Any]] | None = None,
+    measured_ineligibility_reason: str | None = None,
+) -> list[str]:
+    """Check one sanitized per-input protection report and its closed evidence root."""
+    errors: list[str] = []
+    if root.is_symlink() or not root.is_dir():
+        return ["function-protection evidence root is missing, unsafe, or a symlink"]
+    _actual_files, root_errors = _protection_root_files(root)
+    errors.extend(root_errors)
+    try:
+        require_non_empty(root / "report.json", "function-protection/report.json")
+        report = read_json(root / "report.json", "function-protection/report.json")
+    except EvidenceError as error:
+        return errors + [str(error)]
+    if not isinstance(report, dict):
+        return errors + ["function-protection report root must be an object"]
+    if report.get("schemaVersion") != 1 or report.get("producer") not in {
+        "run-real-sample-matrix.sh",
+        "render-real-sample-report.py",
+    }:
+        errors.append("function-protection report schemaVersion/producer is unsupported")
+    expected_bindings = {
+        "projectId": expected_project_id,
+        "identityKey": expected_identity_key,
+        "memberPath": expected_member_path,
+        "archiveUrl": expected_archive_url,
+        "archiveVersion": expected_archive_version,
+        "archiveSha256": expected_archive_sha256,
+        "runtime": expected_runtime,
+        "sourceSha256": expected_source_sha256,
+        "runtimeClosureSha256": expected_runtime_closure_sha256,
+    }
+    for field, expected_value in expected_bindings.items():
+        if report.get(field) != expected_value:
+            errors.append(f"function-protection report {field} does not match its locked input/closure")
+    for field in ("archiveSha256", "runtimeClosureSha256"):
+        if not isinstance(report.get(field), str) or not SHA256.fullmatch(report[field]):
+            errors.append(f"function-protection report {field} must be a SHA-256 digest")
+    if expected_source_sha256 is None:
+        if report.get("sourceSha256") is not None:
+            errors.append("function-protection report sourceSha256 must be null when no member ELF was acquired")
+    elif report.get("sourceSha256") != expected_source_sha256 or not SHA256.fullmatch(str(report.get("sourceSha256", ""))):
+        errors.append("function-protection report sourceSha256 does not match the locked member ELF")
+    if not isinstance(report.get("tier"), str) or report["tier"] not in TIERS:
+        errors.append("function-protection report tier is unsupported")
+    if report.get("passes") != expected_passes:
+        errors.append("function-protection ordered passes do not match the pilot policy")
+    candidate_run_status = report.get("candidateRunStatus")
+    if candidate_run_status not in {"not-started", "completed"}:
+        errors.append("function-protection candidateRunStatus is unsupported")
+
+    inventory: dict[str, Any] = {}
+    inventory_path = root / "inventory.json"
+    try:
+        require_non_empty(inventory_path, "function-protection/inventory.json")
+        value = read_json(inventory_path, "function-protection/inventory.json")
+        if isinstance(value, dict):
+            inventory = value
+        else:
+            errors.append("function-protection inventory root must be an object")
+    except EvidenceError as error:
+        errors.append(str(error))
+    inventory_status = inventory.get("status")
+    if (
+        inventory.get("schemaVersion") != 1
+        or inventory.get("producer") != report.get("producer")
+        or inventory.get("projectId") != expected_project_id
+        or inventory.get("memberPath") != expected_member_path
+        or inventory.get("archiveUrl") != expected_archive_url
+        or inventory.get("archiveVersion") != expected_archive_version
+        or inventory.get("archiveSha256") != expected_archive_sha256
+        or inventory.get("runtime") != expected_runtime
+        or inventory.get("sourceSha256") != expected_source_sha256
+    ):
+        errors.append("function-protection symbol inventory does not bind the locked input")
+    if inventory_status not in {"complete", "ineligible", "blocked"}:
+        errors.append("function-protection symbol inventory status is unsupported")
+    for field, maximum in (
+        ("outputLimitBytes", MAX_SYMBOL_INVENTORY_OUTPUT_BYTES),
+        ("timeoutSeconds", DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS),
+        ("maxFunctionRecords", MAX_SYMBOL_INVENTORY_RECORDS),
+    ):
+        value = inventory.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0 or value > maximum:
+            errors.append(f"function-protection inventory {field} exceeds the reviewed bound")
+    if expected_source_sha256 is None and inventory_status != "blocked":
+        errors.append("function-protection inventory must be blocked when the member ELF is unavailable")
+    inventory_symbols = inventory.get("symbols")
+    if not isinstance(inventory_symbols, list):
+        errors.append("function-protection inventory symbols must be an array")
+        inventory_symbols = []
+    if inventory_status == "complete" and inventory.get("selectableFunctionCount") != len(inventory_symbols):
+        errors.append("function-protection inventory function count does not match retained symbols")
+    if inventory_status == "complete":
+        count = inventory.get("selectableFunctionCount")
+        if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count > MAX_SYMBOL_INVENTORY_RECORDS:
+            errors.append("function-protection inventory function count exceeds the reviewed bound")
+    if inventory_status == "ineligible" and (inventory_symbols or inventory.get("selectableFunctionCount") != 0):
+        errors.append("function-protection ineligible inventory must contain zero selectable symbols")
+    inventory_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+    for index, identity in enumerate(inventory_symbols):
+        key, identity_errors = _protection_identity(identity, f"inventory symbols[{index}]")
+        errors.extend(identity_errors)
+        if key is None:
+            continue
+        if key in inventory_by_key:
+            errors.append("function-protection inventory contains duplicate table/index identities")
+        inventory_by_key[key] = identity
+    if inventory_status == "blocked":
+        if inventory_symbols:
+            errors.append("blocked symbol inventory must not publish a partial symbol list")
+        if inventory.get("selectableFunctionCount") != 0:
+            errors.append("blocked symbol inventory must report zero retained symbols")
+        failure = inventory.get("failure")
+        if (
+            not isinstance(failure, dict)
+            or not isinstance(failure.get("code"), str)
+            or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(failure.get("code", ""))
+            or not isinstance(failure.get("message"), str)
+            or not failure.get("message", "").strip()
+        ):
+            errors.append("blocked symbol inventory must retain a stable failure diagnostic")
+    if expected_source_sha256 is None and inventory_symbols:
+        errors.append("unavailable source input must not publish a symbol inventory")
+
+    selector_errors = validate_protection_selectors(policy_selectors) if policy_selectors else []
+    errors.extend(selector_errors)
+    selection = report.get("selection")
+    if not isinstance(selection, dict):
+        errors.append("function-protection report selection must be an object")
+        selection = {}
+    requested = selection.get("requestedSelectors")
+    resolutions = selection.get("resolutions")
+    if requested != policy_selectors:
+        errors.append("function-protection requested selectors do not match the reviewed policy")
+    if selection.get("requestedSelectorCount") != len(policy_selectors):
+        errors.append("function-protection requestedSelectorCount does not match policy selectors")
+    if not isinstance(resolutions, list):
+        errors.append("function-protection selector resolutions must be an array")
+        resolutions = []
+    if expected_source_sha256 is not None and inventory_status != "blocked" and len(resolutions) != len(policy_selectors):
+        errors.append("function-protection selector resolutions do not cover every policy selector")
+    if expected_source_sha256 is not None and inventory_status == "blocked" and resolutions:
+        errors.append("blocked symbol inventory must not claim selector resolutions")
+    if expected_source_sha256 is None and resolutions:
+        errors.append("function-protection unavailable input must not claim selector resolutions")
+
+    resolved: dict[tuple[str, int], dict[str, Any]] = {}
+    resolution_errors: list[tuple[int, str]] = []
+    for index, selector in enumerate(policy_selectors):
+        if index >= len(resolutions) or not isinstance(resolutions[index], dict):
+            continue
+        resolution = resolutions[index]
+        if resolution.get("selector") != selector:
+            errors.append(f"function-protection selector resolution {index} does not match policy order")
+        matches = resolution.get("matches")
+        if not isinstance(matches, list):
+            errors.append(f"function-protection selector resolution {index} matches must be an array")
+            continue
+        parsed_matches: list[tuple[tuple[str, int], dict[str, Any]]] = []
+        for match_index, identity in enumerate(matches):
+            key, identity_errors = _protection_identity(identity, f"selector resolution {index} match {match_index}")
+            errors.extend(identity_errors)
+            if key is None:
+                continue
+            if selector.startswith("name:") and identity.get("name") != selector[5:]:
+                errors.append(f"selector resolution {index} name does not match its symbol identity")
+            if PROTECTION_SELECTOR_ID.fullmatch(selector):
+                table, raw_index = selector.split(":", 1)
+                if key != (table, int(raw_index)):
+                    errors.append(f"selector resolution {index} identity does not match its table/index selector")
+            parsed_matches.append((key, identity))
+        expected_matches: list[dict[str, Any]] = []
+        if inventory_status == "complete":
+            if selector.startswith("name:"):
+                expected_matches = [item for item in inventory_symbols if item.get("name") == selector[5:]]
+            elif PROTECTION_SELECTOR_ID.fullmatch(selector):
+                table, raw_index = selector.split(":", 1)
+                match = inventory_by_key.get((table, int(raw_index)))
+                if match is not None:
+                    expected_matches = [match]
+        if [item for _, item in parsed_matches] != expected_matches:
+            errors.append(f"function-protection selector resolution {index} differs from bounded symbol inventory")
+        match_keys = [key for key, _ in parsed_matches]
+        if len(match_keys) != len(set(match_keys)):
+            errors.append(f"function-protection selector resolution {index} duplicates an identity")
+        if len(parsed_matches) != 1:
+            resolution_errors.append((index, "missing" if not parsed_matches else "ambiguous"))
+        else:
+            key, identity = parsed_matches[0]
+            prior = resolved.get(key)
+            if prior is not None and prior != identity:
+                errors.append("function-protection selector aliases disagree on symbol identity")
+            resolved[key] = identity
+
+    selection_status = selection.get("status")
+    first_selection_failure = selection.get("firstFailure")
+    expected_resolution_error = resolution_errors[0][1] if resolution_errors else None
+    if expected_source_sha256 is None:
+        if inventory_status != "blocked" or inventory_symbols:
+            errors.append("unavailable source input must retain a blocked empty symbol inventory")
+        if selection_status != "blocked":
+            errors.append("unavailable source input must have a blocked terminal selection state")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure", "source-acquisition")
+        errors.extend(failure_errors)
+        if isinstance(first_selection_failure, dict) and first_selection_failure.get("diagnostic", {}).get("code") != "SourceUnavailable":
+            errors.append("unavailable source input must use the SourceUnavailable diagnostic")
+        if resolutions:
+            errors.append("unavailable source input must not claim selector resolutions")
+    elif policy_selection_status == "ineligible" and inventory_status == "complete":
+        if policy_selectors:
+            errors.append("measured-ineligible policy row must not request selectors")
+        if inventory_symbols != (measured_ineligible_symbols or []):
+            errors.append("measured-ineligible symbol inventory differs from the locked ineligibility evidence")
+        if selection_status != "ineligible":
+            errors.append("measured-ineligible policy row must be terminally classified ineligible")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure", "policy-ineligibility")
+        errors.extend(failure_errors)
+        if isinstance(first_selection_failure, dict):
+            diagnostic = first_selection_failure.get("diagnostic", {})
+            if diagnostic.get("code") != "MeasuredIneligibility" or diagnostic.get("message") != measured_ineligibility_reason:
+                errors.append("measured-ineligible diagnostic does not match the reviewed reason")
+        if resolutions:
+            errors.append("measured-ineligible policy row must not invent selector resolutions")
+    elif policy_selectors and inventory_status == "blocked":
+        if selection_status != "blocked":
+            errors.append("unavailable symbol inventory must leave selector state blocked")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure", "symbol-inventory")
+        errors.extend(failure_errors)
+        if resolutions:
+            errors.append("blocked symbol inventory must not claim selector resolutions")
+    elif expected_resolution_error == "missing":
+        if selection_status != "missing-selector":
+            errors.append("function-protection missing selector must be terminally classified")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure", "selector-resolution")
+        errors.extend(failure_errors)
+        if isinstance(first_selection_failure, dict) and first_selection_failure.get("diagnostic", {}).get("code") != "FunctionNotFound":
+            errors.append("function-protection missing selector diagnostic must be FunctionNotFound")
+    elif expected_resolution_error == "ambiguous":
+        if selection_status != "ambiguous-selector":
+            errors.append("function-protection ambiguous selector must be terminally classified")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure", "selector-resolution")
+        errors.extend(failure_errors)
+        if isinstance(first_selection_failure, dict) and first_selection_failure.get("diagnostic", {}).get("code") != "FunctionSelectorAmbiguous":
+            errors.append("function-protection ambiguous selector diagnostic must be FunctionSelectorAmbiguous")
+    elif policy_selectors:
+        if selection_status != "selected":
+            errors.append("function-protection selectors that resolve uniquely must be classified selected")
+        if first_selection_failure is not None:
+            errors.append("selected function-protection row must not retain a selection failure")
+    else:
+        expected_no_selector_status = (
+            "blocked" if inventory_status == "blocked" or inventory_symbols else "ineligible"
+        )
+        if selection_status != expected_no_selector_status:
+            errors.append("function-protection row without reviewed selectors must be blocked or ineligible")
+        _, failure_errors = _protection_failure(first_selection_failure, "selection firstFailure")
+        errors.extend(failure_errors)
+        if resolutions:
+            errors.append("blocked/ineligible selection must not invent selector resolutions")
+
+    unique_requested = len(resolved) if not resolution_errors else 0
+    if selection.get("uniqueRequestedFunctionCount") != unique_requested:
+        errors.append("function-protection uniqueRequestedFunctionCount does not match reconciled identities")
+
+    functions = report.get("functions")
+    if not isinstance(functions, list):
+        errors.append("function-protection report functions must be an array")
+        functions = []
+    if resolution_errors or not policy_selectors:
+        if functions:
+            errors.append("unresolved or blocked selectors must not produce function outcome records")
+    counts = report.get("counts")
+    if not isinstance(counts, dict):
+        errors.append("function-protection report counts must be an object")
+        counts = {}
+
+    function_keys: set[tuple[str, int]] = set()
+    function_values: dict[tuple[str, int], dict[str, Any]] = {}
+    for index, function in enumerate(functions):
+        label = f"function-protection functions[{index}]"
+        if not isinstance(function, dict):
+            errors.append(f"{label} must be an object")
+            continue
+        key, identity_errors = _protection_identity(function.get("identity"), f"{label}.identity")
+        errors.extend(identity_errors)
+        if key is None:
+            continue
+        if key in function_keys:
+            errors.append("function-protection report contains duplicate function identities")
+        function_keys.add(key)
+        function_values[key] = function
+        if key not in resolved or function.get("identity") != resolved.get(key):
+            errors.append(f"{label} identity does not reconcile to a unique requested selector")
+        for field in ("eligible", "attempted", "candidateGenerated", "rejected", "phase1Transformed", "skipped"):
+            if not isinstance(function.get(field), bool):
+                errors.append(f"{label}.{field} must be boolean")
+        if function.get("skipped") is True and function.get("attempted") is True:
+            errors.append(f"{label} cannot be both skipped and attempted")
+        if function.get("attempted") is True and function.get("eligible") is not True:
+            errors.append(f"{label} cannot be attempted when it is not eligible")
+        if function.get("candidateGenerated") is True and function.get("attempted") is not True:
+            errors.append(f"{label} cannot generate a candidate without an attempt")
+        if function.get("rejected") is True and function.get("candidateGenerated") is not True:
+            errors.append(f"{label} cannot reject an outcome without a generated candidate")
+        if function.get("rejected") is True and function.get("validationStatus") in {"passed", "failed"}:
+            errors.append(f"{label} cannot be rejected before and independently validated")
+        validation_status = function.get("validationStatus")
+        if validation_status not in {"not-run", "passed", "failed"}:
+            errors.append(f"{label}.validationStatus is unsupported")
+        source_hash = function.get("sourceSha256")
+        if source_hash != expected_source_sha256 or not isinstance(source_hash, str) or not SHA256.fullmatch(source_hash):
+            errors.append(f"{label}.sourceSha256 does not match the locked source input")
+        product_hash = function.get("productSha256")
+        if function.get("candidateGenerated") is True:
+            if not isinstance(product_hash, str) or not SHA256.fullmatch(product_hash):
+                errors.append(f"{label}.productSha256 is required for a generated candidate")
+        elif product_hash is not None:
+            errors.append(f"{label}.productSha256 must be absent when no candidate was generated")
+        if validation_status in {"passed", "failed"} and function.get("candidateGenerated") is not True:
+            errors.append(f"{label} cannot be independently validated without a generated candidate")
+        if function.get("phase1Transformed") is True and function.get("candidateGenerated") is not True:
+            errors.append(f"{label} Phase 1 transformation requires a generated candidate")
+
+        first_failure = function.get("firstFailure")
+        if function.get("skipped") is True or function.get("attempted") is not True:
+            _, failure_errors = _protection_failure(first_failure, f"{label}.firstFailure", "eligibility")
+            errors.extend(failure_errors)
+        elif function.get("candidateGenerated") is not True:
+            _, failure_errors = _protection_failure(first_failure, f"{label}.firstFailure", "candidate-generation")
+            errors.extend(failure_errors)
+        elif function.get("rejected") is True:
+            _, failure_errors = _protection_failure(first_failure, f"{label}.firstFailure", "candidate-rejection")
+            errors.extend(failure_errors)
+        elif validation_status == "failed":
+            _, failure_errors = _protection_failure(first_failure, f"{label}.firstFailure", "independent-validation")
+            errors.extend(failure_errors)
+        elif validation_status == "passed":
+            if first_failure is not None:
+                errors.append(f"{label} passed validation but retains a first failure")
+        else:
+            errors.append(f"{label} candidate outcome is non-terminal")
+
+    if (
+        policy_selectors
+        and not resolution_errors
+        and candidate_run_status == "completed"
+        and function_keys != set(resolved)
+    ):
+        errors.append("function-protection outcome records do not cover the unique selector identities")
+    if candidate_run_status == "not-started" and functions:
+        errors.append("function-protection not-started report must not contain candidate outcome records")
+    if selection_status == "selected" and not functions and candidate_run_status != "not-started":
+        errors.append("selected function-protection row without outcomes must be marked not-started")
+    if functions and candidate_run_status != "completed":
+        errors.append("function-protection outcome records require candidateRunStatus=completed")
+
+    computed_counts = {
+        "eligible": sum(value.get("eligible") is True for value in function_values.values()),
+        "attempted": sum(value.get("attempted") is True for value in function_values.values()),
+        "candidateGenerated": sum(value.get("candidateGenerated") is True for value in function_values.values()),
+        "rejected": sum(value.get("rejected") is True for value in function_values.values()),
+        "validatedPassed": sum(value.get("validationStatus") == "passed" for value in function_values.values()),
+        "validatedFailed": sum(value.get("validationStatus") == "failed" for value in function_values.values()),
+        "skipped": sum(value.get("skipped") is True for value in function_values.values()),
+        "actuallyTransformed": sum(
+            value.get("phase1Transformed") is True
+            and value.get("validationStatus") == "passed"
+            and value.get("candidateGenerated") is True
+            for value in function_values.values()
+        ),
+    }
+    for field in PROTECTION_COUNT_FIELDS:
+        value = counts.get(field)
+        if not isinstance(value, int) or isinstance(value, bool) or value != computed_counts[field]:
+            errors.append(f"function-protection counts.{field} does not match unique function records")
+    if set(counts) != set(PROTECTION_COUNT_FIELDS):
+        errors.append("function-protection counts must contain exactly the required per-input counters")
+
+    product_path = root / "product-report.json"
+    validation_path = root / "validation.json"
+    product_report: dict[str, Any] | None = None
+    if functions:
+        try:
+            require_non_empty(product_path, "function-protection/product-report.json")
+            value = read_json(product_path, "function-protection/product-report.json")
+            if isinstance(value, dict):
+                product_report = value
+            else:
+                errors.append("function-protection product report root must be an object")
+        except EvidenceError as error:
+            errors.append(str(error))
+    elif product_path.exists():
+        errors.append("function-protection product report must not exist when no unique function was selected")
+
+    if product_report is not None:
+        if product_report.get("schemaVersion") != 1 or product_report.get("projectId") != expected_project_id:
+            errors.append("function-protection product report schema/project binding is invalid")
+        if product_report.get("inputSha256") != expected_source_sha256:
+            errors.append("function-protection product report input hash differs from source")
+        product_functions = product_report.get("functions")
+        if not isinstance(product_functions, list):
+            errors.append("function-protection product report functions must be an array")
+            product_functions = []
+        product_by_key: dict[tuple[str, int], dict[str, Any]] = {}
+        for index, item in enumerate(product_functions):
+            if not isinstance(item, dict):
+                errors.append(f"function-protection product report functions[{index}] must be an object")
+                continue
+            key, identity_errors = _protection_identity(item.get("identity"), f"product report functions[{index}].identity")
+            errors.extend(identity_errors)
+            if key is None or key in product_by_key:
+                if key is not None:
+                    errors.append("function-protection product report contains duplicate identities")
+                continue
+            product_by_key[key] = item
+        if set(product_by_key) != function_keys:
+            errors.append("function-protection product report identities do not match per-function records")
+        candidate_hashes = {value.get("productSha256") for value in function_values.values() if value.get("candidateGenerated") is True}
+        expected_product_hash = next(iter(candidate_hashes)) if len(candidate_hashes) == 1 else None
+        if len(candidate_hashes) > 1:
+            errors.append("one product report cannot bind multiple product hashes")
+        if product_report.get("outputSha256") != expected_product_hash:
+            errors.append("function-protection product report output hash differs from function records")
+        for key, function in function_values.items():
+            product_function = product_by_key.get(key)
+            if product_function is None:
+                continue
+            if product_function.get("transformed") is not function.get("phase1Transformed"):
+                errors.append("function-protection Phase 1 transformed state differs from product report")
+            for field in ("eligible", "attempted", "candidateGenerated", "rejected", "skipped"):
+                if product_function.get(field) is not function.get(field):
+                    errors.append(f"function-protection {field} differs from Phase 1 product record")
+
+    validation_functions: dict[tuple[str, int], dict[str, Any]] = {}
+    needs_validation = any(value.get("validationStatus") in {"passed", "failed"} for value in function_values.values())
+    if needs_validation:
+        try:
+            require_non_empty(validation_path, "function-protection/validation.json")
+            validation_report = read_json(validation_path, "function-protection/validation.json")
+        except EvidenceError as error:
+            errors.append(str(error))
+            validation_report = {}
+        if not isinstance(validation_report, dict) or validation_report.get("schemaVersion") != 1 or validation_report.get("projectId") != expected_project_id:
+            errors.append("function-protection validation report schema/project binding is invalid")
+            validation_report = {}
+        validation_records = validation_report.get("functions", [])
+        if not isinstance(validation_records, list):
+            errors.append("function-protection validation report functions must be an array")
+            validation_records = []
+        for index, item in enumerate(validation_records):
+            if not isinstance(item, dict):
+                errors.append(f"function-protection validation functions[{index}] must be an object")
+                continue
+            key, identity_errors = _protection_identity(item.get("identity"), f"validation functions[{index}].identity")
+            errors.extend(identity_errors)
+            if key is None or key in validation_functions:
+                if key is not None:
+                    errors.append("function-protection validation report contains duplicate identities")
+                continue
+            validation_functions[key] = item
+        expected_validation_keys = {
+            key for key, function in function_values.items()
+            if function.get("validationStatus") in {"passed", "failed"}
+        }
+        if set(validation_functions) != expected_validation_keys:
+            errors.append("function-protection validation identities do not match validated function records")
+        for key in expected_validation_keys:
+            function = function_values[key]
+            validation = validation_functions.get(key)
+            if validation is None:
+                continue
+            if validation.get("status") != function.get("validationStatus"):
+                errors.append("function-protection validation outcome differs from the per-function record")
+            if validation.get("sourceSha256") != expected_source_sha256 or validation.get("sourceSha256") != function.get("sourceSha256"):
+                errors.append("function-protection validation source hash differs from the locked input")
+            if validation.get("productSha256") != function.get("productSha256"):
+                errors.append("function-protection validation product hash differs from the candidate")
+            checks = validation.get("checks")
+            if not isinstance(checks, list) or not checks:
+                errors.append("function-protection validation must retain exact checks")
+            else:
+                statuses = []
+                for check_index, check in enumerate(checks):
+                    if not isinstance(check, dict) or not isinstance(check.get("id"), str) or not check["id"].strip():
+                        errors.append(f"function-protection validation check {check_index} is malformed")
+                        continue
+                    if check.get("status") not in {"passed", "failed"}:
+                        errors.append(f"function-protection validation check {check_index} status is unsupported")
+                    statuses.append(check.get("status"))
+                if function.get("validationStatus") == "passed" and any(status != "passed" for status in statuses):
+                    errors.append("passed function-protection validation contains a failed check")
+                if function.get("validationStatus") == "failed" and "failed" not in statuses:
+                    errors.append("failed function-protection validation has no failed check")
+            if function.get("validationStatus") == "failed" and validation.get("firstFailure") != function.get("firstFailure"):
+                errors.append("function-protection first failure differs from validation diagnostics")
+            if function.get("validationStatus") == "passed" and validation.get("firstFailure") is not None:
+                errors.append("passed function-protection validation must not retain a failure diagnostic")
+    elif validation_path.exists():
+        errors.append("function-protection validation report exists without a validation outcome")
+
+    return errors
 
 
 def require_non_empty(path: Path, label: str) -> None:
@@ -211,6 +877,25 @@ def run_validator(
         if closure_result.returncode != 0:
             details = (closure_result.stderr or closure_result.stdout).strip()
             raise EvidenceError(f"runtime closure validation failed: {details}")
+
+
+def run_protection_policy_validator(policy_path: Path) -> dict[str, Any]:
+    validator = Path(__file__).resolve().with_name("validate-protection-policy.py")
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(validator), str(policy_path)],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise EvidenceError(f"could not run protection policy validator: {error}") from error
+    if completed.returncode != 0:
+        details = (completed.stderr or completed.stdout).strip()
+        raise EvidenceError(f"protection policy validation failed: {details}")
+    return read_json(policy_path, "protection policy")
 
 
 def manifest_projects(manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1365,7 +2050,152 @@ def check_pack_report(
         errors.append(f"{project_id}: accepted outer execution requires a successful published pack report")
     return errors
 
-def check_sample(project: dict[str, Any], tier: str, root: Path, closures: dict[str, Any] | None = None) -> list[str]:
+def _sha256_path(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def check_pilot_function_protection(
+    project: dict[str, Any],
+    root: Path,
+    protection_policy: dict[str, Any] | None,
+    source_sha256: str | None,
+) -> list[str]:
+    project_id = project.get("projectId")
+    if not isinstance(project_id, str):
+        return ["function-protection project has no projectId"]
+    pilots = protection_policy.get("pilotCandidates") if isinstance(protection_policy, dict) else None
+    pilot = pilots.get(project_id) if isinstance(pilots, dict) else None
+    if pilot is None:
+        return []
+    sample_root = root / project_id
+    errors: list[str] = []
+    provenance = project.get("provenance") if isinstance(project.get("provenance"), dict) else {}
+    target = project.get("target") if isinstance(project.get("target"), dict) else {}
+    member_path = provenance.get("artifactPath")
+    archive_url = provenance.get("archiveUrl")
+    archive_version = provenance.get("version")
+    archive_sha256 = provenance.get("archiveSha256")
+    runtime = target.get("runtime")
+    identity_key = project.get("identityKey")
+    if (
+        not isinstance(pilot, dict)
+        or pilot.get("memberPath") != member_path
+        or pilot.get("runtime") != runtime
+    ):
+        errors.append(f"{project_id}: pilot policy member/runtime does not match the locked manifest")
+    if not all(isinstance(value, str) and value for value in (member_path, archive_url, archive_version, runtime, identity_key)):
+        return errors + [f"{project_id}: manifest lacks function-protection identity/provenance fields"]
+    try:
+        archive_sha256 = require_hash(archive_sha256, f"{project_id}: locked archive SHA-256")
+        closure_path = sample_root / "runtime-closure.json"
+        runtime_closure_sha256 = _sha256_path(closure_path)
+    except (EvidenceError, OSError) as error:
+        return errors + [str(error)]
+    projects = protection_policy.get("projects", {})
+    project_policy = projects.get(project_id, {}) if isinstance(projects, dict) else {}
+    selectors = project_policy.get("selectors", []) if isinstance(project_policy, dict) else []
+    passes = project_policy.get("passes", pilot.get("passes", [])) if isinstance(project_policy, dict) else pilot.get("passes", [])
+    if not isinstance(selectors, list):
+        return errors + [f"{project_id}: protection selectors must be an explicit list"]
+    if not isinstance(passes, list):
+        return errors + [f"{project_id}: protection passes must be an explicit list"]
+    for field, actual in (
+        ("memberPath", member_path),
+        ("archiveSha256", archive_sha256),
+        ("runtime", runtime),
+        ("passes", pilot.get("passes")),
+    ):
+        if project_policy.get(field) != actual:
+            errors.append(f"{project_id}: protection policy {field} does not match the locked pilot")
+    policy_source_sha256 = project_policy.get("sourceSha256")
+    if not isinstance(policy_source_sha256, str) or not SHA256.fullmatch(policy_source_sha256):
+        errors.append(f"{project_id}: protection policy sourceSha256 must lock the measured member ELF")
+    elif source_sha256 is not None and policy_source_sha256 != source_sha256:
+        errors.append(f"{project_id}: protection policy sourceSha256 differs from retained input hash")
+    selection_status = project_policy.get("selectionStatus", "selected") if isinstance(project_policy, dict) else "selected"
+    ineligible_inventory = project_policy.get("ineligibleInventory", {}) if isinstance(project_policy, dict) else {}
+    errors.extend(
+        f"{project_id}: {message}"
+        for message in check_function_protection_report(
+            sample_root / "function-protection",
+            expected_project_id=project_id,
+            expected_identity_key=identity_key,
+            expected_member_path=member_path,
+            expected_archive_url=archive_url,
+            expected_archive_version=archive_version,
+            expected_archive_sha256=archive_sha256,
+            expected_runtime=runtime,
+            expected_source_sha256=source_sha256,
+            expected_runtime_closure_sha256=runtime_closure_sha256,
+            expected_passes=passes,
+            policy_selectors=selectors,
+            policy_selection_status=selection_status,
+            measured_ineligible_symbols=(
+                ineligible_inventory.get("symbols", []) if isinstance(ineligible_inventory, dict) else []
+            ),
+            measured_ineligibility_reason=(
+                project_policy.get("reason") if isinstance(project_policy, dict) else None
+            ),
+        )
+    )
+    return errors
+
+
+def expected_function_protection_aggregate(
+    projects: list[dict[str, Any]],
+    root: Path,
+    protection_policy: dict[str, Any],
+) -> tuple[dict[str, Any], list[str]]:
+    pilots = protection_policy.get("pilotCandidates")
+    if not isinstance(pilots, dict):
+        return {}, ["protection policy pilotCandidates must be an object"]
+    project_by_id = {project.get("projectId"): project for project in projects}
+    records: list[dict[str, Any]] = []
+    errors: list[str] = []
+    for project_id in sorted(pilots):
+        project = project_by_id.get(project_id)
+        sample_root = root / project_id / "function-protection"
+        try:
+            report = read_json(sample_root / "report.json", f"{project_id}/function-protection/report.json")
+            checksums = read_json(sample_root / "checksums.json", f"{project_id}/function-protection/checksums.json")
+        except EvidenceError as error:
+            errors.append(str(error))
+            continue
+        if not isinstance(report, dict) or not isinstance(checksums, dict):
+            errors.append(f"{project_id}: function-protection aggregate inputs must be objects")
+            continue
+        selection = report.get("selection") if isinstance(report.get("selection"), dict) else {}
+        records.append({
+            "projectId": project_id,
+            "identityKey": project.get("identityKey") if isinstance(project, dict) else None,
+            "memberPath": report.get("memberPath"),
+            "selectionStatus": selection.get("status"),
+            "requestedSelectorCount": selection.get("requestedSelectorCount"),
+            "uniqueRequestedFunctionCount": selection.get("uniqueRequestedFunctionCount"),
+            "firstFailure": selection.get("firstFailure"),
+            "counts": report.get("counts"),
+            "artifact": f"{project_id}/function-protection/report.json",
+            "rootSha256": checksums.get("rootSha256"),
+        })
+    return {
+        "schemaVersion": 1,
+        "pilotProjectCount": len(pilots),
+        "observedProjectCount": len(records),
+        "records": records,
+    }, errors
+
+
+def check_sample(
+    project: dict[str, Any],
+    tier: str,
+    root: Path,
+    closures: dict[str, Any] | None = None,
+    protection_policy: dict[str, Any] | None = None,
+) -> list[str]:
     project_id = project.get("projectId")
     if not isinstance(project_id, str) or not project_id:
         raise EvidenceError("manifest project has no projectId")
@@ -1679,6 +2509,14 @@ def check_sample(project: dict[str, Any], tier: str, root: Path, closures: dict[
             errors.append(f"{project_id}: raw input cleanup marker is unreadable: {error}")
     elif result.get("schemaVersion") == 2:
         errors.append(f"{project_id}: schema-2 evidence must retain the raw input cleanup marker")
+    errors.extend(
+        check_pilot_function_protection(
+            project,
+            root,
+            protection_policy,
+            source_hash_from_file if source_hash_from_file else None,
+        )
+    )
     return errors
 
 
@@ -2022,6 +2860,7 @@ def main() -> int:
             return 1
     try:
         run_validator(manifest, candidates, arguments.runtime_closures)
+        protection_policy = run_protection_policy_validator(arguments.protection_policy)
         manifest_data = read_json(manifest, "manifest")
         projects = manifest_projects(manifest_data)
         dispositions = load_dispositions(dispositions_path) if dispositions_path is not None else {}
@@ -2035,7 +2874,7 @@ def main() -> int:
         errors: list[str] = []
         project_ids = {project.get("projectId") for project in projects}
         for project in projects:
-            errors.extend(check_sample(project, arguments.tier, root, closures))
+            errors.extend(check_sample(project, arguments.tier, root, closures, protection_policy))
         aggregate_json = root / "aggregate.json"
         aggregate_md = root / "aggregate.md"
         require_non_empty(aggregate_json, "aggregate.json")
@@ -2044,6 +2883,12 @@ def main() -> int:
         if not isinstance(aggregate, dict):
             errors.append("aggregate.json root must be an object")
         else:
+            expected_protection, protection_aggregate_errors = expected_function_protection_aggregate(
+                projects, root, protection_policy
+            )
+            errors.extend(protection_aggregate_errors)
+            if aggregate.get("functionProtection") != expected_protection:
+                errors.append("aggregate.json functionProtection does not match the four pilot child reports")
             if aggregate.get("tier") != arguments.tier:
                 errors.append("aggregate.json tier does not match requested tier")
             required_count = len(projects)

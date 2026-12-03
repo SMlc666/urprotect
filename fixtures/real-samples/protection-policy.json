@@ -5,13 +5,127 @@
     "status": "not-applicable",
     "reason": "No per-project selector is declared; function protection is never automatic."
   },
-  "projects": {},
+  "projects": {
+    "gnu-bash": {
+      "selectors": [
+        "dynsym:2385"
+      ],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "memberPath": "bin/bash",
+      "archiveSha256": "fdb470b5ec1773b90014138bfc1deda4505c1c23e7f5731e8b527c636ac03385",
+      "sourceSha256": "f5918390c5b15392ad8835e8368a79c1ee9937fbb19f2349cccf5d4524183299",
+      "selectionStatus": "selected"
+    },
+    "caddy": {
+      "selectors": [
+        "dynsym:140"
+      ],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "memberPath": "usr/bin/caddy",
+      "archiveSha256": "84fe201ea3c869bb23144e72e3f643b7d00395704ba98d958a4f780ce15b79ff",
+      "sourceSha256": "3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6",
+      "selectionStatus": "selected"
+    },
+    "alpine-7zip": {
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked member inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 131,
+            "name": "_init",
+            "address": "0x5998",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 132,
+            "name": "_fini",
+            "address": "0x14fbc0",
+            "size": 4
+          }
+        ]
+      },
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/7z",
+      "archiveSha256": "16703475c9f9e9ab8ae85b71fb746fe6217d88b363999ad4fc1bb163ef0dcc73",
+      "sourceSha256": "df4ef5e518b13915f4e0c81bfd87f92660ab7dbff4c529256ea5af32723636e9"
+    },
+    "nodejs": {
+      "selectors": [
+        "dynsym:20826"
+      ],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "bionic",
+      "memberPath": "data/data/com.termux/files/usr/bin/node",
+      "archiveSha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
+      "sourceSha256": "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6",
+      "selectionStatus": "selected"
+    }
+  },
+  "pilotCandidates": {
+    "gnu-bash": {
+      "memberPath": "bin/bash",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "caddy": {
+      "memberPath": "usr/bin/caddy",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-7zip": {
+      "memberPath": "usr/bin/7z",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "nodejs": {
+      "memberPath": "data/data/com.termux/files/usr/bin/node",
+      "runtime": "bionic",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    }
+  },
   "smokeFixtures": {
     "protection-symbolized-fixture": {
-      "runtime": ["glibc", "musl", "bionic"],
-      "selectors": ["urp_transform_target", "urp_flatten_target"],
-      "passes": ["register-permutation", "control-flow-flattening"],
-      "combinedOrder": ["control-flow-flattening", "register-permutation"]
+      "runtime": [
+        "glibc",
+        "musl",
+        "bionic"
+      ],
+      "selectors": [
+        "urp_transform_target",
+        "urp_flatten_target"
+      ],
+      "passes": [
+        "register-permutation",
+        "control-flow-flattening"
+      ],
+      "combinedOrder": [
+        "control-flow-flattening",
+        "register-permutation"
+      ]
     }
   }
 }

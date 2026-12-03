@@ -372,6 +372,16 @@ bounded `readelf`/UrProtect report, compares ELF64/little-endian/AArch64/ET_DYN
 identity and interpreter against the registry policy, and removes raw inputs
 on exit. It never uploads the downloaded archive, ELF, or runtime rootfs.
 
+For the four locked pilot members, the matrix also writes function-protection
+evidence. It builds a bounded, metadata-only inventory of defined, sized
+`STT_FUNC` symbols and resolves only the selectors locked in the policy:
+gnu-bash, caddy, and nodejs have exact selectors, while alpine-7zip is recorded
+as measured-ineligible from its `_init`/`_fini` inventory. Each pilot row gets
+`function-protection/inventory.json` and `report.json` with its input bindings,
+inventory and selection results, and function outcome fields. Slice 1 records
+candidate execution as not started; function selection is never automatic or
+all-functions.
+
 The result gate distinguishes static validation from execution: static success
 is `validated` (the sample process did not run), while execution success is
 `accepted-and-runs`. Other results are `expected-rejected`,
