@@ -99,6 +99,18 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 
 **Risk:** The current runtime contract makes any selected-function failure transactional. A fallback changes that boundary; keep it narrow, explicit, and isolated from production acceptance unless the release policy separately authorizes partial coverage.
 
+### PR #41 review follow-up: bind v2 pass-local coverage
+
+**Scope:** Close the four P2 findings against the existing slice-2 decision. Preserve `FunctionSelectorResolver` identity de-duplication by `(symbol table, table index)` and keep the admitted class limited to insufficient register resources after valid analysis.
+
+- [x] Add C# and Python regressions proving that a retained-original stage record carries an insufficient resource-plan witness and its exact `FunctionResourceUnavailable` diagnostic; a same-code `InvalidInput` record without resource-plan provenance remains rejected.
+- [x] Add matching C# and Python coverage checks for unique function identities, one record per requested function on passed stages, and at least one attempted pass on each retained-original record.
+- [x] Make rehydration and external-provider consumers enforce the complete Protected Image v2 coverage contract; reject booleans anywhere a schema/count integer is required.
+- [x] Add direct-report and producer-stage tests where a name selector and identity selector resolve to one function; requested coverage remains one and complete when that function transforms.
+- [ ] Run the Release build, full managed suite, and all three Python evidence suites in the CNB workspace; record exact results and location before closing slice 2.
+
+**Acceptance:** C# production validation and all three Python evidence consumers agree on v2 records and counts; the invalid-range negative control cannot become an accepted skip by relabeling its shared diagnostic code; selector aliases follow existing resolver semantics without false partial coverage.
+
 ---
 
 ### Task 3: Add an independent post-transformation validation and measurement lane
@@ -135,6 +147,8 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 
 - Task 1: implementation and regression assertions are present; the pre-implementation focused test attempt and post-implementation verification are blocked because this sandbox has no .NET SDK (`dotnet: command not found`). Steps 2 and 6 remain open pending director-side .NET verification.
 - Task 2: steps 1, 3, and 4 implemented. Steps 2 and 5 remain open because `dotnet` is unavailable in this sandbox; director-side focused and full .NET verification is required. Python Protected Image, rehydration, dynamic-import, and external-provider evidence tests passed locally. Exact-class decision: only the insufficient resource plan after complete analysis; the same-code `InvalidInput` range case remains a hard stop. Mixed `protect`/`protect-image` results publish with partial coverage and exit success; all-skipped requests publish no artifact and exit validation failure.
+- PR #41 review follow-up: implementation and regression coverage for findings 1–4 are present. Against the baseline protected-image checker, the invalid-range relabel regression failed because that checker accepted the record; all three current Python evidence suites passed locally (99 tests, 5 skipped). Plan A remains open: `dotnet build -c Release` cannot run locally (`dotnet: command not found`), CNB hostname resolution failed, and the specified fallback IP was blocked by the sandbox (`socket: Operation not permitted`); the full managed suite and CNB Python runs therefore remain unverified.
+- PR #41 round 2: corrected the stage JSON assertion to read the published camelCase `stage.json` while retaining the resource-plan witness checks; changed the duplicate producer selection to a name refined by identity plus its identity alias; and corrected the CLI selector listing expectation to the single refined selector, separate from unique-identity coverage counts. The three local Python evidence suites passed (99 tests, 5 skipped). `dotnet` remains unavailable locally; director-side managed rerun is pending.
 - Task 3: not started; blocked on Task 2 reporting and candidate policy.
 
 ## Whole-RFC Acceptance
