@@ -61,6 +61,16 @@ internal static class FunctionProtectionRequestValidator
             return false;
         }
 
+        if (options.FallbackPolicy is not (
+                FunctionProtectionFallbackPolicy.None
+                or FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources))
+        {
+            diagnostics.Error(
+                DiagnosticCode.InvalidArgument,
+                "The protection request contains an unknown fallback policy.");
+            return false;
+        }
+
         return true;
     }
 }

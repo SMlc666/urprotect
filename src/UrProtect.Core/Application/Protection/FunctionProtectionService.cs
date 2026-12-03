@@ -24,6 +24,37 @@ public enum FunctionProtectionOutcome
     ValidatedWithinScope,
 }
 
+public enum FunctionProtectionFallbackPolicy
+{
+    None,
+    SkipInsufficientRegisterResources,
+}
+
+public static class FunctionProtectionFallbackPolicyOrdering
+{
+    public static string Describe(FunctionProtectionFallbackPolicy policy) => policy switch
+    {
+        FunctionProtectionFallbackPolicy.None => "none",
+        FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources => "skip-insufficient-register-resources",
+        _ => "unknown",
+    };
+}
+
+public enum FunctionProtectionDisposition
+{
+    Transformed,
+    RetainedOriginal,
+    Failed,
+}
+
+public static class FunctionProtectionCoverageStatus
+{
+    public const string Complete = "complete";
+    public const string Partial = "partial";
+    public const string None = "none";
+    public const string Failed = "failed";
+}
+
 public static class ProtectionPassOrdering
 {
     public static IReadOnlyList<ProtectionPass> Normalize(IReadOnlyList<ProtectionPass> passes)
@@ -53,7 +84,10 @@ public static class ProtectionPassOrdering
 
 public sealed record FunctionProtectionOptions(
     IReadOnlyList<FunctionSelector> Selectors,
-    IReadOnlyList<ProtectionPass> Passes);
+    IReadOnlyList<ProtectionPass> Passes)
+{
+    public FunctionProtectionFallbackPolicy FallbackPolicy { get; init; } = FunctionProtectionFallbackPolicy.None;
+}
 
 public sealed record FunctionProtectionFunctionResult(
     ElfFunctionSymbol Function,
@@ -65,6 +99,85 @@ public sealed record FunctionProtectionFunctionResult(
     public Aarch64RegisterResourcePlan? ResourcePlan { get; init; }
 
     public FunctionProtectionOutcome? Outcome { get; init; }
+
+    public IReadOnlyList<ProtectionPass> AttemptedPasses { get; init; } = Array.Empty<ProtectionPass>();
+
+    public FunctionProtectionDisposition Disposition { get; init; } = FunctionProtectionDisposition.Failed;
+}
+
+public sealed record FunctionProtectionPassCoverage(
+    string Pass,
+    int RequestedFunctionCount,
+    int AttemptedFunctionCount,
+    int AppliedFunctionCount);
+
+public sealed record FunctionProtectionCoverage(
+    string Status,
+    int RequestedFunctionCount,
+    int AttemptedFunctionCount,
+    int TransformedFunctionCount,
+    int SkippedFunctionCount,
+    int FailedFunctionCount,
+    IReadOnlyList<FunctionProtectionPassCoverage> Passes)
+{
+    public static int CountUniqueSelectedFunctions(IEnumerable<FunctionProtectionFunctionResult> functions)
+    {
+        ArgumentNullException.ThrowIfNull(functions);
+        return functions
+            .Where(function => function.Selected)
+            .Select(function => (function.Function.Table, function.Function.TableIndex))
+            .Distinct()
+            .Count();
+    }
+
+    public static FunctionProtectionCoverage Create(
+        int requestedFunctionCount,
+        IReadOnlyList<ProtectionPass> requestedPasses,
+        IReadOnlyList<FunctionProtectionFunctionResult> functions,
+        bool outputAvailable)
+    {
+        ArgumentNullException.ThrowIfNull(requestedPasses);
+        ArgumentNullException.ThrowIfNull(functions);
+        var transformed = functions.Count(function => function.Disposition == FunctionProtectionDisposition.Transformed);
+        var skipped = functions.Count(function => function.Disposition == FunctionProtectionDisposition.RetainedOriginal);
+        var failed = functions.Count(function => function.Disposition == FunctionProtectionDisposition.Failed);
+        var attempted = functions.Count;
+        string status;
+        if (failed > 0)
+        {
+            status = FunctionProtectionCoverageStatus.Failed;
+        }
+        else if (outputAvailable)
+        {
+            status = transformed == 0
+                ? FunctionProtectionCoverageStatus.None
+                : skipped > 0 || transformed < requestedFunctionCount
+                    ? FunctionProtectionCoverageStatus.Partial
+                    : FunctionProtectionCoverageStatus.Complete;
+        }
+        else
+        {
+            status = transformed == 0 && skipped > 0
+                ? FunctionProtectionCoverageStatus.None
+                : FunctionProtectionCoverageStatus.Failed;
+        }
+
+        var passCoverage = ProtectionPassOrdering.Normalize(requestedPasses)
+            .Select(pass => new FunctionProtectionPassCoverage(
+                ProtectionPassOrdering.Describe(pass),
+                requestedFunctionCount,
+                functions.Count(function => function.AttemptedPasses.Contains(pass)),
+                functions.Count(function => function.AppliedPasses.Contains(pass))))
+            .ToArray();
+        return new FunctionProtectionCoverage(
+            status,
+            requestedFunctionCount,
+            attempted,
+            transformed,
+            skipped,
+            failed,
+            passCoverage);
+    }
 }
 
 public sealed record FunctionProtectionResult(

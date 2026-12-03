@@ -229,7 +229,10 @@ public sealed class ProtectedImageProducer
                 producerOptions.Profile,
                 HostContextContract.EntrySymbol)
             : null;
-        var normalizedRequest = new FunctionProtectionOptions(selectors, passes);
+        var normalizedRequest = new FunctionProtectionOptions(selectors, passes)
+        {
+            FallbackPolicy = request.FallbackPolicy,
+        };
         var workflowPlan = externalProviderFacts is null || externalProviderExtension is null
             ? workflow.Plan(sourceSnapshot, normalizedRequest, proofContext)
             : workflow.PlanWithExternalProvider(

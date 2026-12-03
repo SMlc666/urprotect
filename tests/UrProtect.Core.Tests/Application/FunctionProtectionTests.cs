@@ -14,6 +14,16 @@ public sealed class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
+    private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
+    private static readonly string[] DuplicateSelectorDisplayValues =
+    [
+        "name=urp_api_v2, table=symtab, index=21",
+        "table=symtab, index=21",
+    ];
+
+    private static readonly string[] SkipRegisterResourcesImageArgs =
+        ["protect-image", "--skip-insufficient-register-resources"];
+
     private static string? ProtectionOutcome(FunctionProtectionFunctionResult result) =>
         result.Outcome?.ToString();
 
@@ -922,6 +932,12 @@ public sealed class FunctionProtectionTests
     public void FailedSelectedTransformationIsAtomic()
     {
         var source = WithProgramHeaderSlot(ReadVersionedFixture());
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Static && function.TableIndex == 23);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parsed.File, selected);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
 
         var result = new ProtectionWorkflow().ExecuteFinal(
             source,
@@ -934,7 +950,428 @@ public sealed class FunctionProtectionTests
         Assert.Contains(
             result.Diagnostics,
             diagnostic => diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable);
-        Assert.Equal("PassUnsupported", ProtectionOutcome(Assert.Single(result.Functions)));
+        var failedFunction = Assert.Single(result.Functions);
+        Assert.Equal("PassUnsupported", ProtectionOutcome(failedFunction));
+        Assert.NotNull(failedFunction.ResourcePlan);
+        Assert.False(failedFunction.ResourcePlan!.IsSufficient);
+        Assert.Equal(
+            "Register permutation requires both x9 and x10 to carry function values.",
+            failedFunction.ResourcePlan.FailureReason);
+        Assert.Equal(new[] { ProtectionPass.RegisterPermutation }, failedFunction.AttemptedPasses);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void MixedSelectionRemainsAtomicWithoutTheOptInPolicy()
+    {
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(ReadVersionedFixture()));
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[]
+                {
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23),
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+                },
+                new[] { ProtectionPass.RegisterPermutation }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void OptInSkipsOnlyThePostAnalysisRegisterResourceLimitation()
+    {
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(ReadVersionedFixture()));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var skipped = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Static && function.TableIndex == 23);
+        var transformed = Assert.Single(parsed.File.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Static && function.TableIndex == 21);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[]
+                {
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23),
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+                },
+                new[] { ProtectionPass.RegisterPermutation })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        var skippedResult = Assert.Single(result.Functions, function => function.Function.TableIndex == 23);
+        Assert.Equal(FunctionProtectionDisposition.RetainedOriginal, skippedResult.Disposition);
+        Assert.Equal("PassUnsupported", ProtectionOutcome(skippedResult));
+        Assert.False(skippedResult.Transformed);
+        Assert.Equal(new[] { ProtectionPass.RegisterPermutation }, skippedResult.AttemptedPasses);
+        Assert.Empty(skippedResult.AppliedPasses);
+        Assert.Contains(skippedResult.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable);
+
+        var transformedResult = Assert.Single(result.Functions, function => function.Function.TableIndex == 21);
+        Assert.Equal(FunctionProtectionDisposition.Transformed, transformedResult.Disposition);
+        Assert.True(transformedResult.Transformed);
+        Assert.Equal(new[] { ProtectionPass.RegisterPermutation }, transformedResult.AttemptedPasses);
+        Assert.Equal(new[] { ProtectionPass.RegisterPermutation }, transformedResult.AppliedPasses);
+
+        Assert.True(parsed.File.LoadMap.TryVirtualAddressToFileOffset(skipped.Value, skipped.Size, out var skippedOffset));
+        Assert.Equal(
+            source.AsSpan(checked((int)skippedOffset), checked((int)skipped.Size)).ToArray(),
+            result.OutputBytes!.AsSpan(checked((int)skippedOffset), checked((int)skipped.Size)).ToArray());
+        Assert.True(parsed.File.LoadMap.TryVirtualAddressToFileOffset(transformed.Value, transformed.Size, out var transformedOffset));
+        Assert.NotEqual(
+            source.AsSpan(checked((int)transformedOffset), checked((int)transformed.Size)).ToArray(),
+            result.OutputBytes.AsSpan(checked((int)transformedOffset), checked((int)transformed.Size)).ToArray());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void ProtectedImageStageCarriesPartialFunctionCoverageForTheCandidateProducer()
+    {
+        using var temporary = new TemporaryDirectory();
+        var sourcePath = temporary.Path("input.elf");
+        var artifactPath = temporary.Path("protected-image.bin");
+        var rolePath = temporary.Path("protected-image.json");
+        var manifestPath = temporary.Path("SHA256SUMS");
+        var stagePath = temporary.Path("stage.json");
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(ReadVersionedFixture()));
+        File.WriteAllBytes(sourcePath, source);
+
+        var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
+            sourcePath,
+            artifactPath,
+            rolePath,
+            manifestPath,
+            stagePath,
+            null,
+            "partial-register-resource-candidate",
+            ProtectedImageProfile.OuterExecveat,
+            "partial-producer-test",
+            null,
+            ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+            null,
+            null,
+            new[]
+            {
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23),
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+            },
+            new[] { ProtectionPass.RegisterPermutation },
+            SkipRegisterResourcesImageArgs,
+            "test")
+        {
+            FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+        });
+
+        Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
+        Assert.True(command.Published);
+        Assert.True(File.Exists(artifactPath));
+        Assert.Equal(ProtectedImageStageRecord.CurrentSchemaVersion, command.Stage.SchemaVersion);
+        Assert.Equal("partial", command.Stage.TransformationStatus);
+        Assert.Equal("skip-insufficient-register-resources", command.Stage.FallbackPolicy);
+        Assert.Equal("partial", command.Stage.Coverage.Status);
+        Assert.Equal(2, command.Stage.Coverage.RequestedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.TransformedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.SkippedFunctionCount);
+        var passCoverage = Assert.Single(command.Stage.Coverage.Passes);
+        Assert.Equal("register-permutation", passCoverage.Pass);
+        Assert.Equal(2, passCoverage.RequestedFunctionCount);
+        Assert.Equal(2, passCoverage.AttemptedFunctionCount);
+        Assert.Equal(1, passCoverage.AppliedFunctionCount);
+        var skipped = Assert.Single(command.Stage.Functions, function => function.TableIndex == 23);
+        Assert.Equal("RetainedOriginal", skipped.Disposition);
+        Assert.Equal(RegisterPermutationPassNames, skipped.AttemptedPasses);
+        Assert.Empty(skipped.AppliedPasses);
+        Assert.Contains(skipped.Diagnostics, diagnostic => diagnostic.Code == "FunctionResourceUnavailable");
+        using var serializedStage = JsonDocument.Parse(File.ReadAllText(stagePath));
+        var serializedSkipped = Assert.Single(
+            serializedStage.RootElement.GetProperty("functions").EnumerateArray(),
+            function => function.GetProperty("tableIndex").GetUInt32() == 23);
+        var resourcePlan = serializedSkipped.GetProperty("resourcePlan");
+        Assert.False(resourcePlan.GetProperty("sufficient").GetBoolean());
+        Assert.Equal(
+            Assert.Single(skipped.Diagnostics).Message,
+            resourcePlan.GetProperty("failureReason").GetString());
+        var transformed = Assert.Single(command.Stage.Functions, function => function.TableIndex == 21);
+        Assert.Equal("Transformed", transformed.Disposition);
+        Assert.Equal(RegisterPermutationPassNames, transformed.AppliedPasses);
+
+        var invalidRangeSource = ElfFixture.ExactIndirectBranchFunctionPie();
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            invalidRangeSource.AsSpan(ElfFixture.SecondProgramHeaderOffset + 32, sizeof(ulong)),
+            sizeof(uint));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            invalidRangeSource.AsSpan(ElfFixture.SecondProgramHeaderOffset + 40, sizeof(ulong)),
+            sizeof(uint));
+        var invalidRangeResult = new ProtectionWorkflow().ExecuteFinal(
+            invalidRangeSource,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.RegisterPermutation })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
+        var invalidRangeFunction = Assert.Single(invalidRangeResult.Functions);
+        Assert.Equal(FunctionProtectionOutcome.InvalidInput, invalidRangeFunction.Outcome);
+        Assert.Null(invalidRangeFunction.ResourcePlan);
+        Assert.Equal(DiagnosticCode.FunctionResourceUnavailable, Assert.Single(invalidRangeFunction.Diagnostics).Code);
+        var relabeledRangeRecord = ProtectedImageStageFunctionRecord.From(invalidRangeFunction) with
+        {
+            Name = skipped.Name,
+            Table = skipped.Table,
+            TableIndex = skipped.TableIndex,
+            Address = skipped.Address,
+            Size = skipped.Size,
+            AttemptedPasses = RegisterPermutationPassNames,
+            Disposition = FunctionProtectionDisposition.RetainedOriginal.ToString(),
+            Outcome = FunctionProtectionOutcome.PassUnsupported.ToString(),
+            Diagnostics = invalidRangeFunction.Diagnostics
+                .Select(ProtectedImageStageDiagnostic.From)
+                .Select(diagnostic => diagnostic with { Offset = skipped.Address })
+                .ToArray(),
+        };
+        var relabeledRangeStage = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex ? relabeledRangeRecord : function)
+                .ToArray(),
+        };
+        Assert.False(relabeledRangeStage.Validate(new DiagnosticBag()));
+
+        var duplicateFunctionIdentityStage = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex
+                    ? function with { TableIndex = transformed.TableIndex }
+                    : function)
+                .ToArray(),
+        };
+        Assert.False(duplicateFunctionIdentityStage.Validate(new DiagnosticBag()));
+
+        var skippedWithoutAttempt = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex
+                    ? function with { AttemptedPasses = Array.Empty<string>() }
+                    : function)
+                .ToArray(),
+            Coverage = command.Stage.Coverage with
+            {
+                Passes = new[] { passCoverage with { AttemptedFunctionCount = 1 } },
+            },
+        };
+        Assert.False(skippedWithoutAttempt.Validate(new DiagnosticBag()));
+
+        var passedPartialMissingFunction = command.Stage with
+        {
+            Functions = new[] { transformed },
+            Coverage = command.Stage.Coverage with
+            {
+                AttemptedFunctionCount = 1,
+                SkippedFunctionCount = 0,
+                Passes = new[] { passCoverage with { AttemptedFunctionCount = 1 } },
+            },
+        };
+        Assert.False(passedPartialMissingFunction.Validate(new DiagnosticBag()));
+
+        var retainedWithAppliedPass = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == 23
+                    ? function with { AppliedPasses = RegisterPermutationPassNames }
+                    : function)
+                .ToArray(),
+            Coverage = command.Stage.Coverage with
+            {
+                Passes = new[] { passCoverage with { AppliedFunctionCount = 2 } },
+            },
+        };
+        var inconsistentDiagnostics = new DiagnosticBag();
+        Assert.False(retainedWithAppliedPass.Validate(inconsistentDiagnostics));
+
+        var skippedWithoutOptIn = command.Stage with { FallbackPolicy = "none" };
+        var missingOptInDiagnostics = new DiagnosticBag();
+        Assert.False(skippedWithoutOptIn.Validate(missingOptInDiagnostics));
+
+        var missingPassCoverage = command.Stage with
+        {
+            Coverage = command.Stage.Coverage with { Passes = null! },
+        };
+        var missingCoverageDiagnostics = new DiagnosticBag();
+        Assert.False(missingPassCoverage.Validate(missingCoverageDiagnostics));
+
+        var decoded = ProtectedImageCodec.Decode(File.ReadAllBytes(artifactPath));
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var region = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageEmitRegion>());
+        Assert.Equal(transformed.Address, region.SourceAddress.Value);
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void ProtectedImageStageCountsDuplicateSelectorsAsOneResolvedFunction()
+    {
+        using var temporary = new TemporaryDirectory();
+        var sourcePath = temporary.Path("input.elf");
+        var artifactPath = temporary.Path("protected-image.bin");
+        var rolePath = temporary.Path("protected-image.json");
+        var manifestPath = temporary.Path("SHA256SUMS");
+        var stagePath = temporary.Path("stage.json");
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(ReadVersionedFixture()));
+        File.WriteAllBytes(sourcePath, source);
+
+        var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
+            sourcePath,
+            artifactPath,
+            rolePath,
+            manifestPath,
+            stagePath,
+            null,
+            "duplicate-selector-candidate",
+            ProtectedImageProfile.OuterExecveat,
+            "duplicate-selector-producer-test",
+            null,
+            ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+            null,
+            null,
+            new[]
+            {
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21, name: "urp_api_v2"),
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+            },
+            new[] { ProtectionPass.RegisterPermutation },
+            Array.Empty<string>(),
+            "test"));
+
+        Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
+        Assert.True(command.Published);
+        Assert.Equal(2, command.Stage.Selectors.Count);
+        Assert.Equal(DuplicateSelectorDisplayValues, command.Stage.Selectors);
+        Assert.Equal(FunctionProtectionCoverageStatus.Complete, command.Stage.Coverage.Status);
+        Assert.Equal(1, command.Stage.Coverage.RequestedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.AttemptedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.TransformedFunctionCount);
+        Assert.Single(command.Stage.Functions);
+        Assert.True(command.Stage.Validate(new DiagnosticBag()));
+
+        var underreportedCoverage = command.Stage with
+        {
+            Selectors = new[]
+            {
+                "table=symtab, index=21",
+                "table=symtab, index=23",
+            },
+        };
+        Assert.Equal("passed", underreportedCoverage.Status);
+        Assert.Equal("complete", underreportedCoverage.Coverage.Status);
+        Assert.Equal(1, underreportedCoverage.Coverage.RequestedFunctionCount);
+        Assert.Single(underreportedCoverage.Functions);
+        Assert.Equal("Transformed", Assert.Single(underreportedCoverage.Functions).Disposition);
+        Assert.False(underreportedCoverage.Validate(new DiagnosticBag()));
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void ProtectedImageAllSkippedStageRetainsCoverageWithoutPublishingAnArtifact()
+    {
+        using var temporary = new TemporaryDirectory();
+        var sourcePath = temporary.Path("input.elf");
+        var artifactPath = temporary.Path("protected-image.bin");
+        var rolePath = temporary.Path("protected-image.json");
+        var manifestPath = temporary.Path("SHA256SUMS");
+        var stagePath = temporary.Path("stage.json");
+        File.WriteAllBytes(sourcePath, WithProgramHeaderSlot(ReadVersionedFixture()));
+
+        var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
+            sourcePath,
+            artifactPath,
+            rolePath,
+            manifestPath,
+            stagePath,
+            null,
+            "all-skipped-register-resource-candidate",
+            ProtectedImageProfile.OuterExecveat,
+            "all-skipped-producer-test",
+            null,
+            ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+            null,
+            null,
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23) },
+            new[] { ProtectionPass.RegisterPermutation },
+            SkipRegisterResourcesImageArgs,
+            "test")
+        {
+            FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+        });
+
+        Assert.False(command.IsSuccess);
+        Assert.False(command.Published);
+        Assert.False(File.Exists(artifactPath));
+        Assert.False(File.Exists(rolePath));
+        Assert.Equal(ProtectedImageStageRecord.FailedStatus, command.Stage.Status);
+        Assert.Equal("none", command.Stage.Coverage.Status);
+        Assert.Equal(0, command.Stage.TransformedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.SkippedFunctionCount);
+        Assert.Equal("RetainedOriginal", Assert.Single(command.Stage.Functions).Disposition);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void AllSkippedSelectionProducesNoSuccessfulProtectionArtifact()
+    {
+        var source = WithProgramHeaderSlot(ReadVersionedFixture());
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23) },
+                new[] { ProtectionPass.RegisterPermutation })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectionPassFailed);
+        Assert.Equal(FunctionProtectionDisposition.RetainedOriginal, Assert.Single(result.Functions).Disposition);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnapprovedAnalysisDiagnosisStillAbortsWhenAnotherFunctionIsSkipped()
+    {
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithUnresolvedCallV2(ReadVersionedFixture()));
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[]
+                {
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23),
+                    FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+                },
+                new[] { ProtectionPass.RegisterPermutation })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+        Assert.Contains(result.Functions, function =>
+            function.Function.TableIndex == 23
+            && function.Disposition == FunctionProtectionDisposition.RetainedOriginal);
     }
 
     [Fact]
@@ -953,14 +1390,20 @@ public sealed class FunctionProtectionTests
             source,
             new FunctionProtectionOptions(
                 new[] { FunctionSelector.ByAddress(0x1200) },
-                new[] { ProtectionPass.ControlFlowFlattening }));
+                new[] { ProtectionPass.ControlFlowFlattening })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.OutputBytes);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable
             && diagnostic.IsError);
-        Assert.Equal("InvalidInput", ProtectionOutcome(Assert.Single(result.Functions)));
+        var invalidFunction = Assert.Single(result.Functions);
+        Assert.Equal("InvalidInput", ProtectionOutcome(invalidFunction));
+        Assert.Null(invalidFunction.ResourcePlan);
+        Assert.Equal(FunctionProtectionDisposition.Failed, invalidFunction.Disposition);
     }
 
     [Fact]

@@ -75,6 +75,262 @@ class ExternalProviderRootResourceBoundsTests(unittest.TestCase):
                     CHECKER.write_closed_manifest(over_directories)
             self.assertTrue(all(flags & getattr(os, "O_DIRECTORY", 0) for flags in opened_flags))
 
+
+def producer_stage_v2() -> dict:
+    failure_reason = "Register permutation requires both x9 and x10 to carry function values."
+    used = [9]
+    reserved = [16, 18]
+    available = [register for register in range(31) if register not in used and register not in reserved]
+    return {
+        "schemaVersion": 2,
+        "abiVersion": 1,
+        "stage": "protected-image-producer",
+        "status": "failed",
+        "unitId": "external-provider-coverage-test",
+        "profile": "host-context-entry",
+        "transformationStatus": "failed",
+        "transformedFunctionCount": 0,
+        "selectors": ["table=symtab, index=23"],
+        "passes": ["register-permutation"],
+        "fallbackPolicy": "skip-insufficient-register-resources",
+        "coverage": {
+            "status": "none",
+            "requestedFunctionCount": 1,
+            "attemptedFunctionCount": 1,
+            "transformedFunctionCount": 0,
+            "skippedFunctionCount": 1,
+            "failedFunctionCount": 0,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "appliedFunctionCount": 0,
+            }],
+        },
+        "functions": [{
+            "name": "urp_api_v1",
+            "table": "symtab",
+            "tableIndex": 23,
+            "address": 820,
+            "size": 8,
+            "attemptedPasses": ["register-permutation"],
+            "appliedPasses": [],
+            "disposition": "RetainedOriginal",
+            "outcome": "PassUnsupported",
+            "resourcePlan": {
+                "usedGeneralRegisters": used,
+                "reservedGeneralRegisters": reserved,
+                "availableScratchRegisters": available,
+                "pressure": len(used),
+                "sufficient": False,
+                "failureReason": failure_reason,
+            },
+            "diagnostics": [{
+                "severity": "Error",
+                "code": "FunctionResourceUnavailable",
+                "message": failure_reason,
+                "offset": 820,
+            }],
+        }],
+        "diagnostics": [{
+            "severity": "Error",
+            "code": "ProtectionPassFailed",
+            "message": "No selected function could be transformed; no protection artifact was produced.",
+            "offset": None,
+        }],
+        "publicationComplete": False,
+    }
+
+
+def integer_schema_documents(stage: dict) -> dict[str, dict]:
+    empty_state = {
+        "activeProviderReferences": 0,
+        "nextImageHandle": 0,
+        "openDescriptorCount": 0,
+        "registeredImageCount": 0,
+        "registeredImageDescriptorCount": 0,
+    }
+    first_fields = (
+        "statusCode", "expectedFailureStatusCode", "publishedHandle", "memfdAttemptsDelta", "loaderAttemptsDelta",
+        "providerTableAddress", "providerLoadBias", "consumerGotSlotAddress", "consumerGotValue", "consumerLoadBias",
+    )
+    retry_fields = (
+        "loadStatusCode", "memfdAttemptsDelta", "loaderAttemptsDelta", "providerTableAddress", "providerLoadBias",
+        "consumerGotSlotAddress", "consumerGotValue", "consumerLoadBias", "entryLookupStatus", "observerLookupStatus",
+        "entryStatus", "observerStatus",
+    )
+    rollback = {
+        "schemaVersion": 2,
+        "provider": {"size": 16},
+        "input": {"nativeImageSize": 1},
+        "baseline": {"nextImageHandle": 0, "openDescriptorCount": 0, "registeredImageCount": 0},
+        "failpoint": {"providerAcquisitions": 0, "consumerDlmopenSuccesses": 0, "bindingVerifications": 0, "reached": 0},
+        "firstLoad": {**dict.fromkeys(first_fields, 0), "postCleanupState": empty_state},
+        "retry": {**dict.fromkeys(retry_fields, 0), "activeState": empty_state},
+        "release": {"statusCode": 0, "finalState": empty_state},
+        "counters": {"memfdAttemptsBefore": 0, "memfdAttemptsAfter": 0, "loaderAttemptsBefore": 0, "loaderAttemptsAfter": 0},
+        "cleanup": dict.fromkeys((
+            "consumerDlcloseResult", "consumerFdCloseResult", "providerReleaseStatus", "providerDlcloseResult",
+            "providerFdCloseResult", "providerReleaseCallsAfterFailure", "consumerDlcloseCalls", "consumerFdCloseCalls",
+        ), 0),
+    }
+    documents = {
+        "commands.json": {
+            "schemaVersion": 1,
+            **{name: {"exitStatus": 0} for name in (
+                "producer", "rehydration", "wrongProviderSha256Rollback", "transformedNativeRollback",
+            )},
+            "handoffs": [],
+        },
+        "stage.json": stage,
+        "protected-image.json": {"schemaVersion": 1, "abiVersion": 1, "artifactSize": 1},
+        "native-image.json": {
+            "schemaVersion": 1, "abiVersion": 1, "nativeImageSize": 1,
+            "requiredCapabilities": 11, "hostContextAbiVersion": 1,
+        },
+        "rehydration.json": {
+            "schemaVersion": 1, "abiVersion": 1, "nativeImageSize": 1,
+            "hostContextAbiVersion": 1, "requiredCapabilities": 11,
+            "layoutEvidence": {"schemaVersion": 3, "strategy": 3, "outputLength": 1},
+        },
+        "native-build.json": {"schemaVersion": 1},
+        "negative-provider-sha256.json": {"schemaVersion": 1, "exitStatus": 1},
+        "negative-rehydration.json": {
+            "schemaVersion": 1, "abiVersion": 1, "requiredCapabilities": 11, "hostContextAbiVersion": 1,
+        },
+        "transformed-native-rollback.json": rollback,
+        "producer.json": {"schemaVersion": 1},
+        "rehydration-command.json": {"schemaVersion": 1},
+    }
+    for lane in ("source", "transformed"):
+        for symbol in CHECKER.ENTRY_SYMBOLS:
+            for index in CHECKER.INDICES:
+                documents[f"handoffs/{lane}/{symbol}/index-{index}.json"] = {"schemaVersion": 1}
+    return documents
+
+
+class ExternalProviderProducerStageCoverageTests(unittest.TestCase):
+    def validate(self, stage: dict) -> None:
+        documents = integer_schema_documents(stage)
+        with mock.patch.object(CHECKER, "read_json", side_effect=lambda _root, relative: documents[relative]):
+            CHECKER._validate_root_integer_schemas(Path("unused"))
+
+    def test_v2_stage_coverage_is_reconciled_against_function_records(self) -> None:
+        stage = producer_stage_v2()
+        self.validate(stage)
+
+        bad_pass_count = json.loads(json.dumps(stage))
+        bad_pass_count["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            self.validate(bad_pass_count)
+
+        duplicate_identity = json.loads(json.dumps(stage))
+        duplicate_function = json.loads(json.dumps(duplicate_identity["functions"][0]))
+        duplicate_function["name"] = "other"
+        duplicate_identity["functions"].append(duplicate_function)
+        duplicate_identity["selectors"].append("name=other")
+        duplicate_identity["coverage"].update({
+            "requestedFunctionCount": 2,
+            "attemptedFunctionCount": 2,
+            "skippedFunctionCount": 2,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 2,
+                "attemptedFunctionCount": 2,
+                "appliedFunctionCount": 0,
+            }],
+        })
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            self.validate(duplicate_identity)
+
+        no_attempt = json.loads(json.dumps(stage))
+        no_attempt["functions"][0]["attemptedPasses"] = []
+        no_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            self.validate(no_attempt)
+
+        missing_resource_plan = json.loads(json.dumps(stage))
+        missing_resource_plan["functions"][0].pop("resourcePlan")
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            self.validate(missing_resource_plan)
+
+        missing_passed_record = json.loads(json.dumps(stage))
+        missing_passed_record["status"] = "passed"
+        missing_passed_record["transformationStatus"] = "partial"
+        missing_passed_record["transformedFunctionCount"] = 1
+        missing_passed_record["selectors"].append("table=symtab, index=21")
+        missing_passed_record["functions"] = [{
+            "name": "target",
+            "table": "symtab",
+            "tableIndex": 21,
+            "address": 4096,
+            "size": 8,
+            "attemptedPasses": ["register-permutation"],
+            "appliedPasses": ["register-permutation"],
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "diagnostics": [],
+        }]
+        missing_passed_record["coverage"].update({
+            "status": "partial",
+            "requestedFunctionCount": 2,
+            "attemptedFunctionCount": 1,
+            "transformedFunctionCount": 1,
+            "skippedFunctionCount": 0,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 2,
+                "attemptedFunctionCount": 1,
+                "appliedFunctionCount": 1,
+            }],
+        })
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            self.validate(missing_passed_record)
+
+    def test_complete_producer_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = producer_stage_v2()
+        transformed = json.loads(json.dumps(stage["functions"][0]))
+        transformed.update({
+            "name": "target",
+            "tableIndex": 21,
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "appliedPasses": ["register-permutation"],
+            "diagnostics": [],
+        })
+        transformed.pop("resourcePlan")
+        stage.update({
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["name=target", "table=symtab, index=21"],
+            "functions": [transformed],
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+        })
+
+        CHECKER.check_producer_stage_v2_coverage(stage)
+        stage["selectors"] = ["table=symtab, index=21", "table=symtab, index=23"]
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            CHECKER.check_producer_stage_v2_coverage(stage)
+
+        bool_count = json.loads(json.dumps(stage))
+        bool_count["coverage"]["requestedFunctionCount"] = True
+        with self.assertRaisesRegex(SystemExit, "integer"):
+            self.validate(bool_count)
+
     def test_manifest_line_count_is_checked_before_splitlines(self) -> None:
         with tempfile.TemporaryDirectory(prefix="provider-manifest-entry-bound-") as directory:
             root = Path(directory)
