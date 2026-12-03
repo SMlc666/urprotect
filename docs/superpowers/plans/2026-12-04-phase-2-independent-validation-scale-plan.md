@@ -80,6 +80,12 @@ The independent checker must reject duplicate function identities, selector/coun
 - Keep the four strict-compatibility-shard jobs and independent-evaluator as the separate 100-unit strict regression; they do not add real-sample rows.
 - Preserve RUNNER_TEMP-only acquisition, networkless sample execution, current resource/time/output limits, and the existing never-upload-raw-inputs rule.
 
+## Runtime and Artifact Budget
+
+Bind Phase 2 to the existing `real-sample-matrix` lane on PR, nightly, and release. The current job has a 90-minute timeout and four concurrent workers ([workflow job limits](../../../.github/workflows/ci.yml#L920-L929)). Each isolated sample command is limited to 30 seconds, 536,870,912 bytes of address space, 32 processes, and 1,048,576 output bytes ([runner invocation](../../../scripts/run-real-sample-matrix.sh#L848-L854)). Source archive acquisition is capped at 64 MiB ([schema constant](../../../scripts/real_sample_schema.py#L38), [download limit use](../../../scripts/run-real-sample-matrix.sh#L923-L930)). The evidence checker rejects an individual retained text file over 16 MiB ([file bound](../../../scripts/check-real-sample-evidence.py#L429-L435)); CI uploads the sanitized `.artifacts/real-samples/` tree ([artifact step](../../../.github/workflows/ci.yml#L1051-L1057)). The workflow does not configure an aggregate artifact-byte ceiling, so the per-file bound is not an aggregate budget.
+
+These existing controls are hard lane limits, not an invented Phase 2 scale budget. During the pilot, measure each row's elapsed wall time from the project worker's start through its terminal row evidence, and sum regular-file bytes in that project's evidence directory after final sanitization and before upload. Key both values by tier and project. Also publish the tier's full job wall time and total uploaded evidence bytes so setup, parallel work, sanitizer, and aggregate evidence costs remain visible. The pilot acceptance must ratify explicit numeric per-row runtime and artifact-byte budgets and an aggregate artifact-byte budget in this plan, using those measurements. The runtime budget must fit the existing 90-minute job ceiling at four workers, and the evidence must continue to satisfy the existing per-command, archive, and per-file bounds. Do not start Slice 4 until the measured costs and exact budgets are published and ratified here.
+
 ## PR-Sized Slices
 
 ### Slice 1 — Lock pilot selectors and prove the reporting contract
@@ -98,6 +104,7 @@ The independent checker must reject duplicate function identities, selector/coun
 - [ ] Select the first uniquely selectable glibc candidate among the locked gnu-bash/caddy pilot rows only after Slice 1's exact symbol record exists.
 - [ ] Produce and independently check the original input, candidate, Protected Image, rehydrated Native Image, baseline/target behavior, and byte-dependent source checks before cleanup.
 - [ ] Retain successful and rejected candidate outcomes with first-failure stage and replayable sanitized diagnostics.
+- [ ] Record per-row end-to-end elapsed time and the byte total of the sanitized retained evidence for this pilot row; preserve tier and project identity in the measurements.
 - [ ] Acceptance: at least one unmodified glibc sample has an independently validated transformed function; any pilot rejection is still reported and does not become a false success.
 
 ### Slice 3 — Musl and Bionic pilot rows
@@ -106,15 +113,30 @@ The independent checker must reject duplicate function identities, selector/coun
 
 - [ ] Run alpine-7zip and nodejs only in their registry-declared musl and Bionic closures with their exact selectors frozen from Slice 1.
 - [ ] Bind the musl runtime identity and locked Bionic Termux closure/loader identity; compare unmodified and transformed execution inside the same runtime-specific isolation path.
-- [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open. No runtime may borrow another runtime's result.
+- [ ] Record elapsed time and sanitized retained evidence bytes for every pilot row executed in Slice 2 or Slice 3, keyed by tier and project; publish per-row measurements, per-tier job wall time, and total uploaded evidence bytes, including rows ending in rejection or environment failure.
+- [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open; pilot cost measurements are published and the exact numeric per-row runtime, per-row evidence-byte, and aggregate evidence-byte budgets are ratified in this plan before Slice 4. No runtime may borrow another runtime's result.
 
-### Slice 4 — Expand to all 100 registered projects
+### Slice 4 — Expand to all 100 registered projects in runtime tranches
 
 **Files:** fixtures/real-samples/protection-policy.json; scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/render-real-sample-report.py; focused real-sample evidence tests; .github/workflows/ci.yml; docs/engineering/specs/backend/quality-guidelines.md.
 
 - [ ] Add only individually reviewed, exact selectors to the policy. A project with no selectable function still receives an explicit measured report.
-- [ ] Execute all 100 project rows on every required tier; retain actual runtime, compiler-family, optimization, language, linkage/layout, and per-function classifications with unknowns explicit.
-- [ ] Acceptance: 100/100 project reports independently pass, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload.
+- [ ] Keep each runtime tranche independently mergeable and gated on the ratified pilot budgets. Retain actual runtime, compiler-family, optimization, language, linkage/layout, and per-function classifications with unknowns explicit.
+
+#### Slice 4a — glibc tranche (78 projects)
+
+- [ ] Execute the 78 registry-declared glibc project rows on PR, nightly, and release tiers.
+- [ ] Acceptance: 78/78 glibc reports independently pass on each tier, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload; measured cost stays within the ratified budgets.
+
+#### Slice 4b — musl tranche (21 projects)
+
+- [ ] Execute the 21 registry-declared musl project rows on PR, nightly, and release tiers.
+- [ ] Acceptance: 21/21 musl reports independently pass on each tier, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload; measured cost stays within the ratified budgets.
+
+#### Slice 4c — Bionic tranche (1 project)
+
+- [ ] Execute the 1 registry-declared Bionic project row on PR, nightly, and release tiers.
+- [ ] Acceptance: 1/1 Bionic report independently passes on each tier, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload; measured cost stays within the ratified budgets.
 
 ### Slice 5 — User release-policy decision
 

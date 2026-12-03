@@ -66,9 +66,9 @@ The parser and rewriter source define these rejection families. Each family need
 | Unrepresentable pointer encodings | FDE initial-location or header pointer/count/table encoding is not fixed-width where rewriting requires it; indirect or unsupported application/format cannot be written; mapped address/range is not representable in the original CIE/header encoding. | UnwindMetadataUnsupported and exact encoding witness; no output. |
 | Same-length/layout constraint | The rewritten FDE or whole .eh_frame would change length without coordinated section/layout update; an FDE instruction boundary falls outside its record; or a canonical effect cannot preserve the bounded record width. | UnwindMetadataUnsupported or UnwindMetadataMalformed, plus proof no Protected Image was published. |
 
-The implementation bounds that tests must pin include MaximumRecordBytes 1 MiB, MaximumInstructionsPerRecord 65,536, MaximumAugmentationBytes 65,536, MaximumHeaderEntries 262,144, MaximumLebBytes 10, MaximumCfiEffects 65,536, and MaximumCfiOffset 1 MiB. A missing .eh_frame section produces UnwindMetadataUnavailable; it is not itself malformed metadata and cannot serve as a malformed-family negative.
+The implementation bounds that tests must pin include MaximumRecordBytes 1 MiB, MaximumInstructionsPerRecord 65,536, MaximumAugmentationBytes 65,536, MaximumHeaderEntries 262,144, MaximumLebBytes 10, MaximumInstructionBytes 1 MiB, MaximumRegisterNumber 4,096, MaximumCfiEffects 65,536, and MaximumCfiOffset 1 MiB ([configured constants](../../../src/UrProtect.Core/UnwindMetadata/UnwindMetadataContracts.cs#L146-L156)). Slice 2 must add a header-count rejection above MaximumHeaderEntries and a CIE return-register rejection above MaximumRegisterNumber. Disposition the standalone MaximumInstructionBytes rejection case: its 1 MiB limit equals MaximumRecordBytes, which is checked before CIE/FDE instruction parsing, so a block larger than the instruction limit cannot reach TryReadBlock as an independent case ([record bound](../../../src/UrProtect.Core/UnwindMetadata/UnwindMetadataParser.cs#L212-L220), [block bound](../../../src/UrProtect.Core/UnwindMetadata/UnwindMetadataParser.cs#L745-L755)). Keep the record-size regression as coverage for that earlier rejection and revisit this disposition if the limits diverge. A missing .eh_frame section produces UnwindMetadataUnavailable; it is not itself malformed metadata and cannot serve as a malformed-family negative.
 
-Current parser coverage includes unknown CIE reference, record overrun, header FDE-count bound, GCC-shaped records, raw instruction retention, and sectionless-unavailable behavior. Current rewriter coverage includes identity map, mapped FDE/header edits, same-width NOP effect, unrelated FDE exclusion, missing mapping, transactional layout/materialization, and unsupported effect. Slices add focused negatives for the uncovered rejection classes above.
+Current parser coverage includes unknown CIE reference, record overrun, a truncated header FDE table, GCC-shaped records, raw instruction retention, and sectionless-unavailable behavior. `RejectsAHeaderWithAnOutOfRangeFdeCount` sets the header count to 2 while the fixture contains one table entry, so it exercises truncation; it does not cross the configured MaximumHeaderEntries bound of 262,144 ([existing test](../../../tests/UrProtect.Core.Tests/UnwindMetadata/UnwindMetadataParserTests.cs#L89-L102), [bound check](../../../src/UrProtect.Core/UnwindMetadata/UnwindMetadataParser.cs#L811-L818)). Add a separate header-count rejection test above that maximum. Current rewriter coverage includes identity map, mapped FDE/header edits, same-width NOP effect, unrelated FDE exclusion, missing mapping, transactional layout/materialization, and unsupported effect. Slice 2 adds focused negatives for the missing MaximumHeaderEntries and MaximumRegisterNumber rejection cases; the separate MaximumInstructionBytes case is dispositioned above because the earlier record bound rejects first.
 
 ## Toolchain and Runtime Qualification
 
@@ -100,6 +100,7 @@ Current parser coverage includes unknown CIE reference, record overrun, header F
 **Files:** src/UrProtect.Core/UnwindMetadata/UnwindMetadataParser.cs; src/UrProtect.Core/UnwindMetadata/UnwindMetadataRewriter.cs; UnwindMetadataParserTests.cs; UnwindMetadataRewriterTests.cs; tests/test_cfi_evidence.py; scripts/check-cfi-evidence.py.
 
 - [ ] Add test-first regressions for each malformed-family row in the inventory, checking exact diagnostic class, record/effect boundary, and no partial edits/publication.
+- [ ] Add a header-count rejection above MaximumHeaderEntries (separate from the existing truncated-table case) and a CIE return-register rejection above MaximumRegisterNumber. Record the MaximumInstructionBytes test as dispositioned in the inventory: the earlier equal-sized MaximumRecordBytes guard makes an over-limit expression block unreachable as a distinct parser case; retain the record-bound regression and revisit if those limits diverge.
 - [ ] Add checksum-refreshed tampering cases so semantic validation, not only SHA mismatch, rejects rewritten row facts.
 - [ ] Acceptance: every actual parser/rewriter rejection family has a test; current same-length, bounded parsing, source-derived map, and atomic layout contracts remain enforced.
 
@@ -119,21 +120,55 @@ Current parser coverage includes unknown CIE reference, record overrun, header F
 - [ ] Separate the core row's evidence fields from signal and cancellation row identities, even when one native harness execution produces more than one observation.
 - [ ] Acceptance: all six transformed-backtrace runtime/profile rows independently pass their matching source/product/runtime/unwinder checkers; none borrows the existing glibc result.
 
-### Slice 5 — Complete signal-unwind rows
+Each runtime's signal and cancellation work is an independently mergeable sub-slice covering that runtime's two profiles. Together the sub-slices preserve the six signal rows and six cancellation rows.
 
-**Files:** native CFI signal fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; glibc, musl, and Bionic CI lanes.
+### Slice 5a — Complete glibc signal-unwind rows
 
-- [ ] Register and run signal-unwind independently for every runtime/profile pair.
-- [ ] Compare baseline and transformed status, signal frame count, transformed-target frame evidence, streams, and runtime identity. Pair each row with a nearest malformed negative.
-- [ ] Acceptance: six row-local signal results validate, or each blocked tuple remains open with the exact runtime/toolchain failure captured.
+**Files:** native CFI signal fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; glibc CI lane.
 
-### Slice 6 — Complete cancellation-unwind rows
+- [ ] Register and run signal-unwind for glibc / host-context-entry and glibc / outer-execveat.
+- [ ] Compare baseline and transformed status, signal frame count, transformed-target frame evidence, streams, and glibc identity. Pair each row with a nearest malformed negative.
+- [ ] Acceptance: both glibc signal rows validate independently, or each blocked glibc tuple remains open with the exact runtime/toolchain failure captured.
 
-**Files:** native CFI cancellation fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; glibc, musl, and Bionic CI lanes.
+### Slice 5b — Complete musl signal-unwind rows
 
-- [ ] Register and run cancellation-unwind independently for every runtime/profile pair.
-- [ ] Compare baseline and transformed pthread-cancellation result, cleanup count, target-return state, stream/status, and loaded unwinder identity. Do not substitute typed C++ exception success.
-- [ ] Acceptance: six row-local cancellation results validate, or each blocked tuple remains open with exact first-failure evidence.
+**Files:** native CFI signal fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; musl CI lane.
+
+- [ ] Register and run signal-unwind for musl / host-context-entry and musl / outer-execveat.
+- [ ] Compare baseline and transformed status, signal frame count, transformed-target frame evidence, streams, and musl identity. Pair each row with a nearest malformed negative.
+- [ ] Acceptance: both musl signal rows validate independently, or each blocked musl tuple remains open with the exact runtime/toolchain failure captured.
+
+### Slice 5c — Complete Bionic signal-unwind rows
+
+**Files:** native CFI signal fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; Bionic CI lane.
+
+- [ ] Register and run signal-unwind for Bionic / host-context-entry and Bionic / outer-execveat.
+- [ ] Compare baseline and transformed status, signal frame count, transformed-target frame evidence, streams, and Bionic identity. Pair each row with a nearest malformed negative.
+- [ ] Acceptance: both Bionic signal rows validate independently, or each blocked Bionic tuple remains open with the exact runtime/toolchain failure captured.
+
+### Slice 6a — Complete glibc cancellation-unwind rows
+
+**Files:** native CFI cancellation fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; glibc CI lane.
+
+- [ ] Register and run cancellation-unwind for glibc / host-context-entry and glibc / outer-execveat.
+- [ ] Compare baseline and transformed pthread-cancellation result, cleanup count, target-return state, stream/status, and loaded glibc unwinder identity. Do not substitute typed C++ exception success.
+- [ ] Acceptance: both glibc cancellation rows validate independently, or each blocked glibc tuple remains open with exact first-failure evidence.
+
+### Slice 6b — Complete musl cancellation-unwind rows
+
+**Files:** native CFI cancellation fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; musl CI lane.
+
+- [ ] Register and run cancellation-unwind for musl / host-context-entry and musl / outer-execveat.
+- [ ] Compare baseline and transformed pthread-cancellation result, cleanup count, target-return state, stream/status, and loaded musl unwinder identity. Do not substitute typed C++ exception success.
+- [ ] Acceptance: both musl cancellation rows validate independently, or each blocked musl tuple remains open with exact first-failure evidence.
+
+### Slice 6c — Complete Bionic cancellation-unwind rows
+
+**Files:** native CFI cancellation fixture/harness; CFI producer/checker; fixture registry; CFI evidence tests; Bionic CI lane.
+
+- [ ] Register and run cancellation-unwind for Bionic / host-context-entry and Bionic / outer-execveat.
+- [ ] Compare baseline and transformed pthread-cancellation result, cleanup count, target-return state, stream/status, and loaded Bionic unwinder identity. Do not substitute typed C++ exception success.
+- [ ] Acceptance: both Bionic cancellation rows validate independently, or each blocked Bionic tuple remains open with exact first-failure evidence.
 
 ## Plan Acceptance
 
