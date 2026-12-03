@@ -24,6 +24,7 @@ source "${repo_root}/scripts/real_sample_worker_cleanup.sh"
 manifest="${repo_root}/fixtures/real-samples/manifest.json"
 candidates="${repo_root}/fixtures/real-samples/candidates.json"
 runtime_closures="${repo_root}/fixtures/real-samples/runtime-closures.json"
+protection_policy="${repo_root}/fixtures/real-samples/protection-policy.json"
 artifact_root="${REAL_SAMPLE_ARTIFACT_ROOT:-${repo_root}/.artifacts/real-samples/${requested_tier}}"
 mkdir -p "${artifact_root}"
 artifact_root="$(cd "${artifact_root}" && pwd)"
@@ -37,6 +38,7 @@ python3 "${repo_root}/scripts/validate-real-samples.py" "${manifest}" \
   --candidates "${candidates}" --tier "${requested_tier}" >/dev/null
 python3 "${repo_root}/scripts/validate-runtime-closures.py" \
   "${runtime_closures}" "${manifest}" >/dev/null
+python3 "${repo_root}/scripts/validate-protection-policy.py" "${protection_policy}" >/dev/null
 bionic_lock="${repo_root}/fixtures/real-samples/bionic-node-runtime-lock.json"
 mapfile -t bionic_identity < <(python3 - "${bionic_lock}" <<'PY_BIONIC_IMAGE'
 import json
@@ -1010,6 +1012,15 @@ PYAPK
   fi
   local artifact_sha; artifact_sha="$(sha256sum "${artifact}" | awk '{print $1}')"
   printf 'artifactSha256=%s\nsourceArtifactSha256=%s\n' "${artifact_sha}" "${artifact_sha}" >> "${sample_root}/hashes.txt"
+  if ! python3 "${repo_root}/scripts/real_sample_symbol_inventory.py" \
+      --input "${artifact}" --manifest "${manifest}" --policy "${protection_policy}" \
+      --output-root "${sample_root}/function-protection" --project-id "${id}" \
+      --member-path "${artifact_path}" --archive-sha256 "${archive_sha}" \
+      --source-sha256 "${artifact_sha}" --runtime "${runtime}" --tier "${requested_tier}" \
+      > "${sample_root}/logs/function-protection-inventory.log" 2>&1; then
+    write_failure_evidence "${sample_root}" "${id}" "${expected_static}" "${expected_baseline}" "${expected_outer}" not-applicable "bounded function symbol inventory failed"
+    return 1
+  fi
   local inspect_status=0
   if python3 "${repo_root}/scripts/inspect-real-sample.py" --input "${artifact}" --output "${sample_root}/elf-fingerprint.json" \
       --readelf-output "${sample_root}/readelf.txt" --project-id "${id}" --producer "${producer}" --runtime "${runtime}" > "${sample_root}/logs/inspect.log" 2>&1; then :; else inspect_status=$?; fi
@@ -1716,7 +1727,7 @@ PY_NORMALIZE_WORKER
 # Worker scripts inherit only scalar environment variables. Bash
 # function export/import is intentionally avoided because exported functions
 # containing heredocs are not portable across fresh bash sessions.
-export repo_root manifest candidates runtime_closures artifact_root requested_tier \
+export repo_root manifest candidates runtime_closures protection_policy artifact_root requested_tier \
   runner_temp package_cache_root package_archive_cache package_index_cache temp_root \
   isolation_lock isolation_dropper_dir isolation_dropper parallelism manifest_sha \
   max_archive_bytes cli_dll launcher_path bionic_lock bionic_image bionic_lock_sha \
@@ -1857,10 +1868,11 @@ if ! sanitize_evidence; then
   overall_status=1
 fi
 python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
-  --runtime-closures "${runtime_closures}" --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
+  --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
+  --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
   --output-markdown "${artifact_root}/aggregate.md" --require-evidence || overall_status=1
 python3 "${repo_root}/scripts/check-real-sample-evidence.py" "${manifest}" --candidates "${candidates}" \
-  --runtime-closures "${runtime_closures}" \
+  --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
   --tier "${requested_tier}" --artifact-root "${artifact_root}" || overall_status=1
 printf 'real-sample tier %s completed with status %s; raw inputs were under %s and removed on exit\n' "${requested_tier}" "${overall_status}" "${temp_root}"
 exit "${overall_status}"
