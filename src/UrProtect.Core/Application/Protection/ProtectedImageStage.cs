@@ -71,7 +71,7 @@ public sealed record ProtectedImageStageFunctionRecord(
             remainingBytes -= byteCount;
         }
 
-        return output.Append(marker).ToString();
+        return output.Append('…').ToString();
     }
 }
 
@@ -383,7 +383,7 @@ public sealed record ProtectedImageStageRecord(
         }
 
         if (Functions.Any(function => function is null)
-            || Coverage.Passes.Any(pass => pass is null))
+            || Coverage!.Passes!.Any(pass => pass is null))
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage contains a missing record.");
             return false;
@@ -481,20 +481,21 @@ public sealed record ProtectedImageStageRecord(
             valid = false;
         }
 
-        var expectedPassedCoverageStatus = Coverage.SkippedFunctionCount > 0
-            || Coverage.TransformedFunctionCount < Coverage.RequestedFunctionCount
+        var coverage = Coverage!;
+        var expectedPassedCoverageStatus = coverage.SkippedFunctionCount > 0
+            || coverage.TransformedFunctionCount < coverage.RequestedFunctionCount
             ? FunctionProtectionCoverageStatus.Partial
             : FunctionProtectionCoverageStatus.Complete;
-        if (IsPassed && (Coverage.Status != expectedPassedCoverageStatus
-                || Coverage.TransformedFunctionCount == 0
-                || Coverage.FailedFunctionCount != 0))
+        if (IsPassed && (coverage.Status != expectedPassedCoverageStatus
+                || coverage.TransformedFunctionCount == 0
+                || coverage.FailedFunctionCount != 0))
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "A passed Protected Image stage must contain transformed function coverage.");
             valid = false;
         }
 
         if (!IsPassed
-            && (Coverage.Status is FunctionProtectionCoverageStatus.Complete or FunctionProtectionCoverageStatus.Partial)
+            && (coverage.Status is FunctionProtectionCoverageStatus.Complete or FunctionProtectionCoverageStatus.Partial)
             && !string.Equals(TransformationStatus, "publication-failed", StringComparison.Ordinal))
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "A failed Protected Image stage cannot claim successful function coverage before publication failure.");
@@ -504,7 +505,7 @@ public sealed record ProtectedImageStageRecord(
         return valid;
     }
 
-    private static IReadOnlyList<ProtectedImageStageFunctionRecord> CreateFunctionRecords(
+    private static List<ProtectedImageStageFunctionRecord> CreateFunctionRecords(
         IReadOnlyList<FunctionProtectionFunctionResult>? functions)
     {
         var source = functions ?? Array.Empty<FunctionProtectionFunctionResult>();
