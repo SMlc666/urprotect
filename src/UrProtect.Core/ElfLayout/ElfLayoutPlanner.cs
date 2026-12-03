@@ -186,7 +186,9 @@ public static class ElfLayoutPlanner
                 .Select(header => header.Alignment)
                 .DefaultIfEmpty(1UL)
                 .Max();
-            var segmentAlignment = Math.Max(options.SegmentAlignment, sourceLoadAlignment);
+            var segmentAlignment = Math.Max(
+                options.TargetPageSize,
+                Math.Max(options.SegmentAlignment, sourceLoadAlignment));
             var segmentFileStart = 0UL;
             var segmentVirtualStart = 0UL;
             var codeFileStart = 0UL;
@@ -1370,11 +1372,14 @@ public static class ElfLayoutPlanner
             || options.MaximumEditCount > ElfLayoutLimits.DefaultMaximumEditCount
             || options.MaximumPaddingBytes > options.MaximumOutputBytes
             || options.SegmentAlignment == 0
+            || options.TargetPageSize == 0
             || options.CodeAlignment == 0
             || !IsPowerOfTwo(options.SegmentAlignment)
+            || !IsPowerOfTwo(options.TargetPageSize)
             || !IsPowerOfTwo(options.CodeAlignment)
             || !IsPowerOfTwo(options.MaximumAlignment)
             || options.SegmentAlignment > options.MaximumAlignment
+            || options.TargetPageSize > options.MaximumAlignment
             || options.CodeAlignment > options.MaximumAlignment
             || (options.RequestedStrategy is { } requested && !Enum.IsDefined(requested)))
         {
