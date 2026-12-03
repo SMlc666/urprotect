@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import importlib.util
 import json
 import os
@@ -20,7 +21,218 @@ PREREQ_RUNNER = ROOT / "scripts/run-tls-prerequisite-probes.py"
 PREREQ_CHECKER = ROOT / "scripts/check-tls-prerequisite-evidence.py"
 
 
+def load_matrix_producer():
+    with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+        spec = importlib.util.spec_from_file_location("tls_runtime_matrix_producer_test", MATRIX_RUNNER)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+    return module
+
+
+def load_matrix_checker():
+    with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
+        spec = importlib.util.spec_from_file_location("tls_runtime_matrix_checker_test", MATRIX_CHECKER)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+    return module
+
+
 class TlsRuntimeMatrixContractTests(unittest.TestCase):
+    def test_producer_and_checker_enumerate_exact_registry_products(self) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+
+        products = producer.enumerate_registry_products(registry)
+        expected = {
+            row_id: (model, profile, runtime, lifecycle)
+            for row_id, model, profile, runtime, lifecycle in products
+        }
+        self.assertEqual(len(products), 60)
+        self.assertEqual(len(expected), 60)
+        self.assertEqual(checker.expected_rows(registry), expected)
+        for row_id, model, profile, runtime, lifecycle in products:
+            self.assertEqual(row_id, f"{model}.{profile}.{runtime}.{lifecycle}")
+        malformed = copy.deepcopy(registry)
+        malformed["lifecycles"].append("unregistered-worker")
+        with self.assertRaisesRegex(SystemExit, "lifecycles"):
+            producer.enumerate_registry_products(malformed)
+        with self.assertRaisesRegex(SystemExit, "lifecycles"):
+            checker.expected_rows(malformed)
+
+    def test_every_outer_worker_row_has_checker_verified_profile_reason_and_evidence(self) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+        reason = registry["policy"]["outerRegisteredWorkerReason"]
+        runtime_identity = {
+            "version": "glibc 2.43",
+            "identitySha256": "1" * 64,
+            "libcPath": "/producer/libc.so.6",
+            "libcSha256": "2" * 64,
+            "loaderPath": "/producer/ld-linux-aarch64.so.1",
+            "loaderSha256": "3" * 64,
+        }
+        expected_rows = checker.expected_rows(registry)
+        checker.expected_rows_cache = expected_rows
+        facts = {
+            "template": b"tls",
+            "fileSize": 3,
+            "memorySize": 8,
+            "zeroFillSize": 5,
+            "alignment": 8,
+            "owningLoad": 1,
+        }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture.so"
+            fixture.write_bytes(b"source fixture")
+            gate = root / "managed-gate.txt"
+            gate.write_text("Passed!\n", encoding="utf-8")
+            with mock.patch.object(producer, "native_result", return_value={"processStatus": 0, "status": 0}):
+                rows = []
+                for model in registry["models"]:
+                    for runtime in registry["runtimes"]:
+                        row_id = f"{model}.outer-execveat.{runtime}.registered-worker"
+                        row = producer.base_row(
+                            root,
+                            row_id,
+                            model,
+                            fixture,
+                            registry["sourceFixtures"][model],
+                            "outer-execveat",
+                            runtime,
+                            "registered-worker",
+                            "not-applicable",
+                            reason,
+                            facts,
+                            gate,
+                            runtime_identity,
+                            managed_status="not-run",
+                            loader_status="not-run",
+                            toolchain="not-run",
+                            loader="not-run",
+                            first_failure="scope",
+                            publication="not-published",
+                            rollback="not-applicable",
+                            per_thread="not-run",
+                            zero_fill="not-run",
+                            lifecycle_order="not-applicable",
+                            profile_inapplicability_reason=reason,
+                        )
+                        profile_evidence_paths = [
+                            value for value in row["evidencePaths"]
+                            if Path(value).name == "profile-inapplicability.json"
+                        ]
+                        self.assertEqual(len(profile_evidence_paths), 1)
+                        checker.check_row(
+                            root,
+                            row,
+                            expected_rows[row_id],
+                            runtime_identity,
+                            registry,
+                        )
+                        rows.append(row)
+            self.assertEqual(len(rows), 15)
+            self.assertEqual({row["rowId"] for row in rows}, {
+                f"{model}.outer-execveat.{runtime}.registered-worker"
+                for model in registry["models"]
+                for runtime in registry["runtimes"]
+            })
+
+    def test_checker_rejects_profile_inapplicability_relabelled_as_host_worker(self) -> None:
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+        reason = registry["policy"]["outerRegisteredWorkerReason"]
+        runtime_identity = {
+            "version": "glibc 2.43",
+            "identitySha256": "1" * 64,
+            "libcPath": "/producer/libc.so.6",
+            "libcSha256": "2" * 64,
+            "loaderPath": "/producer/ld-linux-aarch64.so.1",
+            "loaderSha256": "3" * 64,
+        }
+        expected_rows = checker.expected_rows(registry)
+        checker.expected_rows_cache = expected_rows
+        facts = {
+            "template": b"tls",
+            "fileSize": 3,
+            "memorySize": 8,
+            "zeroFillSize": 5,
+            "alignment": 8,
+            "owningLoad": 1,
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fixture = root / "fixture.so"
+            fixture.write_bytes(b"source fixture")
+            gate = root / "managed-gate.txt"
+            gate.write_text("Passed!\n", encoding="utf-8")
+            with mock.patch.object(producer, "native_result", return_value={"processStatus": 0, "status": 0}):
+                outer_id = "local-exec.outer-execveat.glibc.registered-worker"
+                outer_row = producer.base_row(
+                    root,
+                    outer_id,
+                    "local-exec",
+                    fixture,
+                    registry["sourceFixtures"]["local-exec"],
+                    "outer-execveat",
+                    "glibc",
+                    "registered-worker",
+                    "not-applicable",
+                    reason,
+                    facts,
+                    gate,
+                    runtime_identity,
+                    managed_status="not-run",
+                    loader_status="not-run",
+                    toolchain="not-run",
+                    loader="not-run",
+                    first_failure="scope",
+                    publication="not-published",
+                    rollback="not-applicable",
+                    per_thread="not-run",
+                    zero_fill="not-run",
+                    lifecycle_order="not-applicable",
+                    profile_inapplicability_reason=reason,
+                )
+            relabeled_id = "local-exec.host-context-entry.glibc.registered-worker"
+            relabeled = copy.deepcopy(outer_row)
+            relabeled["rowId"] = relabeled_id
+            relabeled["profile"] = "host-context-entry"
+            for index, path in enumerate(relabeled["evidencePaths"]):
+                if path.endswith("/profile-inapplicability.json"):
+                    relabeled["evidencePaths"][index] = f"{relabeled_id}/profile-inapplicability.json"
+            relabeled_root = root / relabeled_id
+            relabeled_root.mkdir()
+            for name in ("source-image.bin", "pt-tls-template.bin", "managed-semantic-gate.txt", "native-preflight.json"):
+                (relabeled_root / name).write_bytes((root / outer_id / name).read_bytes())
+            native = json.loads((relabeled_root / "native-preflight.json").read_text(encoding="utf-8"))
+            native["rowId"] = relabeled_id
+            (relabeled_root / "native-preflight.json").write_text(
+                json.dumps(native, sort_keys=True) + "\n", encoding="utf-8",
+            )
+            evidence = json.loads((root / outer_id / "profile-inapplicability.json").read_text(encoding="utf-8"))
+            evidence["rowId"] = relabeled_id
+            evidence["profile"] = "host-context-entry"
+            (relabeled_root / "profile-inapplicability.json").write_text(
+                json.dumps(evidence, sort_keys=True) + "\n", encoding="utf-8",
+            )
+            for name in ("source-image.bin", "pt-tls-template.bin", "managed-semantic-gate.txt", "native-preflight.json"):
+                original = f"{outer_id}/{name}"
+                relabeled["evidencePaths"][relabeled["evidencePaths"].index(original)] = f"{relabeled_id}/{name}"
+            with self.assertRaisesRegex(SystemExit, "profile-inapplicability"):
+                checker.check_row(
+                    root,
+                    relabeled,
+                    expected_rows[relabeled_id],
+                    runtime_identity,
+                    registry,
+                )
+
     def test_promoted_failure_retains_stage_and_both_streams_after_work_cleanup(self) -> None:
         with mock.patch.object(sys, "path", [str(ROOT / "scripts"), *sys.path]):
             spec = importlib.util.spec_from_file_location("tls_matrix_failure_test", MATRIX_RUNNER)
@@ -142,6 +354,11 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertEqual(registry["profiles"], ["outer-execveat", "host-context-entry"])
         self.assertEqual(registry["runtimes"], ["glibc", "musl", "bionic"])
         self.assertEqual(registry["lifecycles"], ["current-thread", "registered-worker"])
+        self.assertEqual(registry["policy"]["outerRegisteredWorker"], "not-applicable")
+        self.assertEqual(
+            registry["policy"]["outerRegisteredWorkerReason"],
+            "outer-execveat has no registered HostContext worker lifecycle",
+        )
         self.assertEqual(
             len(registry["models"])
             * len(registry["profiles"])

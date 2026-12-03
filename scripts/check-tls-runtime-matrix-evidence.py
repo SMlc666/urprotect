@@ -27,6 +27,9 @@ PROFILES = ("outer-execveat", "host-context-entry")
 RUNTIMES = ("glibc", "musl", "bionic")
 LIFECYCLES = ("current-thread", "registered-worker")
 EXPECTED_ROW_COUNT = 60
+EXPECTED_OPEN_ROW_COUNT = 41
+OUTER_WORKER_REASON = "outer-execveat has no registered HostContext worker lifecycle"
+PROFILE_INAPPLICABILITY_FILE = "profile-inapplicability.json"
 SOURCE_FIXTURES = {
     "local-exec": "native/urprotect-runtime/build/host-context-tlsle-fixture.so",
     "initial-exec": "native/urprotect-runtime/build/host-context-tls-fixture.so",
@@ -142,13 +145,25 @@ def check_closed_manifest(root: Path) -> None:
 
 
 def expected_rows(registry: dict[str, Any]) -> dict[str, tuple[str, str, str, str]]:
-    rows = {}
-    for model in registry["models"]:
-        for profile in registry["profiles"]:
-            for runtime in registry["runtimes"]:
-                for lifecycle in registry["lifecycles"]:
-                    row_id = f"{model}.{profile}.{runtime}.{lifecycle}"
-                    rows[row_id] = (model, profile, runtime, lifecycle)
+    dimensions = {
+        "models": MODELS,
+        "profiles": PROFILES,
+        "runtimes": RUNTIMES,
+        "lifecycles": LIFECYCLES,
+    }
+    for name, expected_values in dimensions.items():
+        values = registry.get(name)
+        if not isinstance(values, list) or tuple(values) != expected_values:
+            fail(f"TLS runtime registry {name} do not match the bounded matrix contract")
+    rows = {
+        f"{model}.{profile}.{runtime}.{lifecycle}": (model, profile, runtime, lifecycle)
+        for model in registry["models"]
+        for profile in registry["profiles"]
+        for runtime in registry["runtimes"]
+        for lifecycle in registry["lifecycles"]
+    }
+    if len(rows) != EXPECTED_ROW_COUNT:
+        fail(f"TLS runtime registry must enumerate exactly {EXPECTED_ROW_COUNT} unique rows")
     return rows
 
 
@@ -356,11 +371,68 @@ def check_pt_tls(root: Path, value: Any, row_id: str) -> None:
         fail(f"{row_id}: PT_TLS alignment is not a positive power of two")
 
 
+def check_profile_inapplicability(
+    root: Path,
+    row: dict[str, Any],
+    evidence_paths: list[Path],
+    registry: dict[str, Any],
+) -> None:
+    """Only the outer-execveat registered-worker profile rule can close an N/A row."""
+    policy = registry.get("policy")
+    if (
+        not isinstance(policy, dict)
+        or policy.get("outerRegisteredWorker") != "not-applicable"
+        or policy.get("outerRegisteredWorkerReason") != OUTER_WORKER_REASON
+    ):
+        fail("TLS registry lacks the explicit outer registered-worker profile decision")
+
+    row_id = row["rowId"]
+    profile_paths = [path for path in evidence_paths if path.name == PROFILE_INAPPLICABILITY_FILE]
+    is_outer_worker = row["profile"] == "outer-execveat" and row["lifecycle"] == "registered-worker"
+    if not is_outer_worker:
+        if profile_paths or row["reason"] == OUTER_WORKER_REASON:
+            fail(f"{row_id}: profile-inapplicability evidence cannot be relabelled to another tuple")
+        return
+
+    if (
+        row["result"] != "not-applicable"
+        or row["reason"] != OUTER_WORKER_REASON
+        or row["firstFailureStage"] != "scope"
+        or row["publicationResult"] != "not-published"
+        or row["protectedSha256"] is not None
+        or row["nativeSha256"] is not None
+        or row["perThread"] != "not-run"
+        or row["zeroFill"] != "not-run"
+    ):
+        fail(f"{row_id}: outer worker row lacks its non-executed profile-inapplicable result")
+    if len(profile_paths) != 1:
+        fail(f"{row_id}: profile-inapplicability evidence must be retained exactly once")
+    expected_path = root / row_id / PROFILE_INAPPLICABILITY_FILE
+    if profile_paths[0] != expected_path.resolve():
+        fail(f"{row_id}: profile-inapplicability evidence path is not bound to this row")
+    evidence = read_json_bounded(profile_paths[0], f"{row_id}.profile-inapplicability")
+    expected_evidence = {
+        "schemaVersion": 1,
+        "kind": "tls-profile-inapplicability",
+        "policyKey": "outerRegisteredWorker",
+        "rowId": row_id,
+        "model": row["model"],
+        "profile": row["profile"],
+        "runtime": row["runtime"],
+        "lifecycle": row["lifecycle"],
+        "result": "not-applicable",
+        "reason": OUTER_WORKER_REASON,
+    }
+    if evidence != expected_evidence:
+        fail(f"{row_id}: profile-inapplicability evidence does not bind this exact tuple and policy")
+
+
 def check_row(
     root: Path,
     row: dict[str, Any],
     expected: tuple[str, str, str, str],
     runtime_identity: dict[str, Any],
+    registry: dict[str, Any],
 ) -> None:
     row_id = row.get("rowId")
     if not isinstance(row_id, str) or row_id not in expected_rows_cache:
@@ -397,6 +469,7 @@ def check_row(
         evidence_paths.append(safe_path(root, value, f"{row_id}.evidencePaths[{index}]"))
     if len({path.relative_to(root) for path in evidence_paths}) != len(evidence_paths):
         fail(f"{row_id}: evidencePaths contains duplicates")
+    check_profile_inapplicability(root, row, evidence_paths, registry)
     source_paths = [path for path in evidence_paths if path.name == "source-image.bin"]
     if len(source_paths) != 1:
         fail(f"{row_id}: evidencePaths must include exactly one source-image.bin")
@@ -575,7 +648,7 @@ def main() -> None:
         if row_id in seen:
             fail(f"duplicate TLS runtime row: {row_id}")
         seen.add(row_id)
-        check_row(root, row, expected_rows_cache[row_id], runtime_identity)
+        check_row(root, row, expected_rows_cache[row_id], runtime_identity, registry)
     missing = sorted(set(expected_rows_cache) - seen)
     if missing:
         fail(f"TLS runtime matrix is missing rows: {missing}")
@@ -595,7 +668,18 @@ def main() -> None:
     accepted = {row["rowId"] for row in rows if row["result"] == "accepted-and-runs"}
     if accepted != set(PROMOTED_ROWS):
         fail(f"TLS runtime matrix promoted rows drifted: {sorted(accepted)}")
-    print(f"TLS runtime evidence valid: {len(rows)} rows")
+    profile_inapplicable = {
+        row_id
+        for row_id, (_, profile, _, lifecycle) in expected_rows_cache.items()
+        if profile == "outer-execveat" and lifecycle == "registered-worker"
+    }
+    open_rows = set(expected_rows_cache) - accepted - profile_inapplicable
+    if len(profile_inapplicable) != 15 or len(open_rows) != EXPECTED_OPEN_ROW_COUNT:
+        fail("TLS runtime matrix terminal classifications changed outside S0 scope")
+    print(
+        f"TLS runtime evidence valid: {len(rows)} rows; accepted={len(accepted)}; "
+        f"profile-inapplicable={len(profile_inapplicable)}; open={len(open_rows)}"
+    )
 
 
 if __name__ == "__main__":

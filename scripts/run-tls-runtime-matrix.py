@@ -27,6 +27,15 @@ TLSGD_FIXTURE = ROOT / "native/urprotect-runtime/build/host-context-tlsgd-fixtur
 TLSDESC_FIXTURE = ROOT / "native/urprotect-runtime/build/host-context-tlsdesc-fixture.so"
 TLS_RUNNER = ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh"
 PROBE = ROOT / "native/urprotect-runtime/build/host-image-validation-probe"
+REGISTRY_DIMENSIONS = {
+    "models": ("local-exec", "initial-exec", "local-dynamic", "general-dynamic", "tlsdesc"),
+    "profiles": ("outer-execveat", "host-context-entry"),
+    "runtimes": ("glibc", "musl", "bionic"),
+    "lifecycles": ("current-thread", "registered-worker"),
+}
+EXPECTED_ROW_COUNT = 60
+OUTER_WORKER_REASON = "outer-execveat has no registered HostContext worker lifecycle"
+PROFILE_INAPPLICABILITY_FILE = "profile-inapplicability.json"
 PROMOTED_MODELS = {
     "initial-exec": {
         "fixture": TLS_FIXTURE,
@@ -57,6 +66,12 @@ PROMOTED_MODELS = {
         "reason": "dedicated transformed native AArch64 glibc TLSDESC current-thread row",
     },
 }
+REQUIRED_PROMOTED_ROWS = (
+    "general-dynamic.host-context-entry.glibc.current-thread",
+    "initial-exec.host-context-entry.glibc.current-thread",
+    "local-dynamic.host-context-entry.glibc.current-thread",
+    "tlsdesc.host-context-entry.glibc.current-thread",
+)
 ROW_FIXTURES = {
     "local-exec": {
         "fixture": TLSLE_FIXTURE,
@@ -67,6 +82,26 @@ ROW_FIXTURES = {
 
 def fail(message: str) -> None:
     raise SystemExit(message)
+
+
+def enumerate_registry_products(registry: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
+    """Return each registered tuple once, with its identity derived from dimensions."""
+    for dimension, expected_values in REGISTRY_DIMENSIONS.items():
+        values = registry.get(dimension)
+        if not isinstance(values, list) or tuple(values) != expected_values:
+            fail(f"TLS registry {dimension} do not match the bounded matrix contract")
+    products = [
+        (f"{model}.{profile}.{runtime}.{lifecycle}", model, profile, runtime, lifecycle)
+        for model, profile, runtime, lifecycle in itertools.product(
+            registry["models"],
+            registry["profiles"],
+            registry["runtimes"],
+            registry["lifecycles"],
+        )
+    ]
+    if len(products) != EXPECTED_ROW_COUNT or len({product[0] for product in products}) != EXPECTED_ROW_COUNT:
+        fail(f"TLS registry must enumerate exactly {EXPECTED_ROW_COUNT} unique rows")
+    return products
 
 
 def run(command: list[str], *, env: dict[str, str] | None = None, check: bool = True) -> subprocess.CompletedProcess[str]:
@@ -179,7 +214,11 @@ def base_row(
     zero_fill: str,
     lifecycle_order: str,
     expected_entry_status: int | None = None,
+    profile_inapplicability_reason: str | None = None,
 ) -> dict[str, Any]:
+    expected_row_id = f"{model}.{profile}.{runtime}.{lifecycle}"
+    if row_id != expected_row_id:
+        fail(f"TLS row ID {row_id!r} does not bind its model/profile/runtime/lifecycle dimensions")
     row_root = root / row_id
     row_root.mkdir(parents=True, exist_ok=True)
     relative = lambda name: str((Path(row_id) / name).as_posix())
@@ -198,6 +237,40 @@ def base_row(
         json.dumps(native_evidence, sort_keys=True) + "\n",
         encoding="utf-8",
     )
+    evidence_paths = [
+        relative("source-image.bin"),
+        relative("pt-tls-template.bin"),
+        relative("native-preflight.json"),
+        relative("managed-semantic-gate.txt"),
+    ]
+    if profile == "outer-execveat" and lifecycle == "registered-worker":
+        if (
+            result != "not-applicable"
+            or first_failure != "scope"
+            or reason != OUTER_WORKER_REASON
+            or profile_inapplicability_reason != OUTER_WORKER_REASON
+        ):
+            fail(f"{row_id}: outer registered-worker row lacks the registered profile rule")
+        profile_evidence = {
+            "schemaVersion": 1,
+            "kind": "tls-profile-inapplicability",
+            "policyKey": "outerRegisteredWorker",
+            "rowId": row_id,
+            "model": model,
+            "profile": profile,
+            "runtime": runtime,
+            "lifecycle": lifecycle,
+            "result": result,
+            "reason": reason,
+        }
+        profile_evidence_path = row_root / PROFILE_INAPPLICABILITY_FILE
+        profile_evidence_path.write_text(
+            json.dumps(profile_evidence, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        evidence_paths.append(relative(PROFILE_INAPPLICABILITY_FILE))
+    elif profile_inapplicability_reason is not None:
+        fail(f"{row_id}: profile-inapplicability policy supplied for an unrelated tuple")
     return {
         "schemaVersion": 1,
         "rowId": row_id,
@@ -239,12 +312,7 @@ def base_row(
         "firstFailureStage": first_failure,
         "publicationResult": publication,
         "rollbackResult": rollback,
-        "evidencePaths": [
-            relative("source-image.bin"),
-            relative("pt-tls-template.bin"),
-            relative("native-preflight.json"),
-            relative("managed-semantic-gate.txt"),
-        ],
+        "evidencePaths": evidence_paths,
     }
 
 
@@ -526,11 +594,19 @@ def main() -> None:
             fail("managed TLS semantic gate failed")
 
         registry = json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
-        required_promoted_rows = {
-            f"{model}.host-context-entry.glibc.current-thread"
-            for model in PROMOTED_MODELS
-        }
-        if set(registry.get("promotedRows", ())) != required_promoted_rows:
+        products = enumerate_registry_products(registry)
+        policy = registry.get("policy")
+        if (
+            not isinstance(policy, dict)
+            or policy.get("outerRegisteredWorker") != "not-applicable"
+            or policy.get("outerRegisteredWorkerReason") != OUTER_WORKER_REASON
+        ):
+            fail("TLS registry lacks the explicit outer registered-worker profile decision")
+        required_promoted_rows = set(REQUIRED_PROMOTED_ROWS)
+        if (
+            registry.get("promotedRows") != list(REQUIRED_PROMOTED_ROWS)
+            or registry.get("controlRow") != "initial-exec.host-context-entry.glibc.current-thread"
+        ):
             fail("TLS registry promotedRows does not match the four row-specific glibc HostContext current-thread models")
         expected_source_fixtures = {
             model: Path(configuration["fixture"]).resolve().relative_to(ROOT).as_posix()
@@ -543,9 +619,11 @@ def main() -> None:
         if platform.machine() not in {"aarch64", "arm64"}:
             fail(f"TLS transformed matrix promotion requires native AArch64; got {platform.machine()}")
         runtime_identity = identify_native_glibc()
-        if platform.machine() in {"aarch64", "arm64"}:
-            for model, configuration in PROMOTED_MODELS.items():
-                row_id = f"{model}.host-context-entry.glibc.current-thread"
+        has_musl = shutil.which("musl-gcc") is not None
+        has_bionic = shutil.which(os.environ.get("BIONIC_CONTAINER_RUNTIME", "docker")) is not None
+        for row_id, model, profile, runtime, lifecycle in products:
+            if row_id in required_promoted_rows:
+                configuration = PROMOTED_MODELS[model]
                 rows.append(
                     run_promoted_evidence(
                         artifact_root=artifact_root,
@@ -560,17 +638,6 @@ def main() -> None:
                     )
                 )
                 promoted_rows.add(row_id)
-
-        has_musl = shutil.which("musl-gcc") is not None
-        has_bionic = shutil.which(os.environ.get("BIONIC_CONTAINER_RUNTIME", "docker")) is not None
-        for model, profile, runtime, lifecycle in itertools.product(
-            registry["models"],
-            registry["profiles"],
-            registry["runtimes"],
-            registry["lifecycles"],
-        ):
-            row_id = f"{model}.{profile}.{runtime}.{lifecycle}"
-            if row_id in promoted_rows:
                 continue
             configuration = ROW_FIXTURES[model]
             source_fixture = Path(configuration["fixture"])
@@ -579,7 +646,7 @@ def main() -> None:
             if profile == "outer-execveat" and lifecycle == "registered-worker":
                 result, reason, first_failure = (
                     "not-applicable",
-                    "outer-execveat has no registered HostContext worker lifecycle",
+                    policy["outerRegisteredWorkerReason"],
                     "scope",
                 )
             elif lifecycle == "registered-worker":
@@ -649,8 +716,23 @@ def main() -> None:
                     per_thread="not-run",
                     zero_fill="not-run",
                     lifecycle_order="not-applicable",
+                    profile_inapplicability_reason=(
+                        policy["outerRegisteredWorkerReason"]
+                        if profile == "outer-execveat" and lifecycle == "registered-worker"
+                        else None
+                    ),
                 )
             )
+
+        produced_row_ids = [row["rowId"] for row in rows]
+        product_row_ids = {product[0] for product in products}
+        if (
+            len(produced_row_ids) != EXPECTED_ROW_COUNT
+            or len(set(produced_row_ids)) != EXPECTED_ROW_COUNT
+            or set(produced_row_ids) != product_row_ids
+            or promoted_rows != required_promoted_rows
+        ):
+            fail("TLS matrix producer did not emit exactly one row for every registry product")
 
         document = {
             "schemaVersion": 1,
