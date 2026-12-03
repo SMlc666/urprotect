@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import shutil
 import tempfile
 import unittest
 
@@ -23,6 +24,95 @@ BIONIC_NODE_LOCK_DOCUMENT = json.loads(BIONIC_NODE_LOCK.read_text(encoding="utf-
 BIONIC_NODE_LOCK_SHA256 = hashlib.sha256(BIONIC_NODE_LOCK.read_bytes()).hexdigest()
 sys.path.insert(0, str(ROOT / "scripts"))
 from real_sample_schema import effective_execution_policy  # noqa: E402
+
+
+def write_function_protection_fixture(project: dict, project_root: Path, source_sha256: str, tier: str) -> None:
+    policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+    pilot = policy["pilotCandidates"].get(project["projectId"])
+    if pilot is None:
+        return
+    provenance = project["provenance"]
+    project_policy = policy["projects"][project["projectId"]]
+    selectors = project_policy["selectors"]
+    runtime_closure_sha256 = hashlib.sha256((project_root / "runtime-closure.json").read_bytes()).hexdigest()
+    evidence_root = project_root / "function-protection"
+    if evidence_root.exists():
+        if evidence_root.is_symlink():
+            raise AssertionError("fixture function-protection root unexpectedly became a symlink")
+        shutil.rmtree(evidence_root)
+    evidence_root.mkdir()
+    failure = {
+        "stage": "symbol-inventory",
+        "diagnostic": {
+            "code": "TestInventoryNotRun",
+            "message": "The metadata-only fixture does not run readelf on a sample ELF.",
+        },
+    }
+    inventory = {
+        "schemaVersion": 1,
+        "producer": "run-real-sample-matrix.sh",
+        "projectId": project["projectId"],
+        "memberPath": provenance["artifactPath"],
+        "archiveUrl": provenance["archiveUrl"],
+        "archiveVersion": provenance["version"],
+        "archiveSha256": provenance["archiveSha256"],
+        "runtime": project["target"]["runtime"],
+        "sourceSha256": source_sha256,
+        "status": "blocked",
+        "outputLimitBytes": 1,
+        "timeoutSeconds": 1,
+        "maxFunctionRecords": 1,
+        "selectableFunctionCount": 0,
+        "symbols": [],
+        "failure": failure["diagnostic"],
+    }
+    report = {
+        "schemaVersion": 1,
+        "producer": "run-real-sample-matrix.sh",
+        "tier": tier,
+        "projectId": project["projectId"],
+        "identityKey": project["identityKey"],
+        "memberPath": provenance["artifactPath"],
+        "archiveUrl": provenance["archiveUrl"],
+        "archiveVersion": provenance["version"],
+        "archiveSha256": provenance["archiveSha256"],
+        "runtime": project["target"]["runtime"],
+        "runtimeClosureSha256": runtime_closure_sha256,
+        "sourceSha256": source_sha256,
+        "passes": project_policy["passes"],
+        "candidateRunStatus": "not-started",
+        "selection": {
+            "status": "blocked",
+            "requestedSelectors": selectors,
+            "requestedSelectorCount": len(selectors),
+            "uniqueRequestedFunctionCount": 0,
+            "resolutions": [],
+            "firstFailure": failure,
+        },
+        "functions": [],
+        "counts": {
+            "eligible": 0,
+            "attempted": 0,
+            "candidateGenerated": 0,
+            "rejected": 0,
+            "validatedPassed": 0,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        },
+    }
+    for name, document in (("inventory.json", inventory), ("report.json", report)):
+        (evidence_root / name).write_text(json.dumps(document, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    members = {
+        path.relative_to(evidence_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(evidence_root.rglob("*"))
+        if path.is_file()
+    }
+    checksums = {"schemaVersion": 1, "files": members}
+    checksums["rootSha256"] = hashlib.sha256(
+        json.dumps({"schemaVersion": 1, "files": members}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    (evidence_root / "checksums.json").write_text(json.dumps(checksums, sort_keys=True, indent=2) + "\n", encoding="utf-8")
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
@@ -48,8 +138,11 @@ class RealSampleEvidenceTests(unittest.TestCase):
         closure_path = getattr(self, "active_closures", RUNTIME_CLOSURES)
         closures = json.loads(closure_path.read_text(encoding="utf-8"))
         closure_projects = closures.get("projects", {})
-        artifact_hash = "a" * 64
+        fixture_artifact_hash = "a" * 64
+        protection_policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         for project in manifest["corpus"]["projects"]:
+            project_protection = protection_policy.get("projects", {}).get(project["projectId"], {})
+            artifact_hash = project_protection.get("sourceSha256", fixture_artifact_hash)
             project_root = root / project["projectId"]
             (project_root / "logs").mkdir(parents=True, exist_ok=True)
             closure_policy = closure_projects.get(project["projectId"], closure_projects.get("*", {}))
@@ -459,6 +552,10 @@ class RealSampleEvidenceTests(unittest.TestCase):
                 }
                 (project_root / "logs" / "bionic-node-result.json").write_text(json.dumps(bionic_summary) + "\n", encoding="utf-8")
             (project_root / "logs" / "run.log").write_text("run evidence\n", encoding="utf-8")
+        for project in manifest["corpus"]["projects"]:
+            result = json.loads((root / project["projectId"] / "result.json").read_text(encoding="utf-8"))
+            source_sha256 = result.get("sourceArtifactSha256") or result.get("artifactSha256") or fixture_artifact_hash
+            write_function_protection_fixture(project, root / project["projectId"], source_sha256, tier)
         (root / "evidence-sanitized.txt").write_text("evidence-sanitized=true\n", encoding="utf-8")
         render_result = subprocess.run(
             [

@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""Metadata-only contract tests for real-sample function-protection evidence."""
+
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+CHECKER = ROOT / "scripts/check-real-sample-evidence.py"
+SPEC = importlib.util.spec_from_file_location("real_sample_evidence_gate", CHECKER)
+assert SPEC is not None and SPEC.loader is not None
+GATE = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(GATE)
+INVENTORY_SCRIPT = ROOT / "scripts/real_sample_symbol_inventory.py"
+INVENTORY_SPEC = importlib.util.spec_from_file_location("real_sample_symbol_inventory", INVENTORY_SCRIPT)
+assert INVENTORY_SPEC is not None and INVENTORY_SPEC.loader is not None
+INVENTORY = importlib.util.module_from_spec(INVENTORY_SPEC)
+INVENTORY_SPEC.loader.exec_module(INVENTORY)
+RENDER_SCRIPT = ROOT / "scripts/render-real-sample-report.py"
+RENDER_SPEC = importlib.util.spec_from_file_location("render_real_sample_report", RENDER_SCRIPT)
+assert RENDER_SPEC is not None and RENDER_SPEC.loader is not None
+RENDER = importlib.util.module_from_spec(RENDER_SPEC)
+RENDER_SPEC.loader.exec_module(RENDER)
+POLICY_VALIDATOR_SCRIPT = ROOT / "scripts/validate-protection-policy.py"
+POLICY_VALIDATOR_SPEC = importlib.util.spec_from_file_location("validate_protection_policy", POLICY_VALIDATOR_SCRIPT)
+assert POLICY_VALIDATOR_SPEC is not None and POLICY_VALIDATOR_SPEC.loader is not None
+POLICY_VALIDATOR = importlib.util.module_from_spec(POLICY_VALIDATOR_SPEC)
+POLICY_VALIDATOR_SPEC.loader.exec_module(POLICY_VALIDATOR)
+
+PROJECT_ID = "gnu-bash"
+IDENTITY_KEY = "gnu-bash"
+MEMBER_PATH = "bin/bash"
+RUNTIME = "glibc"
+ARCHIVE_SHA256 = "a" * 64
+ARCHIVE_URL = "https://samples.invalid/gnu-bash.tar.xz"
+ARCHIVE_VERSION = "1.0"
+SOURCE_SHA256 = "b" * 64
+PRODUCT_SHA256 = "c" * 64
+RUNTIME_CLOSURE_SHA256 = "d" * 64
+FUNCTION_IDENTITY = {
+    "table": "dynsym",
+    "index": 17,
+    "name": "sample_function",
+    "address": "0x1040",
+    "size": 96,
+}
+
+
+def diagnostic(stage: str, code: str, message: str) -> dict:
+    return {"stage": stage, "diagnostic": {"code": code, "message": message}}
+
+
+def counts_for(functions: list[dict]) -> dict[str, int]:
+    return {
+        "eligible": sum(item["eligible"] for item in functions),
+        "attempted": sum(item["attempted"] for item in functions),
+        "candidateGenerated": sum(item["candidateGenerated"] for item in functions),
+        "rejected": sum(item["rejected"] for item in functions),
+        "validatedPassed": sum(item["validationStatus"] == "passed" for item in functions),
+        "validatedFailed": sum(item["validationStatus"] == "failed" for item in functions),
+        "skipped": sum(item["skipped"] for item in functions),
+        "actuallyTransformed": sum(
+            item["phase1Transformed"] and item["validationStatus"] == "passed"
+            for item in functions
+        ),
+    }
+
+
+def write_json(path: Path, value: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(value, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def close_root(root: Path) -> None:
+    members = {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and path.name != "checksums.json"
+    }
+    payload = {"schemaVersion": 1, "files": members}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    payload["rootSha256"] = hashlib.sha256(encoded).hexdigest()
+    write_json(root / "checksums.json", payload)
+
+
+def make_case(root: Path, case: str) -> tuple[list[str], dict]:
+    selector = "dynsym:17"
+    selectors = [selector]
+    matches = [FUNCTION_IDENTITY]
+    selection_status = "selected"
+    selection_failure = None
+    functions: list[dict] = []
+
+    if case == "missing-selector":
+        selection_status = "missing-selector"
+        matches = []
+        selection_failure = diagnostic(
+            "selector-resolution", "FunctionNotFound", "selector did not match a unique STT_FUNC symbol"
+        )
+    elif case == "ambiguous-selector":
+        selector = "name:sample_function"
+        selectors = [selector]
+        selection_status = "ambiguous-selector"
+        matches = [FUNCTION_IDENTITY, {**FUNCTION_IDENTITY, "index": 18, "address": "0x10a0"}]
+        selection_failure = diagnostic(
+            "selector-resolution", "FunctionSelectorAmbiguous", "selector matches multiple symbol identities"
+        )
+    else:
+        candidate_generated = case != "no-candidate"
+        rejected = case == "candidate-rejected"
+        validation_status = (
+            "failed" if case == "validation-failure"
+            else "passed" if case in {"alias-selector", "transformed-success"}
+            else "not-run"
+        )
+        phase1_transformed = case in {"validation-failure", "alias-selector", "transformed-success"}
+        if case == "no-candidate":
+            first_failure = diagnostic(
+                "candidate-generation", "CandidateUnavailable", "producer did not publish a candidate"
+            )
+        elif case == "candidate-rejected":
+            first_failure = diagnostic(
+                "candidate-rejection", "CandidateRejected", "producer rejected the generated candidate"
+            )
+        elif case == "validation-failure":
+            first_failure = diagnostic(
+                "independent-validation", "ValidationFailed", "independent check rejected the product"
+            )
+        else:
+            first_failure = None
+        functions = [{
+            "identity": FUNCTION_IDENTITY,
+            "eligible": True,
+            "attempted": True,
+            "candidateGenerated": candidate_generated,
+            "rejected": rejected,
+            "validationStatus": validation_status,
+            "sourceSha256": SOURCE_SHA256,
+            "productSha256": PRODUCT_SHA256 if candidate_generated else None,
+            "phase1Transformed": phase1_transformed,
+            "skipped": False,
+            "firstFailure": first_failure,
+        }]
+
+    inventory_symbols = [FUNCTION_IDENTITY]
+    if case == "missing-selector":
+        inventory_symbols = [{**FUNCTION_IDENTITY, "index": 18, "address": "0x10a0"}]
+    elif case == "ambiguous-selector":
+        inventory_symbols = matches
+    write_json(root / "inventory.json", {
+        "schemaVersion": 1,
+        "producer": "run-real-sample-matrix.sh",
+        "projectId": PROJECT_ID,
+        "memberPath": MEMBER_PATH,
+        "archiveUrl": ARCHIVE_URL,
+        "archiveVersion": ARCHIVE_VERSION,
+        "archiveSha256": ARCHIVE_SHA256,
+        "runtime": RUNTIME,
+        "sourceSha256": SOURCE_SHA256,
+        "status": "complete",
+        "outputLimitBytes": INVENTORY.MAX_SYMBOL_INVENTORY_OUTPUT_BYTES,
+        "timeoutSeconds": INVENTORY.DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS,
+        "maxFunctionRecords": INVENTORY.MAX_SYMBOL_INVENTORY_RECORDS,
+        "selectableFunctionCount": len(inventory_symbols),
+        "symbols": inventory_symbols,
+    })
+
+    if case == "alias-selector":
+        selectors = ["name:sample_function", "dynsym:17"]
+        matches = [FUNCTION_IDENTITY]
+        second_resolution = {"selector": selectors[1], "matches": [FUNCTION_IDENTITY]}
+        resolutions = [
+            {"selector": selectors[0], "matches": [FUNCTION_IDENTITY]},
+            second_resolution,
+        ]
+    else:
+        resolutions = [{"selector": selectors[0], "matches": matches}]
+
+    report = {
+        "schemaVersion": 1,
+        "producer": "run-real-sample-matrix.sh",
+        "tier": "pr",
+        "projectId": PROJECT_ID,
+        "identityKey": IDENTITY_KEY,
+        "memberPath": MEMBER_PATH,
+        "archiveUrl": ARCHIVE_URL,
+        "archiveVersion": ARCHIVE_VERSION,
+        "archiveSha256": ARCHIVE_SHA256,
+        "runtime": RUNTIME,
+        "runtimeClosureSha256": RUNTIME_CLOSURE_SHA256,
+        "sourceSha256": SOURCE_SHA256,
+        "passes": ["control-flow-flattening"],
+        "candidateRunStatus": "completed",
+        "selection": {
+            "status": selection_status,
+            "requestedSelectors": selectors,
+            "requestedSelectorCount": len(selectors),
+            "uniqueRequestedFunctionCount": len({
+                (identity["table"], identity["index"])
+                for resolution in resolutions
+                if len(resolution["matches"]) == 1
+                for identity in resolution["matches"]
+            }),
+            "resolutions": resolutions,
+            "firstFailure": selection_failure,
+        },
+        "functions": functions,
+        "counts": counts_for(functions),
+    }
+    write_json(root / "report.json", report)
+
+    if functions:
+        product_present = functions[0]["candidateGenerated"]
+        product_report = {
+            "schemaVersion": 1,
+            "projectId": PROJECT_ID,
+            "inputSha256": SOURCE_SHA256,
+            "outputSha256": PRODUCT_SHA256 if product_present else None,
+            "functions": [{
+                "identity": FUNCTION_IDENTITY,
+                "transformed": functions[0]["phase1Transformed"],
+                "eligible": functions[0]["eligible"],
+                "attempted": functions[0]["attempted"],
+                "candidateGenerated": functions[0]["candidateGenerated"],
+                "rejected": functions[0]["rejected"],
+                "skipped": functions[0]["skipped"],
+            }],
+        }
+        write_json(root / "product-report.json", product_report)
+        if functions[0]["validationStatus"] in {"passed", "failed"}:
+            validation = {
+                "schemaVersion": 1,
+                "projectId": PROJECT_ID,
+                "functions": [{
+                    "identity": FUNCTION_IDENTITY,
+                    "status": functions[0]["validationStatus"],
+                    "sourceSha256": SOURCE_SHA256,
+                    "productSha256": PRODUCT_SHA256,
+                    "checks": [{
+                        "id": "static-layout",
+                        "status": "failed" if functions[0]["validationStatus"] == "failed" else "passed",
+                    }],
+                    "firstFailure": functions[0]["firstFailure"] if functions[0]["validationStatus"] == "failed" else None,
+                }],
+            }
+            write_json(root / "validation.json", validation)
+
+    close_root(root)
+    return selectors, report
+
+
+class RealSampleProtectionEvidenceTests(unittest.TestCase):
+    def check_case(self, case: str) -> tuple[list[str], dict, Path]:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name) / "function-protection"
+        root.mkdir()
+        selectors, report = make_case(root, case)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=selectors,
+        )
+        return errors, report, root
+
+    def test_missing_selector_has_a_terminal_first_failure(self) -> None:
+        errors, report, _ = self.check_case("missing-selector")
+        self.assertEqual([], errors)
+        self.assertEqual("missing-selector", report["selection"]["status"])
+        self.assertEqual("FunctionNotFound", report["selection"]["firstFailure"]["diagnostic"]["code"])
+        self.assertEqual({
+            "eligible": 0,
+            "attempted": 0,
+            "candidateGenerated": 0,
+            "rejected": 0,
+            "validatedPassed": 0,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        }, report["counts"])
+
+    def test_ambiguous_selector_has_a_terminal_first_failure(self) -> None:
+        errors, report, _ = self.check_case("ambiguous-selector")
+        self.assertEqual([], errors)
+        self.assertEqual("ambiguous-selector", report["selection"]["status"])
+        self.assertEqual("FunctionSelectorAmbiguous", report["selection"]["firstFailure"]["diagnostic"]["code"])
+        self.assertEqual([], report["functions"])
+        self.assertEqual({
+            "eligible": 0,
+            "attempted": 0,
+            "candidateGenerated": 0,
+            "rejected": 0,
+            "validatedPassed": 0,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        }, report["counts"])
+
+    def test_selector_aliases_reconcile_to_one_function_identity(self) -> None:
+        errors, report, _ = self.check_case("alias-selector")
+        self.assertEqual([], errors)
+        self.assertEqual(2, len(report["selection"]["resolutions"]))
+        self.assertEqual(1, len(report["functions"]))
+        self.assertEqual(1, report["counts"]["eligible"])
+        self.assertEqual({
+            "eligible": 1,
+            "attempted": 1,
+            "candidateGenerated": 1,
+            "rejected": 0,
+            "validatedPassed": 1,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 1,
+        }, report["counts"])
+
+    def test_no_candidate_retains_first_failure_and_all_counts(self) -> None:
+        errors, report, _ = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        self.assertEqual("candidate-generation", report["functions"][0]["firstFailure"]["stage"])
+        self.assertEqual(1, report["counts"]["attempted"])
+        self.assertEqual(0, report["counts"]["candidateGenerated"])
+        self.assertEqual({
+            "eligible": 1,
+            "attempted": 1,
+            "candidateGenerated": 0,
+            "rejected": 0,
+            "validatedPassed": 0,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        }, report["counts"])
+
+    def test_candidate_rejection_retains_source_and_product_hashes(self) -> None:
+        errors, report, _ = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        function = report["functions"][0]
+        self.assertEqual(SOURCE_SHA256, function["sourceSha256"])
+        self.assertEqual(PRODUCT_SHA256, function["productSha256"])
+        self.assertEqual("candidate-rejection", function["firstFailure"]["stage"])
+        self.assertEqual({
+            "eligible": 1,
+            "attempted": 1,
+            "candidateGenerated": 1,
+            "rejected": 1,
+            "validatedPassed": 0,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        }, report["counts"])
+
+    def test_validation_failure_retains_exact_hashes_and_first_failure(self) -> None:
+        errors, report, _ = self.check_case("validation-failure")
+        self.assertEqual([], errors)
+        function = report["functions"][0]
+        self.assertEqual("failed", function["validationStatus"])
+        self.assertEqual("independent-validation", function["firstFailure"]["stage"])
+        self.assertEqual(1, report["counts"]["validatedFailed"])
+        self.assertEqual(0, report["counts"]["actuallyTransformed"])
+        self.assertEqual({
+            "eligible": 1,
+            "attempted": 1,
+            "candidateGenerated": 1,
+            "rejected": 0,
+            "validatedPassed": 0,
+            "validatedFailed": 1,
+            "skipped": 0,
+            "actuallyTransformed": 0,
+        }, report["counts"])
+
+    def test_transformed_success_requires_independent_validation(self) -> None:
+        errors, report, _ = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        self.assertEqual(1, report["counts"]["validatedPassed"])
+        self.assertEqual(1, report["counts"]["actuallyTransformed"])
+        self.assertEqual({
+            "eligible": 1,
+            "attempted": 1,
+            "candidateGenerated": 1,
+            "rejected": 0,
+            "validatedPassed": 1,
+            "validatedFailed": 0,
+            "skipped": 0,
+            "actuallyTransformed": 1,
+        }, report["counts"])
+
+    def test_counts_are_recomputed_from_function_records(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        report["counts"]["actuallyTransformed"] = 0
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("counts" in error for error in errors), errors)
+
+    def test_checksum_refreshed_semantic_tamper_is_rejected(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        report["functions"][0]["sourceSha256"] = "e" * 64
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("source" in error.lower() for error in errors), errors)
+
+    def test_checksum_refreshed_product_hash_tamper_is_rejected(self) -> None:
+        errors, _, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        product = json.loads((root / "product-report.json").read_text(encoding="utf-8"))
+        product["outputSha256"] = "d" * 64
+        write_json(root / "product-report.json", product)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("product report output hash" in error for error in errors), errors)
+
+    def test_root_inventory_must_be_closed(self) -> None:
+        errors, _, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        (root / "unlisted.txt").write_text("extra evidence\n", encoding="utf-8")
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("closed" in error.lower() or "inventory" in error.lower() for error in errors), errors)
+
+    def test_automatic_and_all_functions_selectors_are_refused(self) -> None:
+        for selector in ("automatic", "auto", "all", "all-functions", "*"):
+            with self.subTest(selector=selector):
+                self.assertTrue(GATE.validate_protection_selectors([selector]))
+
+    def test_locked_pilot_policy_has_three_exact_selectors_and_one_measured_ineligibility(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        POLICY_VALIDATOR.validate(policy)
+        self.assertEqual({"gnu-bash", "caddy", "alpine-7zip", "nodejs"}, set(policy["projects"]))
+        self.assertEqual("dynsym:2385", policy["projects"]["gnu-bash"]["selectors"][0])
+        self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
+        self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
+        self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
+
+    def test_project_policy_rejects_automatic_and_all_functions_selection(self) -> None:
+        base = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        for selector in ("automatic", "auto", "all", "all-functions", "*"):
+            with self.subTest(selector=selector):
+                policy = json.loads(json.dumps(base))
+                policy["projects"]["gnu-bash"]["selectors"] = [selector]
+                with self.assertRaises(SystemExit):
+                    POLICY_VALIDATOR.validate(policy)
+
+    def test_bounded_inventory_reconciles_name_and_table_identity_aliases(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 3 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040    96 FUNC    GLOBAL DEFAULT   12 sample_function
+     2: 0000000000000000     0 FUNC    GLOBAL DEFAULT  UND imported_function
+Symbol table '.symtab' contains 2 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000002000    40 FUNC    LOCAL  DEFAULT   14 another_function
+"""
+        symbols = INVENTORY.parse_symbol_inventory(output)
+        selectors = ["name:sample_function", "dynsym:1"]
+        result = INVENTORY.resolve_protection_selectors(selectors, symbols)
+        self.assertEqual("selected", result["status"])
+        self.assertEqual(2, len(result["resolutions"]))
+        self.assertEqual(1, result["uniqueRequestedFunctionCount"])
+
+    def test_bounded_inventory_reports_missing_and_ambiguous_names(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 2 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040    96 FUNC    GLOBAL DEFAULT   12 sample_function
+Symbol table '.symtab' contains 2 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040    96 FUNC    LOCAL  DEFAULT   12 sample_function
+"""
+        symbols = INVENTORY.parse_symbol_inventory(output)
+        self.assertEqual(
+            "ambiguous-selector",
+            INVENTORY.resolve_protection_selectors(["name:sample_function"], symbols)["status"],
+        )
+        self.assertEqual(
+            "missing-selector",
+            INVENTORY.resolve_protection_selectors(["dynsym:99"], symbols)["status"],
+        )
+
+    def test_bounded_inventory_fails_closed_when_symbol_count_exceeds_limit(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 3 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040    96 FUNC    GLOBAL DEFAULT   12 first_function
+     2: 00000000000010a0    96 FUNC    GLOBAL DEFAULT   12 second_function
+"""
+        with self.assertRaises(INVENTORY.SymbolInventoryError) as caught:
+            INVENTORY.parse_symbol_inventory(output, max_symbols=1)
+        self.assertEqual("symbol-count-limit", caught.exception.code)
+
+    def test_bounded_inventory_stops_readelf_output_at_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "readelf-stub"
+            executable.write_text(
+                "#!/usr/bin/env python3\nimport sys\nsys.stdout.write('x' * 4096)\n",
+                encoding="utf-8",
+            )
+            executable.chmod(0o755)
+            sample = root / "sample.elf"
+            sample.write_bytes(b"metadata-only test input")
+            with self.assertRaises(INVENTORY.SymbolInventoryError) as caught:
+                INVENTORY.collect_symbol_inventory(
+                    sample,
+                    readelf=str(executable),
+                    output_limit_bytes=128,
+                    timeout_seconds=2,
+                )
+            self.assertEqual("output-limit", caught.exception.code)
+
+    def test_inventory_writer_keeps_selection_blocked_without_a_reviewed_selector(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample = root / "sample.elf"
+            sample.write_bytes(b"metadata-only input bytes")
+            source_sha256 = hashlib.sha256(sample.read_bytes()).hexdigest()
+            manifest_path = root / "manifest.json"
+            write_json(manifest_path, {
+                "corpus": {"projects": [{
+                    "projectId": PROJECT_ID,
+                    "identityKey": "GNU Bash",
+                    "provenance": {
+                        "artifactPath": MEMBER_PATH,
+                        "archiveSha256": ARCHIVE_SHA256,
+                        "archiveUrl": ARCHIVE_URL,
+                        "version": ARCHIVE_VERSION,
+                    },
+                    "target": {"runtime": RUNTIME},
+                }]},
+            })
+            policy_path = root / "protection-policy.json"
+            write_json(policy_path, {
+                "pilotCandidates": {PROJECT_ID: {
+                    "memberPath": MEMBER_PATH,
+                    "runtime": RUNTIME,
+                    "passes": ["control-flow-flattening"],
+                }},
+                "projects": {},
+            })
+            readelf = root / "readelf-stub"
+            readelf.write_text(
+                "#!/usr/bin/env python3\n"
+                "print(\"Symbol table '.dynsym' contains 2 entries:\")\n"
+                "print('   Num:    Value          Size Type    Bind   Vis      Ndx Name')\n"
+                "print('     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND')\n"
+                "print('     1: 0000000000001040    96 FUNC    GLOBAL DEFAULT   12 sample_function')\n",
+                encoding="utf-8",
+            )
+            readelf.chmod(0o755)
+            evidence_root = root / "function-protection"
+            written = INVENTORY.write_project_evidence(
+                input_path=sample,
+                manifest_path=manifest_path,
+                policy_path=policy_path,
+                output_root=evidence_root,
+                project_id=PROJECT_ID,
+                member_path=MEMBER_PATH,
+                archive_sha256=ARCHIVE_SHA256,
+                source_sha256=source_sha256,
+                runtime=RUNTIME,
+                tier="pr",
+                runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                readelf=str(readelf),
+                output_limit_bytes=4096,
+            )
+            self.assertTrue(written)
+            inventory = json.loads((evidence_root / "inventory.json").read_text(encoding="utf-8"))
+            report = json.loads((evidence_root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual("complete", inventory["status"])
+            self.assertEqual("blocked", report["selection"]["status"])
+            self.assertEqual("SelectorNotFrozen", report["selection"]["firstFailure"]["diagnostic"]["code"])
+            self.assertEqual(0, report["counts"]["actuallyTransformed"])
+            close_root(evidence_root)
+            errors = GATE.check_function_protection_report(
+                evidence_root,
+                expected_project_id=PROJECT_ID,
+                expected_identity_key="GNU Bash",
+                expected_member_path=MEMBER_PATH,
+                expected_archive_url=ARCHIVE_URL,
+                expected_archive_version=ARCHIVE_VERSION,
+                expected_archive_sha256=ARCHIVE_SHA256,
+                expected_runtime=RUNTIME,
+                expected_source_sha256=source_sha256,
+                expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                expected_passes=["control-flow-flattening"],
+                policy_selectors=[],
+            )
+            self.assertEqual([], errors)
+
+    def test_inventory_writer_reconciles_measured_ineligibility_without_a_substitute(self) -> None:
+        measured_symbols = [
+            {"table": "dynsym", "index": 131, "name": "_init", "address": "0x5998", "size": 4},
+            {"table": "dynsym", "index": 132, "name": "_fini", "address": "0x14fbc0", "size": 4},
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample = root / "sample.elf"
+            sample.write_bytes(b"metadata-only input bytes")
+            source_sha256 = hashlib.sha256(sample.read_bytes()).hexdigest()
+            manifest_path = root / "manifest.json"
+            write_json(manifest_path, {
+                "corpus": {"projects": [{
+                    "projectId": PROJECT_ID,
+                    "identityKey": IDENTITY_KEY,
+                    "provenance": {
+                        "artifactPath": MEMBER_PATH,
+                        "archiveSha256": ARCHIVE_SHA256,
+                        "archiveUrl": ARCHIVE_URL,
+                        "version": ARCHIVE_VERSION,
+                    },
+                    "target": {"runtime": RUNTIME},
+                }]},
+            })
+            reason = "Only startup and termination functions were measured."
+            policy_path = root / "protection-policy.json"
+            write_json(policy_path, {
+                "pilotCandidates": {PROJECT_ID: {
+                    "memberPath": MEMBER_PATH,
+                    "runtime": RUNTIME,
+                    "passes": ["control-flow-flattening"],
+                }},
+                "projects": {PROJECT_ID: {
+                    "selectionStatus": "ineligible",
+                    "selectors": [],
+                    "passes": ["control-flow-flattening"],
+                    "runtime": RUNTIME,
+                    "memberPath": MEMBER_PATH,
+                    "archiveSha256": ARCHIVE_SHA256,
+                    "sourceSha256": source_sha256,
+                    "reason": reason,
+                    "ineligibleInventory": {
+                        "selectableFunctionCount": len(measured_symbols),
+                        "symbols": measured_symbols,
+                    },
+                }},
+            })
+            readelf = root / "readelf-stub"
+            readelf.write_text(
+                "#!/usr/bin/env python3\n"
+                "print(\"Symbol table '.dynsym' contains 133 entries:\")\n"
+                "print('   Num:    Value          Size Type    Bind   Vis      Ndx Name')\n"
+                "print('     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND')\n"
+                "for index in range(1, 131): print(f' {index:5d}: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND')\n"
+                "print('   131: 0000000000005998     4 FUNC    GLOBAL DEFAULT    1 _init')\n"
+                "print('   132: 000000000014fbc0     4 FUNC    GLOBAL DEFAULT    1 _fini')\n",
+                encoding="utf-8",
+            )
+            readelf.chmod(0o755)
+            evidence_root = root / "function-protection"
+            self.assertTrue(INVENTORY.write_project_evidence(
+                input_path=sample,
+                manifest_path=manifest_path,
+                policy_path=policy_path,
+                output_root=evidence_root,
+                project_id=PROJECT_ID,
+                member_path=MEMBER_PATH,
+                archive_sha256=ARCHIVE_SHA256,
+                source_sha256=source_sha256,
+                runtime=RUNTIME,
+                tier="pr",
+                runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                readelf=str(readelf),
+            ))
+            report = json.loads((evidence_root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual("ineligible", report["selection"]["status"])
+            self.assertEqual([], report["selection"]["resolutions"])
+            self.assertEqual("MeasuredIneligibility", report["selection"]["firstFailure"]["diagnostic"]["code"])
+            close_root(evidence_root)
+            errors = GATE.check_function_protection_report(
+                evidence_root,
+                expected_project_id=PROJECT_ID,
+                expected_identity_key=IDENTITY_KEY,
+                expected_member_path=MEMBER_PATH,
+                expected_archive_url=ARCHIVE_URL,
+                expected_archive_version=ARCHIVE_VERSION,
+                expected_archive_sha256=ARCHIVE_SHA256,
+                expected_runtime=RUNTIME,
+                expected_source_sha256=source_sha256,
+                expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                expected_passes=["control-flow-flattening"],
+                policy_selectors=[],
+                policy_selection_status="ineligible",
+                measured_ineligible_symbols=measured_symbols,
+                measured_ineligibility_reason=reason,
+            )
+            self.assertEqual([], errors)
+
+    def test_inventory_writer_locks_unique_selector_without_starting_candidates(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            sample = root / "sample.elf"
+            sample.write_bytes(b"metadata-only input bytes")
+            source_sha256 = hashlib.sha256(sample.read_bytes()).hexdigest()
+            manifest_path = root / "manifest.json"
+            write_json(manifest_path, {
+                "corpus": {"projects": [{
+                    "projectId": PROJECT_ID,
+                    "identityKey": IDENTITY_KEY,
+                    "provenance": {
+                        "artifactPath": MEMBER_PATH,
+                        "archiveSha256": ARCHIVE_SHA256,
+                        "archiveUrl": ARCHIVE_URL,
+                        "version": ARCHIVE_VERSION,
+                    },
+                    "target": {"runtime": RUNTIME},
+                }]},
+            })
+            policy_path = root / "protection-policy.json"
+            write_json(policy_path, {
+                "pilotCandidates": {PROJECT_ID: {
+                    "memberPath": MEMBER_PATH,
+                    "runtime": RUNTIME,
+                    "passes": ["control-flow-flattening"],
+                }},
+                "projects": {PROJECT_ID: {
+                    "selectors": ["dynsym:1"],
+                    "passes": ["control-flow-flattening"],
+                    "runtime": RUNTIME,
+                    "memberPath": MEMBER_PATH,
+                    "archiveSha256": ARCHIVE_SHA256,
+                    "sourceSha256": source_sha256,
+                }},
+            })
+            readelf = root / "readelf-stub"
+            readelf.write_text(
+                "#!/usr/bin/env python3\n"
+                "print(\"Symbol table '.dynsym' contains 2 entries:\")\n"
+                "print('   Num:    Value          Size Type    Bind   Vis      Ndx Name')\n"
+                "print('     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND')\n"
+                "print('     1: 0000000000001040    96 FUNC    GLOBAL DEFAULT    1 sample_function')\n",
+                encoding="utf-8",
+            )
+            readelf.chmod(0o755)
+            evidence_root = root / "function-protection"
+            self.assertTrue(INVENTORY.write_project_evidence(
+                input_path=sample,
+                manifest_path=manifest_path,
+                policy_path=policy_path,
+                output_root=evidence_root,
+                project_id=PROJECT_ID,
+                member_path=MEMBER_PATH,
+                archive_sha256=ARCHIVE_SHA256,
+                source_sha256=source_sha256,
+                runtime=RUNTIME,
+                tier="pr",
+                runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                readelf=str(readelf),
+            ))
+            report = json.loads((evidence_root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual("selected", report["selection"]["status"])
+            self.assertEqual(FUNCTION_IDENTITY["name"], report["selection"]["resolutions"][0]["matches"][0]["name"])
+            self.assertEqual([], report["functions"])
+            self.assertEqual("not-started", report["candidateRunStatus"])
+            close_root(evidence_root)
+            errors = GATE.check_function_protection_report(
+                evidence_root,
+                expected_project_id=PROJECT_ID,
+                expected_identity_key=IDENTITY_KEY,
+                expected_member_path=MEMBER_PATH,
+                expected_archive_url=ARCHIVE_URL,
+                expected_archive_version=ARCHIVE_VERSION,
+                expected_archive_sha256=ARCHIVE_SHA256,
+                expected_runtime=RUNTIME,
+                expected_source_sha256=source_sha256,
+                expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+                expected_passes=["control-flow-flattening"],
+                policy_selectors=["dynsym:1"],
+            )
+            self.assertEqual([], errors)
+
+    def test_unavailable_source_gets_a_terminal_blocked_record_for_each_pilot(self) -> None:
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory() as directory:
+            artifact_root = Path(directory)
+            for project_id in policy["pilotCandidates"]:
+                sample_root = artifact_root / project_id
+                sample_root.mkdir()
+                write_json(sample_root / "runtime-closure.json", {
+                    "schemaVersion": 1,
+                    "projectId": project_id,
+                    "status": "environment-unavailable",
+                })
+                write_json(sample_root / "result.json", {
+                    "schemaVersion": 2,
+                    "projectId": project_id,
+                    "artifactSha256": None,
+                    "firstFailureLayer": "acquisition",
+                })
+            summary = RENDER.finalize_function_protection_roots(
+                manifest["corpus"]["projects"], artifact_root, policy, "pr"
+            )
+            self.assertEqual(4, summary["pilotProjectCount"])
+            self.assertEqual(4, summary["observedProjectCount"])
+            project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
+            for project_id in policy["pilotCandidates"]:
+                project = project_by_id[project_id]
+                provenance = project["provenance"]
+                protection_root = artifact_root / project_id / "function-protection"
+                report = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
+                self.assertEqual("blocked", report["selection"]["status"])
+                self.assertEqual("SourceUnavailable", report["selection"]["firstFailure"]["diagnostic"]["code"])
+                self.assertEqual({field: 0 for field in GATE.PROTECTION_COUNT_FIELDS}, report["counts"])
+                errors = GATE.check_function_protection_report(
+                    protection_root,
+                    expected_project_id=project_id,
+                    expected_identity_key=project["identityKey"],
+                    expected_member_path=provenance["artifactPath"],
+                    expected_archive_url=provenance["archiveUrl"],
+                    expected_archive_version=provenance["version"],
+                    expected_archive_sha256=provenance["archiveSha256"],
+                    expected_runtime=project["target"]["runtime"],
+                    expected_source_sha256=None,
+                    expected_runtime_closure_sha256=hashlib.sha256(
+                        (artifact_root / project_id / "runtime-closure.json").read_bytes()
+                    ).hexdigest(),
+                    expected_passes=policy["pilotCandidates"][project_id]["passes"],
+                    policy_selectors=policy["projects"][project_id]["selectors"],
+                    policy_selection_status=policy["projects"][project_id].get("selectionStatus", "selected"),
+                    measured_ineligible_symbols=policy["projects"][project_id].get("ineligibleInventory", {}).get("symbols", []),
+                    measured_ineligibility_reason=policy["projects"][project_id].get("reason"),
+                )
+                self.assertEqual([], errors)
+
+
+if __name__ == "__main__":
+    unittest.main()

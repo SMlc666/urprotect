@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import argparse
 from collections import Counter, defaultdict
+import hashlib
 import json
 from pathlib import Path
+import re
+import subprocess
 import sys
 from typing import Any
 
@@ -29,10 +32,16 @@ from real_sample_schema import (  # noqa: E402
     first_failure_layer,
     observed_features,
 )
+from real_sample_symbol_inventory import (  # noqa: E402
+    DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS,
+    MAX_SYMBOL_INVENTORY_OUTPUT_BYTES,
+    MAX_SYMBOL_INVENTORY_RECORDS,
+)
 
 REPORT_SCHEMA_VERSION = 2
 THRESHOLD_PERCENT = 5.0
 MAX_PROJECTS = 1000
+SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
 class ReportError(Exception):
@@ -59,6 +68,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--tier", required=True, choices=("pr", "nightly", "release"))
     parser.add_argument("--artifact-root", type=Path)
     parser.add_argument("--runtime-closures", type=Path)
+    parser.add_argument(
+        "--protection-policy",
+        type=Path,
+        default=Path("fixtures/real-samples/protection-policy.json"),
+    )
     parser.add_argument("--output-json", type=Path)
     parser.add_argument("--output-markdown", type=Path)
     parser.add_argument(
@@ -481,6 +495,223 @@ def build_report(
     }
 
 
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def close_function_protection_root(root: Path) -> str:
+    if root.is_symlink() or not root.is_dir():
+        raise ReportError(f"function-protection root is missing or unsafe: {root}")
+    checksum_path = root / "checksums.json"
+    checksum_path.unlink(missing_ok=True)
+    members: dict[str, str] = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_symlink():
+            raise ReportError(f"function-protection root contains a symlink: {path}")
+        if not path.is_file():
+            continue
+        data = path.read_bytes()
+        if not data or len(data) > 16 * 1024 * 1024 or b"\0" in data[:4096]:
+            raise ReportError(f"function-protection evidence file is empty, oversized, or binary: {path}")
+        try:
+            data.decode("utf-8")
+        except UnicodeDecodeError as error:
+            raise ReportError(f"function-protection evidence is not UTF-8 text: {path}") from error
+        members[path.relative_to(root).as_posix()] = hashlib.sha256(data).hexdigest()
+    payload = {"schemaVersion": 1, "files": members}
+    root_sha256 = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    payload["rootSha256"] = root_sha256
+    checksum_path.write_text(json.dumps(payload, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    return root_sha256
+
+
+def key_value_file(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError):
+        return values
+    for line in lines:
+        key, separator, value = line.partition("=")
+        if separator and key and key not in values:
+            values[key] = value
+    return values
+
+
+def validate_protection_policy(path: Path) -> dict[str, Any]:
+    validator = Path(__file__).resolve().with_name("validate-protection-policy.py")
+    try:
+        completed = subprocess.run(
+            [sys.executable, str(validator), str(path)],
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise ReportError(f"could not run protection policy validator: {error}") from error
+    if completed.returncode != 0:
+        raise ReportError(f"protection policy validation failed: {(completed.stderr or completed.stdout).strip()}")
+    return load_required(path, "protection policy")
+
+
+def finalize_function_protection_roots(
+    projects: list[dict[str, Any]],
+    artifact_root: Path,
+    policy: dict[str, Any],
+    tier: str,
+) -> dict[str, Any]:
+    pilots = as_mapping(policy.get("pilotCandidates"))
+    project_by_id = {project.get("projectId"): project for project in projects}
+    records: list[dict[str, Any]] = []
+    project_policies = as_mapping(policy.get("projects"))
+    for project_id in sorted(pilots):
+        project = project_by_id.get(project_id)
+        if not isinstance(project, dict):
+            raise ReportError(f"pilot project {project_id} is absent from the locked manifest")
+        sample_root = artifact_root / project_id
+        if sample_root.is_symlink() or not sample_root.is_dir():
+            raise ReportError(f"pilot evidence directory is missing or unsafe: {sample_root}")
+        provenance = as_mapping(project.get("provenance"))
+        target = as_mapping(project.get("target"))
+        entry = as_mapping(pilots.get(project_id))
+        member_path = provenance.get("artifactPath")
+        archive_url = provenance.get("archiveUrl")
+        archive_version = provenance.get("version")
+        archive_sha256 = provenance.get("archiveSha256")
+        runtime = target.get("runtime")
+        identity_key = project.get("identityKey")
+        if entry.get("memberPath") != member_path or entry.get("runtime") != runtime:
+            raise ReportError(f"{project_id}: pilot member/runtime differs from the locked manifest")
+        if not all(isinstance(value, str) and value for value in (member_path, archive_url, archive_version, runtime, identity_key)):
+            raise ReportError(f"{project_id}: locked pilot identity/provenance is incomplete")
+        if not isinstance(archive_sha256, str) or not SHA256.fullmatch(archive_sha256):
+            raise ReportError(f"{project_id}: locked pilot archive digest is invalid")
+
+        protection_root = sample_root / "function-protection"
+        report_path = protection_root / "report.json"
+        if report_path.is_file() and not report_path.is_symlink():
+            report = load_required(report_path, f"{project_id} function-protection report")
+            if not isinstance(report, dict):
+                raise ReportError(f"{project_id}: function-protection report must be an object")
+        else:
+            hashes = key_value_file(sample_root / "hashes.txt")
+            result = load(sample_root / "result.json", {})
+            source_sha256 = hashes.get("sourceArtifactSha256")
+            if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
+                source_sha256 = result.get("artifactSha256") if isinstance(result, dict) else None
+            if isinstance(source_sha256, str) and SHA256.fullmatch(source_sha256):
+                raise ReportError(f"{project_id}: acquired pilot ELF is missing its bounded symbol inventory report")
+            if protection_root.exists():
+                raise ReportError(f"{project_id}: incomplete function-protection root exists without report.json")
+            protection_root.mkdir()
+            project_policy = as_mapping(project_policies.get(project_id))
+            selectors = project_policy.get("selectors", [])
+            if not isinstance(selectors, list):
+                raise ReportError(f"{project_id}: selectors must be an explicit list")
+            failure = {
+                "stage": "source-acquisition",
+                "diagnostic": {
+                    "code": "SourceUnavailable",
+                    "message": "No extracted member ELF was available for bounded symbol inventory.",
+                },
+            }
+            write_document = lambda name, value: (protection_root / name).write_text(
+                json.dumps(value, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+            )
+            write_document("inventory.json", {
+                "schemaVersion": 1,
+                "producer": "render-real-sample-report.py",
+                "projectId": project_id,
+                "memberPath": member_path,
+                "archiveUrl": archive_url,
+                "archiveVersion": archive_version,
+                "archiveSha256": archive_sha256,
+                "runtime": runtime,
+                "sourceSha256": None,
+                "status": "blocked",
+                "outputLimitBytes": MAX_SYMBOL_INVENTORY_OUTPUT_BYTES,
+                "timeoutSeconds": DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS,
+                "maxFunctionRecords": MAX_SYMBOL_INVENTORY_RECORDS,
+                "selectableFunctionCount": 0,
+                "symbols": [],
+                "failure": failure["diagnostic"],
+            })
+            write_document("report.json", {
+                "schemaVersion": 1,
+                "producer": "render-real-sample-report.py",
+                "tier": tier,
+                "projectId": project_id,
+                "identityKey": identity_key,
+                "memberPath": member_path,
+                "archiveUrl": archive_url,
+                "archiveVersion": archive_version,
+                "archiveSha256": archive_sha256,
+                "runtime": runtime,
+                "runtimeClosureSha256": None,
+                "sourceSha256": None,
+                "passes": entry.get("passes"),
+                "candidateRunStatus": "not-started",
+                "selection": {
+                    "status": "blocked",
+                    "requestedSelectors": selectors,
+                    "requestedSelectorCount": len(selectors),
+                    "uniqueRequestedFunctionCount": 0,
+                    "resolutions": [],
+                    "firstFailure": failure,
+                },
+                "functions": [],
+                "counts": {
+                    "eligible": 0,
+                    "attempted": 0,
+                    "candidateGenerated": 0,
+                    "rejected": 0,
+                    "validatedPassed": 0,
+                    "validatedFailed": 0,
+                    "skipped": 0,
+                    "actuallyTransformed": 0,
+                },
+            })
+            report = load_required(report_path, f"{project_id} function-protection report")
+
+        closure_path = sample_root / "runtime-closure.json"
+        try:
+            closure_digest = sha256_file(closure_path)
+        except OSError as error:
+            raise ReportError(f"{project_id}: runtime closure evidence is unavailable: {error}") from error
+        report["runtimeClosureSha256"] = closure_digest
+        if report.get("tier") != tier:
+            raise ReportError(f"{project_id}: function-protection tier differs from aggregate tier")
+        report_path.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        root_sha256 = close_function_protection_root(protection_root)
+        selection = as_mapping(report.get("selection"))
+        records.append({
+            "projectId": project_id,
+            "identityKey": identity_key,
+            "memberPath": report.get("memberPath"),
+            "selectionStatus": selection.get("status"),
+            "requestedSelectorCount": selection.get("requestedSelectorCount"),
+            "uniqueRequestedFunctionCount": selection.get("uniqueRequestedFunctionCount"),
+            "firstFailure": selection.get("firstFailure"),
+            "counts": report.get("counts"),
+            "artifact": f"{project_id}/function-protection/report.json",
+            "rootSha256": root_sha256,
+        })
+    return {
+        "schemaVersion": 1,
+        "pilotProjectCount": len(pilots),
+        "observedProjectCount": len(records),
+        "records": records,
+    }
+
+
 def markdown_report(aggregate: dict[str, Any]) -> str:
     current = aggregate["identityCount"]
     target = aggregate["coverage"]["approvedTargetProjectCount"]
@@ -508,6 +739,27 @@ def markdown_report(aggregate: dict[str, Any]) -> str:
                 runtime_outcomes.append((record.get("projectId", "unknown"), record.get("runtime", "unknown"), layer, actual))
     for project_id, runtime, layer, actual in sorted(runtime_outcomes):
         lines.append(f"| `{project_id}` | `{runtime}` | `{layer}` | `{actual}` |")
+    protection = aggregate.get("functionProtection")
+    if isinstance(protection, dict):
+        lines.extend([
+            "",
+            "## Function-protection pilot selection",
+            "",
+            "| Project | Selection | Unique functions | Eligible | Attempted | Candidate | Rejected | Validated passed | Validated failed | Transformed |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ])
+        for record in protection.get("records", []):
+            if not isinstance(record, dict):
+                continue
+            counts = as_mapping(record.get("counts"))
+            lines.append(
+                f"| `{record.get('projectId', 'unknown')}` | `{record.get('selectionStatus', 'unknown')}` "
+                f"| {record.get('uniqueRequestedFunctionCount', 0)} "
+                f"| {counts.get('eligible', 0)} | {counts.get('attempted', 0)} "
+                f"| {counts.get('candidateGenerated', 0)} | {counts.get('rejected', 0)} "
+                f"| {counts.get('validatedPassed', 0)} | {counts.get('validatedFailed', 0)} "
+                f"| {counts.get('actuallyTransformed', 0)} |"
+            )
     lines.extend(["", "## Feature frequency", "", "| Feature | Identities | Percent | Disposition |", "| --- | ---: | ---: | --- |"])
     for item in aggregate["featureHistogram"]:
         disposition = item["disposition"]["status"]
@@ -567,6 +819,7 @@ def main() -> int:
         closures = None
         if arguments.runtime_closures is not None:
             closures = load_required(arguments.runtime_closures, "runtime closures")
+        protection_policy = validate_protection_policy(arguments.protection_policy)
         aggregate = build_report(
             manifest,
             projects,
@@ -577,6 +830,13 @@ def main() -> int:
             require_evidence=arguments.require_evidence,
             closures=closures,
         )
+        if not arguments.registry_only:
+            aggregate["functionProtection"] = finalize_function_protection_roots(
+                projects,
+                artifact_root.resolve(),
+                protection_policy,
+                arguments.tier,
+            )
         output_json.parent.mkdir(parents=True, exist_ok=True)
         output_markdown.parent.mkdir(parents=True, exist_ok=True)
         output_json.write_text(json.dumps(aggregate, indent=2, sort_keys=True) + "\n", encoding="utf-8")
