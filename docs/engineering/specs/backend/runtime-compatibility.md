@@ -906,6 +906,33 @@ typed selected-consumer companion at **9**, without changing these ordinals or
 the outer Protected Image ABI v1. Existing provider-only SPS6 bytes remain
 identical; the companion is not an edit to that record's wire grammar.
 
+For the scoped in-image signed-relative-32 shared-table case, a retained
+additional-owner ADRP/ADD relocation pair is not sufficient to classify the
+table `Shared`. An unselected owner group qualifies only when its uniquely
+file-backed executable function range contains one or more distinct,
+relocation-backed ADRP/ADD sites and every retained row in that group pairs
+one-to-one with an adjacent ADRP/ADD sequence followed immediately by an
+indexed signed LDRSW using the same table base and `UXTW #2`. Each ADRP/ADD
+must resolve to the exact source table address and preserve one relocation
+symbol/target-section identity. Missing, duplicated, unpaired, non-adjacent, or
+source-mismatched sites make that owner group ineligible. A different fully
+validated unselected owner remains sufficient evidence for `Shared`.
+
+All matching owner rows remain ordered by instruction address, owner function
+start, then relocation type. The existing SPS6 cap of 1,024 owner-reference
+rows still applies; collection stops at the first row beyond the cap and fails
+the jump-table proof without retaining a partial owner set. This does not
+change the snapshot schema or ownership ordinals. Rehydration re-decodes every
+bounded site, rederives the full ordered owner-row sequence, and requires both
+that sequence and the derived ownership classification to match the snapshot
+before Native Image publication. Re-encoded omission or duplication of an
+owner row therefore fails before publication. If no unselected owner group
+validates, retained relocation rows may remain in an `Ambiguous` snapshot.
+With `OwnerInventoryComplete=false`, that absence proves neither
+`SelectedFunctionPrivate` nor a complete owner set, so the distinct `PF_R`
+copy fallback remains. This scoped check does not close
+`child.general-ownership` or promote runtime support.
+
 The provider reader is a bounded facts reader, not a provider loader. After
 rejecting raw input larger than 8 MiB and before hashing or parsing, it copies
 the caller input once into a private snapshot. SHA-256 pin verification, the
@@ -2037,7 +2064,8 @@ wiring, tests, and remaining hosted/promotion gates follow it below.
    required-check mapping.
 6. **Remaining scope:** broader task/runtime acceptance remains open: general/
    exhaustive owner enumeration and private-versus-shared inference beyond the
-   narrow validated additional-owner-pair case, independent musl/Bionic rows,
+   bounded repeated-site signed-relative-32 consumer family, independent
+   musl/Bionic rows,
    arbitrary providers/dependencies, other table encodings/indirect-call
    families, and general runtime promotion. The documentation/registry
    consistency review is complete. The target-resolution/address-map report has

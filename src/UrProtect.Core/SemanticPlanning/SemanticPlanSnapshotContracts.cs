@@ -41,7 +41,7 @@ public static class SemanticPlanSnapshotLimits
     public const int MaximumRelaxationOptions = 8;
     public const int MaximumTargetsPerJumpTable = 65536;
     public const int MaximumJumpTableReferenceProducers = 16;
-    public const int MaximumJumpTableOwnerReferences = 1024;
+    public const int MaximumJumpTableOwnerReferences = Aarch64JumpTableResolver.MaximumOwnerReferences;
     public const int MaximumCfiRegisterEffects = 256;
     public const int MaximumTlsInstructions = 1024;
     public const int MaximumTlsRelocationSites = 64;
