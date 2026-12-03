@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.SemanticPlanning;
@@ -348,6 +349,28 @@ public sealed class ProtectedImageTests
         var malformedDiagnostics = new DiagnosticBag();
         Assert.False(malformed.Validate(malformedDiagnostics));
         Assert.Contains(malformedDiagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void StageFunctionDisplayNameIsBoundedWithoutRejectingLongElfSymbolNames()
+    {
+        var function = new FunctionProtectionFunctionResult(
+            new ElfFunctionSymbol(new string('é', 100), ElfSymbolTableKind.Static, 23, 0, 0, 0, 0x1000, 8),
+            true,
+            true,
+            new[] { ProtectionPass.RegisterPermutation },
+            Array.Empty<Diagnostic>())
+        {
+            AttemptedPasses = new[] { ProtectionPass.RegisterPermutation },
+            Disposition = FunctionProtectionDisposition.Transformed,
+        };
+
+        var record = ProtectedImageStageFunctionRecord.From(function);
+
+        Assert.True(Encoding.UTF8.GetByteCount(record.Name) <= ProtectedImageStageLimits.MaximumIdentityBytes);
+        Assert.EndsWith("…", record.Name, StringComparison.Ordinal);
+        Assert.Equal(23u, record.TableIndex);
     }
 
     [Fact]
