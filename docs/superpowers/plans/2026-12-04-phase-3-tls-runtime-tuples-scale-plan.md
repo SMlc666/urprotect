@@ -88,6 +88,8 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | tlsdesc.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
 The full declared end state is 45 accepted-and-runs rows (all 30 current-thread tuples plus all 15 HostContext registered-worker tuples), 15 not-applicable outer registered-worker rows, and 0 rows remaining. Current evidence counts are 4 accepted-and-runs, 15 profile-inapplicable outer-worker rows, and 41 rows still open.
 
+The 45 non-outer rows are validation targets, not a current support claim. An `accepted-and-runs` row proves only its exact tuple; it does not broaden the runtime compatibility contract or waive parent acceptance. HostContext worker rows therefore remain open targets while the runtime contract excludes dynamic TLS worker claims. Closing those rows as out of scope requires the deciding contract evidence and an explicit ratified scope decision.
+
 ## Family Execution Path and Pinned Cells
 
 | Family | Concrete path |
@@ -111,16 +113,20 @@ The current runtime compatibility specification says dynamic TLS worker lifecycl
 
 ### S0 — Inventory, replay promoted rows, and close profile-inapplicable rows
 
-**Files:** fixtures/tls-runtime-matrix.json; scripts/run-tls-runtime-matrix.py; scripts/check-tls-runtime-matrix-evidence.py; scripts/run-tls-host-context-rehydration-e2e.sh; tests/test_tls_runtime_matrix.py; tests/test_tls_runtime_evidence_oracle.py; src/UrProtect.Core/ElfLayout/ElfLayoutPlanner.cs; tests/UrProtect.Core.Tests/Layout/ElfLayoutTests.cs; .github/workflows/ci.yml.
+**Files:** fixtures/tls-runtime-matrix.json; scripts/run-tls-runtime-matrix.py; scripts/check-tls-runtime-matrix-evidence.py; scripts/run-tls-host-context-rehydration-e2e.sh; tests/test_tls_runtime_matrix.py; tests/test_tls_runtime_evidence_oracle.py; src/UrProtect.Core/ElfLayout/ElfLayoutContracts.cs; src/UrProtect.Core/ElfLayout/ElfLayoutPlanner.cs; src/UrProtect.Core/Application/Rehydration/GenericRehydrationEngine.cs; tests/UrProtect.Core.Tests/Layout/ElfLayoutTests.cs; tests/UrProtect.Core.Tests/Integration/ExternalJumpTableProviderPublicationTests.cs; docs/engineering/specs/backend/runtime-compatibility.md; docs/engineering/specs/backend/tls-evidence-oracle.md; .github/workflows/ci.yml.
 
 - [x] Replay the exact four promoted glibc rows in fresh roots; preserve current status and exact identities.
 - [x] Ensure the producer and checker enumerate exactly all 60 registry products and bind row IDs to dimensions.
 - [x] Retain per-row reason/evidence for all 15 outer worker rows and reject a relabeled worker tuple.
 - [x] Acceptance: four controls pass both Protected Image and rehydration child checkers; matrix count is 60; outer-worker rows have a checker-verified profile-inapplicable reason; no other row is closed by a placeholder.
 
-**Replay finding and fix:** The CNB AArch64 oracle uses 65536-byte pages. Rehydration previously placed a generated PT_LOAD at file offset `0x11000`, virtual address `0x20000`, with `p_align=0x1000`, which glibc rejected at `dlopen`. The layout planner now aligns generated PT_LOAD segments to the greater of the configured alignment and the largest source PT_LOAD alignment. The usual 4 KiB source alignment keeps existing 4 KiB layout behavior.
+**Replay finding and fix:** The CNB AArch64 oracle uses 65536-byte pages. Rehydration previously placed a generated PT_LOAD at file offset `0x11000`, virtual address `0x20000`, with `p_align=0x1000`, which glibc rejected at `dlopen`. Effective generated alignment is now the maximum of configured segment alignment, largest source PT_LOAD alignment, and explicit target page size; the planner enforces congruence at that value. `ElfLayoutOptions` retains a 4 KiB low-level default to preserve direct planner contracts, while `GenericRehydrationEngine` explicitly targets 64 KiB. AArch64 Linux supports 4/16/64 KiB pages and images may run on a host different from the producer, so 64 KiB is selected for portable generated images.
 
-**Replay evidence:** On the CNB AArch64/.NET 8.0.424 workspace, `.artifacts/tls-runtime/phase3-s0-replay-fixed-20261204` passed the matrix checker: 60 rows, 4 accepted, 15 profile-inapplicable, and 41 open. The exact promoted rows—`general-dynamic.host-context-entry.glibc.current-thread`, `initial-exec.host-context-entry.glibc.current-thread`, `local-dynamic.host-context-entry.glibc.current-thread`, and `tlsdesc.host-context-entry.glibc.current-thread`—each passed stage, rehydration, handoff, and behavioral-oracle checks.
+**Regression evidence:** Before target-page plumbing, the strengthened layout regression failed with a generated PT_LOAD at `p_offset=0x5000`, `p_vaddr=0x1000`, and `p_align=0x1000` while the target page was 64 KiB. Its source PT_LOADs all use 4 KiB `p_align` and are individually congruent modulo 64 KiB. With explicit `TargetPageSize=65536`, the regression passes and every generated load satisfies both 64 KiB and `p_align` congruence.
+
+**Replay evidence:** Replayed on the CNB AArch64/.NET 8.0.424 workspace (`pageSize=65536`) from the final PR #45 tree into the fresh root `/tmp/phase3-s0-pr45-recheck-20261204/.artifacts/tls-runtime/phase3-s0-pr45-fresh-20261204`. The producer's embedded checker and a separate checker invocation both reported 60 rows, 4 accepted, 15 profile-inapplicable, and 41 open. The exact promoted rows—`general-dynamic.host-context-entry.glibc.current-thread`, `initial-exec.host-context-entry.glibc.current-thread`, `local-dynamic.host-context-entry.glibc.current-thread`, and `tlsdesc.host-context-entry.glibc.current-thread`—were the four accepted rows; each retained passed stage, rehydration, handoff, and behavioral-oracle evidence. Each generated load was verified congruent at 64 KiB.
+
+**Suite evidence:** After the strengthened regression was shown failing with target-page alignment disabled and passing with the fix, the CNB .NET Release suite passed 801/801 with no skips. The layout suite passed 22/22; TLS matrix tests passed 14/14 and TLS evidence-oracle tests passed 12/12. Existing CI already runs the matrix producer/checker contract, so S0 required no workflow change and opened no workflow follow-up.
 
 ### S1 — Close the glibc current-thread gaps
 

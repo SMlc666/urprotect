@@ -58,6 +58,17 @@ must use the same explicit wrapper contract; test the actual invocation tokens.
   models (`initial-exec`, `local-dynamic`, `general-dynamic`, `tlsdesc`) have
   native AArch64 glibc HostContext current-thread evidence. Other tuples remain
   unpromoted, including local-exec, workers, outer TLS, musl, and bionic.
+- Matrix-level results use the registry vocabulary `accepted-and-runs`,
+  `environment-unavailable`, `runtime-failure`, and `not-applicable`. Only
+  `accepted-and-runs` with both independently checked child roots is a positive
+  row result. `environment-unavailable` and `runtime-failure` remain open for
+  matrix completion. A `not-applicable` label or missing-runtime placeholder
+  does not close a row; closure requires a tuple-specific registered scope rule,
+  matching reason, and checker-verified row-bound evidence. In the current 60-row
+  inventory, exactly 15 outer-execveat/registered-worker tuples are closed by
+  the profile-inapplicability rule; the four promoted rows are accepted, and
+  the other 41 remain open. HostContext registered-worker placeholders remain
+  open and cannot borrow the outer-profile rule.
 - Each accepted row binds `stage.json` `tlsEvidence` model/runtime/profile/
   lifecycle, `expectedEntryStatus`, source/protected/native paths and hashes,
   runtime identity, and the corresponding matrix row. Paths stay within the
