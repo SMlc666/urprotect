@@ -828,7 +828,14 @@ public sealed class ExternalJumpTableProviderPublicationTests
         var branches = scenario.Document.Operations.OfType<ProtectedImageEntryBranchFixup>().Select(fixup => new ElfLayoutBranchRequest(
             $"entry:{fixup.SourceRegionId}:{fixup.SourceOffset}", $"region:{fixup.SourceRegionId:D10}", $"region:{fixup.TargetRegionId:D10}",
             fixup.SourceAddress, fixup.SourceOffset, fixup.TargetOffset));
-        var planned = ElfLayoutPlanner.Plan(scenario.Source, scenario.SourceFile, regions, branches);
+        var planned = ElfLayoutPlanner.Plan(
+            scenario.Source,
+            scenario.SourceFile,
+            regions,
+            branches,
+            new ElfLayoutOptions(
+                SegmentAlignment: RehydrationLimits.PageAlignment,
+                TargetPageSize: RehydrationLimits.PortableTargetPageSize));
         Assert.True(planned.IsSuccess, string.Join(Environment.NewLine, planned.Diagnostics));
         Assert.Equal(baseline.NativeImage!.LayoutEvidence!.AddressMap, planned.Plan!.AddressMap);
         var validDiagnostics = new DiagnosticBag();

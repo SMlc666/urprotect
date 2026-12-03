@@ -71,6 +71,7 @@ public static class ElfLayoutLimits
     public const int DefaultMaximumEditCount = 4096;
     public const ulong DefaultMaximumPaddingBytes = 16UL * 1024 * 1024;
     public const ulong DefaultSegmentAlignment = 4096;
+    public const ulong DefaultTargetPageSize = DefaultSegmentAlignment;
     public const ulong DefaultCodeAlignment = 4;
     public const ulong DefaultMaximumAlignment = 16UL * 1024 * 1024;
     public const long Branch26MinimumDisplacement = -(128L * 1024 * 1024);
@@ -78,7 +79,11 @@ public static class ElfLayoutLimits
     public const int MaximumIdentityBytes = 128;
 }
 
-/// <summary>Bounds and optional strategy selection for one layout planning request.</summary>
+/// <summary>
+/// Bounds and optional strategy selection for one layout planning request.
+/// The low-level target-page default preserves the historical 4 KiB contract;
+/// image-producing callers must specify their intended loader page size.
+/// </summary>
 public sealed record ElfLayoutOptions(
     ulong MaximumOutputBytes = ElfLayoutLimits.DefaultMaximumOutputBytes,
     int MaximumProgramHeaderCount = ElfLayoutLimits.DefaultMaximumProgramHeaderCount,
@@ -89,7 +94,8 @@ public sealed record ElfLayoutOptions(
     ulong SegmentAlignment = ElfLayoutLimits.DefaultSegmentAlignment,
     ulong CodeAlignment = ElfLayoutLimits.DefaultCodeAlignment,
     ulong MaximumAlignment = ElfLayoutLimits.DefaultMaximumAlignment,
-    ElfLayoutStrategy? RequestedStrategy = null)
+    ElfLayoutStrategy? RequestedStrategy = null,
+    ulong TargetPageSize = ElfLayoutLimits.DefaultTargetPageSize)
 {
     public static ElfLayoutOptions Default { get; } = new();
 }

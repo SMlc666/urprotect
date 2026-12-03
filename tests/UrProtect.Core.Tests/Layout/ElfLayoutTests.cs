@@ -90,7 +90,7 @@ public sealed class ElfLayoutTests
             new byte[] { 0x1F, 0x20, 0x03, 0xD5 });
         var planning = ElfLayoutPlanner.Plan(
             source,
-            parsed.File,
+            parsed.File!,
             new[] { region },
             Array.Empty<ElfLayoutBranchRequest>(),
             new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.AvailableProgramHeaderSlot));
@@ -164,6 +164,7 @@ public sealed class ElfLayoutTests
             new ElfLayoutOptions(
                 RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable,
                 SegmentAlignment: 0x200,
+                TargetPageSize: 0x200,
                 MaximumAlignment: 0x200));
         Assert.True(planning.IsSuccess, string.Join(Environment.NewLine, planning.Diagnostics));
 
@@ -175,6 +176,68 @@ public sealed class ElfLayoutTests
         var outputLoad = materialized.ParsedOutput.ProgramHeaders[^1];
         Assert.Equal(0x200UL, outputLoad.Alignment);
         Assert.Equal(outputLoad.Offset % outputLoad.Alignment, outputLoad.VirtualAddress % outputLoad.Alignment);
+    }
+
+    [Fact]
+    [Trait("Category", "ElfLayout")]
+    public void GeneratedLoadHonorsExplicitTargetPageSizeFor64KiBPageHost()
+    {
+        const ulong requiredPageAlignment = 0x10000;
+        var source = ElfFixture.MinimalPie();
+        Array.Resize(ref source, 0x5000);
+        WriteProgramHeader(
+            source,
+            ElfFixture.FirstProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR,
+            0,
+            0,
+            0x200,
+            0x200,
+            ElfLayoutLimits.DefaultSegmentAlignment);
+        WriteProgramHeader(
+            source,
+            ElfFixture.SecondProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR | ElfConstants.PfX,
+            0x200,
+            0x200,
+            4,
+            4,
+            ElfLayoutLimits.DefaultSegmentAlignment);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(ElfHeaderOffsets.Entry), 0x200);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var sourceLoads = parsed.File!.ProgramHeaders.Where(header => header.Type == ElfConstants.PtLoad).ToArray();
+        Assert.All(sourceLoads, header =>
+        {
+            Assert.Equal(ElfLayoutLimits.DefaultSegmentAlignment, header.Alignment);
+            Assert.Equal(header.Offset % requiredPageAlignment, header.VirtualAddress % requiredPageAlignment);
+        });
+
+        var requests = Requests(new VirtualAddress(0x200));
+        var planning = ElfLayoutPlanner.Plan(
+            source,
+            parsed.File!,
+            requests.Regions,
+            requests.Branches,
+            new ElfLayoutOptions(
+                RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable,
+                TargetPageSize: requiredPageAlignment));
+        Assert.True(planning.IsSuccess, string.Join(Environment.NewLine, planning.Diagnostics));
+
+        var materialized = ElfLayoutMaterializer.Materialize(source, parsed.File!, planning.Plan!);
+        Assert.True(materialized.IsSuccess, string.Join(Environment.NewLine, materialized.Diagnostics));
+        var generatedLoads = materialized.ParsedOutput!.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad && !parsed.File.ProgramHeaders.Contains(header))
+            .ToArray();
+        Assert.NotEmpty(generatedLoads);
+        Assert.All(generatedLoads, generatedLoad =>
+        {
+            Assert.True(generatedLoad.Alignment >= requiredPageAlignment);
+            Assert.Equal(generatedLoad.Offset % requiredPageAlignment, generatedLoad.VirtualAddress % requiredPageAlignment);
+            Assert.Equal(generatedLoad.Offset % generatedLoad.Alignment, generatedLoad.VirtualAddress % generatedLoad.Alignment);
+        });
     }
 
     [Fact]
