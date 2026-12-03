@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using UrProtect.Core.Diagnostics;
 
@@ -505,6 +506,36 @@ public sealed record ProtectedImageStageRecord(
             valid = false;
         }
 
+        var requiresFullSelectorBinding = IsPassed
+            || Coverage.Status is FunctionProtectionCoverageStatus.Complete or FunctionProtectionCoverageStatus.Partial;
+        var selectorIdentities = new HashSet<(string Table, uint TableIndex)>();
+        foreach (var selector in Selectors)
+        {
+            var matches = Functions
+                .Where(function => SelectorMatchesFunction(selector, function))
+                .ToArray();
+            if (matches.Length == 1)
+            {
+                selectorIdentities.Add((matches[0].Table, matches[0].TableIndex));
+            }
+            else if (requiresFullSelectorBinding)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.ProtectedImageMalformed,
+                    "Protected Image stage selector identities do not match requested function records.");
+                valid = false;
+            }
+        }
+
+        if (!selectorIdentities.SetEquals(functionIdentities)
+            || Coverage.RequestedFunctionCount != selectorIdentities.Count)
+        {
+            diagnostics.Error(
+                DiagnosticCode.ProtectedImageMalformed,
+                "Protected Image stage selector identities do not match requested function records.");
+            valid = false;
+        }
+
         if (Coverage is not null
             && (Coverage.AttemptedFunctionCount != Functions.Count
                 || Coverage.TransformedFunctionCount != dispositionCounts[FunctionProtectionDisposition.Transformed.ToString()]
@@ -545,6 +576,36 @@ public sealed record ProtectedImageStageRecord(
         }
 
         return valid;
+    }
+
+    private static bool SelectorMatchesFunction(
+        string selector,
+        ProtectedImageStageFunctionRecord function)
+    {
+        var components = new[]
+        {
+            $"name={function.Name}",
+            $"table={function.Table}",
+            $"index={function.TableIndex.ToString(CultureInfo.InvariantCulture)}",
+            $"address=0x{function.Address:X}",
+        };
+        for (var mask = 1; mask < 1 << components.Length; mask++)
+        {
+            if ((mask & (1 << 2)) != 0 && (mask & (1 << 1)) == 0)
+            {
+                continue;
+            }
+
+            var candidate = string.Join(
+                ", ",
+                components.Where((_, index) => (mask & (1 << index)) != 0));
+            if (string.Equals(selector, candidate, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool ValidateResourcePlan(

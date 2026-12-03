@@ -2318,6 +2318,13 @@ def check_producer_stage_v2_coverage(stage: dict[str, Any]) -> None:
             or counts["skippedFunctionCount"] != dispositions["RetainedOriginal"]
             or counts["failedFunctionCount"] != dispositions["Failed"]):
         fail("producer stage v2 coverage disposition counts do not match function records")
+    _validate_stage_selector_identity_binding(
+        selectors,
+        functions,
+        identities,
+        requested,
+        require_all=stage.get("status") == "passed" or coverage.get("status") in {"complete", "partial"},
+    )
     if stage.get("status") == "passed" and len(functions) < requested:
         fail("producer stage v2 coverage has fewer function records than requested")
 
@@ -2349,6 +2356,44 @@ def check_producer_stage_v2_coverage(stage: dict[str, Any]) -> None:
             fail("producer stage v2 coverage does not match its passed status")
     elif status in {"complete", "partial"} and stage.get("transformationStatus") != "publication-failed":
         fail("producer stage v2 coverage claims success without a publication failure")
+
+
+def _stage_selector_matches_function(selector: str, function: dict[str, Any]) -> bool:
+    components = (
+        f"name={function['name']}",
+        f"table={function['table']}",
+        f"index={function['tableIndex']}",
+        f"address=0x{function['address']:X}",
+    )
+    for mask in range(1, 1 << len(components)):
+        if mask & (1 << 2) and not mask & (1 << 1):
+            continue
+        candidate = ", ".join(
+            component for index, component in enumerate(components) if mask & (1 << index)
+        )
+        if selector == candidate:
+            return True
+    return False
+
+
+def _validate_stage_selector_identity_binding(
+    selectors: list[str],
+    functions: list[dict[str, Any]],
+    function_identities: set[tuple[str, int]],
+    requested: int,
+    *,
+    require_all: bool,
+) -> None:
+    resolved_identities: set[tuple[str, int]] = set()
+    for selector in selectors:
+        matches = [function for function in functions if _stage_selector_matches_function(selector, function)]
+        if len(matches) == 1:
+            resolved_identities.add((matches[0]["table"], matches[0]["tableIndex"]))
+        elif require_all:
+            fail("producer stage v2 coverage selector identities do not match requested function records")
+
+    if resolved_identities != function_identities or requested != len(resolved_identities):
+        fail("producer stage v2 coverage selector identities do not match requested function records")
 
 
 def _decompress_provenance_gzip(raw: bytes) -> bytes:
