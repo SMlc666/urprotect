@@ -15,6 +15,11 @@ public sealed class FunctionProtectionTests
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
     private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
+    private static readonly string[] DuplicateSelectorDisplayValues =
+    [
+        "name=urp_api_v2, table=symtab, index=21",
+        "table=symtab, index=21",
+    ];
 
     private static readonly string[] SkipRegisterResourcesImageArgs =
         ["protect-image", "--skip-insufficient-register-resources"];
@@ -1090,9 +1095,96 @@ public sealed class FunctionProtectionTests
         Assert.Equal(RegisterPermutationPassNames, skipped.AttemptedPasses);
         Assert.Empty(skipped.AppliedPasses);
         Assert.Contains(skipped.Diagnostics, diagnostic => diagnostic.Code == "FunctionResourceUnavailable");
+        using var serializedStage = JsonDocument.Parse(File.ReadAllText(stagePath));
+        var serializedSkipped = Assert.Single(
+            serializedStage.RootElement.GetProperty("functions").EnumerateArray(),
+            function => function.GetProperty("tableIndex").GetUInt32() == 23);
+        var resourcePlan = serializedSkipped.GetProperty("resourcePlan");
+        Assert.False(resourcePlan.GetProperty("sufficient").GetBoolean());
+        Assert.Equal(
+            Assert.Single(skipped.Diagnostics).Message,
+            resourcePlan.GetProperty("failureReason").GetString());
         var transformed = Assert.Single(command.Stage.Functions, function => function.TableIndex == 21);
         Assert.Equal("Transformed", transformed.Disposition);
         Assert.Equal(RegisterPermutationPassNames, transformed.AppliedPasses);
+
+        var invalidRangeSource = ElfFixture.ExactIndirectBranchFunctionPie();
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            invalidRangeSource.AsSpan(ElfFixture.SecondProgramHeaderOffset + 32, sizeof(ulong)),
+            sizeof(uint));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            invalidRangeSource.AsSpan(ElfFixture.SecondProgramHeaderOffset + 40, sizeof(ulong)),
+            sizeof(uint));
+        var invalidRangeResult = new ProtectionWorkflow().ExecuteFinal(
+            invalidRangeSource,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.RegisterPermutation })
+            {
+                FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
+            });
+        var invalidRangeFunction = Assert.Single(invalidRangeResult.Functions);
+        Assert.Equal(FunctionProtectionOutcome.InvalidInput, invalidRangeFunction.Outcome);
+        Assert.Null(invalidRangeFunction.ResourcePlan);
+        Assert.Equal(DiagnosticCode.FunctionResourceUnavailable, Assert.Single(invalidRangeFunction.Diagnostics).Code);
+        var relabeledRangeRecord = ProtectedImageStageFunctionRecord.From(invalidRangeFunction) with
+        {
+            Name = skipped.Name,
+            Table = skipped.Table,
+            TableIndex = skipped.TableIndex,
+            Address = skipped.Address,
+            Size = skipped.Size,
+            AttemptedPasses = RegisterPermutationPassNames,
+            Disposition = FunctionProtectionDisposition.RetainedOriginal.ToString(),
+            Outcome = FunctionProtectionOutcome.PassUnsupported.ToString(),
+            Diagnostics = invalidRangeFunction.Diagnostics
+                .Select(ProtectedImageStageDiagnostic.From)
+                .Select(diagnostic => diagnostic with { Offset = skipped.Address })
+                .ToArray(),
+        };
+        var relabeledRangeStage = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex ? relabeledRangeRecord : function)
+                .ToArray(),
+        };
+        Assert.False(relabeledRangeStage.Validate(new DiagnosticBag()));
+
+        var duplicateFunctionIdentityStage = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex
+                    ? function with { TableIndex = transformed.TableIndex }
+                    : function)
+                .ToArray(),
+        };
+        Assert.False(duplicateFunctionIdentityStage.Validate(new DiagnosticBag()));
+
+        var skippedWithoutAttempt = command.Stage with
+        {
+            Functions = command.Stage.Functions
+                .Select(function => function.TableIndex == skipped.TableIndex
+                    ? function with { AttemptedPasses = Array.Empty<string>() }
+                    : function)
+                .ToArray(),
+            Coverage = command.Stage.Coverage with
+            {
+                Passes = new[] { passCoverage with { AttemptedFunctionCount = 1 } },
+            },
+        };
+        Assert.False(skippedWithoutAttempt.Validate(new DiagnosticBag()));
+
+        var passedPartialMissingFunction = command.Stage with
+        {
+            Functions = new[] { transformed },
+            Coverage = command.Stage.Coverage with
+            {
+                AttemptedFunctionCount = 1,
+                SkippedFunctionCount = 0,
+                Passes = new[] { passCoverage with { AttemptedFunctionCount = 1 } },
+            },
+        };
+        Assert.False(passedPartialMissingFunction.Validate(new DiagnosticBag()));
 
         var retainedWithAppliedPass = command.Stage with
         {
@@ -1124,6 +1216,55 @@ public sealed class FunctionProtectionTests
         Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
         var region = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageEmitRegion>());
         Assert.Equal(transformed.Address, region.SourceAddress.Value);
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void ProtectedImageStageCountsDuplicateSelectorsAsOneResolvedFunction()
+    {
+        using var temporary = new TemporaryDirectory();
+        var sourcePath = temporary.Path("input.elf");
+        var artifactPath = temporary.Path("protected-image.bin");
+        var rolePath = temporary.Path("protected-image.json");
+        var manifestPath = temporary.Path("SHA256SUMS");
+        var stagePath = temporary.Path("stage.json");
+        var source = WithProgramHeaderSlot(
+            ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(ReadVersionedFixture()));
+        File.WriteAllBytes(sourcePath, source);
+
+        var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
+            sourcePath,
+            artifactPath,
+            rolePath,
+            manifestPath,
+            stagePath,
+            null,
+            "duplicate-selector-candidate",
+            ProtectedImageProfile.OuterExecveat,
+            "duplicate-selector-producer-test",
+            null,
+            ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+            null,
+            null,
+            new[]
+            {
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21, name: "urp_api_v2"),
+                FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
+            },
+            new[] { ProtectionPass.RegisterPermutation },
+            Array.Empty<string>(),
+            "test"));
+
+        Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
+        Assert.True(command.Published);
+        Assert.Equal(2, command.Stage.Selectors.Count);
+        Assert.Equal(DuplicateSelectorDisplayValues, command.Stage.Selectors);
+        Assert.Equal(FunctionProtectionCoverageStatus.Complete, command.Stage.Coverage.Status);
+        Assert.Equal(1, command.Stage.Coverage.RequestedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.AttemptedFunctionCount);
+        Assert.Equal(1, command.Stage.Coverage.TransformedFunctionCount);
+        Assert.Single(command.Stage.Functions);
+        Assert.True(command.Stage.Validate(new DiagnosticBag()));
     }
 
     [Fact]

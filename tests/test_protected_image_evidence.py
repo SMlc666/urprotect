@@ -23,6 +23,23 @@ def write_closed_manifest(root: Path) -> None:
     (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
 
 
+def resource_plan_record(failure_reason: str) -> dict:
+    if failure_reason.startswith("Register permutation"):
+        used = [9]
+        reserved = [16, 18]
+    else:
+        used = [16, 18]
+        reserved = [16, 18]
+    return {
+        "usedGeneralRegisters": used,
+        "reservedGeneralRegisters": reserved,
+        "availableScratchRegisters": [register for register in range(31) if register not in used and register not in reserved],
+        "pressure": len(used),
+        "sufficient": False,
+        "failureReason": failure_reason,
+    }
+
+
 def run_checker(root: Path, expect_failure: bool = False) -> subprocess.CompletedProcess[str]:
     command = [sys.executable, str(CHECKER), str(root), "--tier", "pr", "--runtime", "glibc", "--unit", root.name]
     if expect_failure:
@@ -379,10 +396,13 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
                         "appliedPasses": [],
                         "disposition": "RetainedOriginal",
                         "outcome": "PassUnsupported",
+                        "resourcePlan": resource_plan_record(
+                            "Reserved AArch64 register(s) are used by the selected function: x16, x18."
+                        ),
                         "diagnostics": [{
                             "severity": "Error",
                             "code": "FunctionResourceUnavailable",
-                            "message": "Register resources unavailable.",
+                            "message": "Reserved AArch64 register(s) are used by the selected function: x16, x18.",
                             "offset": 820,
                         }],
                     },
@@ -424,6 +444,41 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
             write_closed_manifest(root)
             missing_policy = run_checker(root)
             self.assertNotEqual(missing_policy.returncode, 0)
+
+            relabeled_invalid_range = copy.deepcopy(stage)
+            relabeled_invalid_range["functions"][1]["outcome"] = "InvalidInput"
+            relabeled_invalid_range["functions"][1].pop("resourcePlan")
+            relabeled_invalid_range["functions"][1]["diagnostics"][0]["message"] = "Selected range is outside an executable PT_LOAD range."
+            relabeled_invalid_range["functions"][1]["outcome"] = "PassUnsupported"
+            (root / "stage.json").write_text(json.dumps(relabeled_invalid_range, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            invalid_range = run_checker(root)
+            self.assertNotEqual(invalid_range.returncode, 0)
+
+            duplicate_identity = copy.deepcopy(stage)
+            duplicate_identity["functions"][1]["tableIndex"] = duplicate_identity["functions"][0]["tableIndex"]
+            (root / "stage.json").write_text(json.dumps(duplicate_identity, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            duplicate_function = run_checker(root)
+            self.assertNotEqual(duplicate_function.returncode, 0)
+
+            missing_attempt = copy.deepcopy(stage)
+            missing_attempt["functions"][1]["attemptedPasses"] = []
+            missing_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 1
+            (root / "stage.json").write_text(json.dumps(missing_attempt, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            unattempted_skip = run_checker(root)
+            self.assertNotEqual(unattempted_skip.returncode, 0)
+
+            missing_record = copy.deepcopy(stage)
+            missing_record["functions"] = missing_record["functions"][:1]
+            missing_record["coverage"]["attemptedFunctionCount"] = 1
+            missing_record["coverage"]["skippedFunctionCount"] = 0
+            missing_record["coverage"]["passes"][0]["attemptedFunctionCount"] = 1
+            (root / "stage.json").write_text(json.dumps(missing_record, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            incomplete_passed_stage = run_checker(root)
+            self.assertNotEqual(incomplete_passed_stage.returncode, 0)
 
     def test_failed_tree_retains_diagnostics_without_partial_outputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="urprotect-protected-image-failure-") as directory:
@@ -511,6 +566,9 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
                     "appliedPasses": [],
                     "disposition": "RetainedOriginal",
                     "outcome": "PassUnsupported",
+                    "resourcePlan": resource_plan_record(
+                        "Register permutation requires both x9 and x10 to carry function values."
+                    ),
                     "diagnostics": [{
                         "severity": "Error",
                         "code": "FunctionResourceUnavailable",
@@ -565,6 +623,14 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
             write_closed_manifest(root)
             boolean = run_checker(root, expect_failure=True)
             self.assertNotEqual(boolean.returncode, 0)
+
+            no_attempt = copy.deepcopy(stage)
+            no_attempt["functions"][0]["attemptedPasses"] = []
+            no_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+            (root / "stage.json").write_text(json.dumps(no_attempt, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            unattempted_skip = run_checker(root, expect_failure=True)
+            self.assertNotEqual(unattempted_skip.returncode, 0)
 
     def test_checker_rejects_an_unlisted_retained_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="urprotect-protected-image-open-") as directory:
