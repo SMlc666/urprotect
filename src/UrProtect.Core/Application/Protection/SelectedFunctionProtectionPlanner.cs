@@ -33,7 +33,8 @@ internal sealed class SelectedFunctionProtectionPlanner
         IReadOnlyList<FunctionSelector> selectors,
         IReadOnlyList<ProtectionPass> passes,
         Aarch64HostContextProofContext? proofContext = null,
-        Aarch64ExternalJumpTableProviderFacts? externalProviderFacts = null)
+        Aarch64ExternalJumpTableProviderFacts? externalProviderFacts = null,
+        FunctionProtectionFallbackPolicy fallbackPolicy = FunctionProtectionFallbackPolicy.None)
     {
         ArgumentNullException.ThrowIfNull(selectors);
         ArgumentNullException.ThrowIfNull(passes);
@@ -88,6 +89,7 @@ internal sealed class SelectedFunctionProtectionPlanner
                     functionErrors)
                 {
                     Outcome = FunctionProtectionOutcome.InvalidInput,
+                    Disposition = FunctionProtectionDisposition.Failed,
                 });
             }
 
@@ -112,7 +114,6 @@ internal sealed class SelectedFunctionProtectionPlanner
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);
-            analyses.Add(analysis);
             if (!analysis.IsComplete)
             {
                 var analysisErrors = analysis.Diagnostics
@@ -142,6 +143,7 @@ internal sealed class SelectedFunctionProtectionPlanner
                     analysis.Diagnostics)
                 {
                     Outcome = FunctionProtectionOutcomeClassifier.ForDiagnostic(classificationDiagnostic),
+                    Disposition = FunctionProtectionDisposition.Failed,
                 });
                 continue;
             }
@@ -153,29 +155,36 @@ internal sealed class SelectedFunctionProtectionPlanner
                 hasPermutation);
             if (!resourcePlan.IsSufficient)
             {
-                diagnostics.Error(
+                var resourceDiagnostic = new Diagnostic(
+                    DiagnosticSeverity.Error,
                     DiagnosticCode.FunctionResourceUnavailable,
                     resourcePlan.FailureReason ?? "The selected function has insufficient register resources.",
                     function.Value);
+                var skipResourceLimitedFunction = fallbackPolicy
+                    == FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources;
+                if (!skipResourceLimitedFunction)
+                {
+                    diagnostics.Add(resourceDiagnostic);
+                }
+
                 functions.Add(new FunctionProtectionFunctionResult(
                     function,
                     true,
                     false,
                     Array.Empty<ProtectionPass>(),
-                    new[]
-                    {
-                        new Diagnostic(
-                            DiagnosticSeverity.Error,
-                            DiagnosticCode.FunctionResourceUnavailable,
-                            resourcePlan.FailureReason
-                                ?? "The selected function has insufficient register resources.",
-                            function.Value),
-                    })
+                    new[] { resourceDiagnostic })
                 {
                     ResourcePlan = resourcePlan,
                     Outcome = FunctionProtectionOutcome.PassUnsupported,
+                    AttemptedPasses = orderedPasses,
+                    Disposition = skipResourceLimitedFunction
+                        ? FunctionProtectionDisposition.RetainedOriginal
+                        : FunctionProtectionDisposition.Failed,
                 });
+                continue;
             }
+
+            analyses.Add(analysis);
         }
 
         return new SelectedFunctionProtectionPlan(

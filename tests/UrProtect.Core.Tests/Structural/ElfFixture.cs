@@ -17,6 +17,35 @@ internal static partial class ElfFixture
     public const int InterpreterOffset = 0x1C0;
     public const int EntryInstructionOffset = 0x200;
 
+    public static byte[] VersionedFixtureWithRegisterPermutationCapableV2(byte[] source) =>
+        VersionedFixtureWithV2Body(source, 0xAA0A03E9, 0xD65F03C0);
+
+    public static byte[] VersionedFixtureWithUnresolvedCallV2(byte[] source) =>
+        VersionedFixtureWithV2Body(source, 0xD63F0000, 0xD65F03C0);
+
+    private static byte[] VersionedFixtureWithV2Body(byte[] source, uint firstInstruction, uint secondInstruction)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var bytes = source.ToArray();
+        var parsed = ElfParser.Parse(bytes);
+        if (!parsed.IsSuccess || parsed.File is null)
+        {
+            throw new InvalidOperationException("The versioned protection fixture must parse before its code is changed.");
+        }
+
+        var function = parsed.File.FunctionSymbols.Single(candidate =>
+            candidate.Table == ElfSymbolTableKind.Static && candidate.TableIndex == 21);
+        if (function.Size != 2 * sizeof(uint)
+            || !parsed.File.LoadMap.TryVirtualAddressToFileOffset(function.Value, function.Size, out var offset))
+        {
+            throw new InvalidOperationException("The versioned v2 function must be an eight-byte file-backed range.");
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(checked((int)offset)), firstInstruction);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(checked((int)offset) + sizeof(uint)), secondInstruction);
+        return bytes;
+    }
+
     public static byte[] MinimalPie()
     {
         var bytes = new byte[MinimalSize];

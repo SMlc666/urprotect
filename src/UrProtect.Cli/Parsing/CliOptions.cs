@@ -27,7 +27,10 @@ internal sealed record ProtectOptions(
     string OutputPath,
     string? JsonPath,
     IReadOnlyList<FunctionSelector> Functions,
-    IReadOnlyList<ProtectionPass> Passes);
+    IReadOnlyList<ProtectionPass> Passes)
+{
+    public FunctionProtectionFallbackPolicy FallbackPolicy { get; init; } = FunctionProtectionFallbackPolicy.None;
+}
 
 internal sealed record ProtectedImageOptions(
     string InputPath,
@@ -48,6 +51,8 @@ internal sealed record ProtectedImageOptions(
     IReadOnlyList<string> CommandArguments)
 {
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
+
+    public FunctionProtectionFallbackPolicy FallbackPolicy { get; init; } = FunctionProtectionFallbackPolicy.None;
 }
 
 internal sealed record RehydrationCliOptions(

@@ -274,6 +274,57 @@ public sealed class CliApplicationTests
 
     [Fact]
     [Trait("Category", "ProtectedImageCli")]
+    public void ProtectImageOptInPublishesPartialCandidateCoverage()
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var artifactPath = directory.Path("protected-image.bin");
+        var rolePath = directory.Path("protected-image.json");
+        var manifestPath = directory.Path("SHA256SUMS");
+        var stagePath = directory.Path("stage.json");
+        var source = ElfFixture.VersionedFixtureWithRegisterPermutationCapableV2(
+            File.ReadAllBytes(VersionedFixturePath));
+        File.WriteAllBytes(inputPath, source);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect-image", inputPath,
+                "--artifact", artifactPath,
+                "--role", rolePath,
+                "--manifest", manifestPath,
+                "--stage", stagePath,
+                "--unit", "partial-register-resource-candidate",
+                "--profile", "outer-execveat",
+                "--function", "urp_api_v1", "--function-id", "symtab:23", "--function", "urp_api_v2", "--function-id", "symtab:21",
+                "--pass", "register-permutation",
+                "--skip-insufficient-register-resources",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Success, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.True(File.Exists(artifactPath));
+        using var document = JsonDocument.Parse(stdout.ToString());
+        var stage = document.RootElement.GetProperty("stage");
+        Assert.Equal(2, stage.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("passed", stage.GetProperty("status").GetString());
+        Assert.Equal("partial", stage.GetProperty("transformationStatus").GetString());
+        Assert.Equal("skip-insufficient-register-resources", stage.GetProperty("fallbackPolicy").GetString());
+        var coverage = stage.GetProperty("coverage");
+        Assert.Equal("partial", coverage.GetProperty("status").GetString());
+        Assert.Equal(2, coverage.GetProperty("requestedFunctionCount").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("transformedFunctionCount").GetInt32());
+        Assert.Equal(1, coverage.GetProperty("skippedFunctionCount").GetInt32());
+        Assert.Equal(2, stage.GetProperty("functions").GetArrayLength());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImageCli")]
     public void ProtectImagePublishesFocusedRoleStageAndChecksumEvidence()
     {
         using var directory = new TemporaryDirectory();

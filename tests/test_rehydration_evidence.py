@@ -58,6 +58,72 @@ def _write_json(path: Path, value: object) -> None:
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _producer_stage_v2(unit: str) -> dict[str, object]:
+    failure_reason = "Register permutation requires both x9 and x10 to carry function values."
+    used = [9]
+    reserved = [16, 18]
+    available = [register for register in range(31) if register not in used and register not in reserved]
+    function = {
+        "name": "urp_api_v1",
+        "table": "symtab",
+        "tableIndex": 23,
+        "address": 820,
+        "size": 8,
+        "attemptedPasses": ["register-permutation"],
+        "appliedPasses": [],
+        "disposition": "RetainedOriginal",
+        "outcome": "PassUnsupported",
+        "resourcePlan": {
+            "usedGeneralRegisters": used,
+            "reservedGeneralRegisters": reserved,
+            "availableScratchRegisters": available,
+            "pressure": len(used),
+            "sufficient": False,
+            "failureReason": failure_reason,
+        },
+        "diagnostics": [{
+            "severity": "Error",
+            "code": "FunctionResourceUnavailable",
+            "message": failure_reason,
+            "offset": 820,
+        }],
+    }
+    return {
+        "schemaVersion": 2,
+        "stage": "protected-image-producer",
+        "status": "failed",
+        "unitId": unit,
+        "profile": "outer-execveat",
+        "transformationStatus": "failed",
+        "transformedFunctionCount": 0,
+        "selectors": ["table=symtab, index=23"],
+        "passes": ["register-permutation"],
+        "fallbackPolicy": "skip-insufficient-register-resources",
+        "coverage": {
+            "status": "none",
+            "requestedFunctionCount": 1,
+            "attemptedFunctionCount": 1,
+            "transformedFunctionCount": 0,
+            "skippedFunctionCount": 1,
+            "failedFunctionCount": 0,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "appliedFunctionCount": 0,
+            }],
+        },
+        "functions": [function],
+        "diagnostics": [{
+            "severity": "Error",
+            "code": "ProtectionPassFailed",
+            "message": "No selected function could be transformed; no protection artifact was produced.",
+            "offset": None,
+        }],
+        "publicationComplete": False,
+    }
+
+
 def _refresh_indirect_manifest(root: Path) -> None:
     rows = []
     for path in sorted(root.rglob("*")):
@@ -833,6 +899,140 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             "relocated-program-header-table",
         ):
             self.assertIn(marker, self.checker)
+
+    def test_producer_v2_stage_reconciles_function_and_pass_coverage(self) -> None:
+        unit = "producer-stage-coverage-test"
+
+        def check(stage: dict[str, object]) -> None:
+            with tempfile.TemporaryDirectory(prefix="rehydration-producer-stage-") as directory:
+                root = Path(directory) / unit
+                root.mkdir()
+                _write_json(root / "stage.json", stage)
+                REHYDRATION_PRIVATE_CHECKER.check_producer(root, unit)
+
+        valid = _producer_stage_v2(unit)
+        with tempfile.TemporaryDirectory(prefix="rehydration-producer-stage-valid-") as directory:
+            root = Path(directory) / unit
+            root.mkdir()
+            _write_json(root / "stage.json", valid)
+            self.assertEqual("failed", REHYDRATION_PRIVATE_CHECKER.check_producer(root, unit)[0]["status"])
+
+        bad_pass_count = json.loads(json.dumps(valid))
+        bad_pass_count["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(bad_pass_count)
+
+        duplicate_identity = json.loads(json.dumps(valid))
+        duplicate_function = json.loads(json.dumps(duplicate_identity["functions"][0]))
+        duplicate_function["name"] = "other"
+        duplicate_identity["functions"].append(duplicate_function)
+        duplicate_identity["selectors"].append("name=other")
+        duplicate_identity["coverage"].update({
+            "requestedFunctionCount": 2,
+            "attemptedFunctionCount": 2,
+            "skippedFunctionCount": 2,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 2,
+                "attemptedFunctionCount": 2,
+                "appliedFunctionCount": 0,
+            }],
+        })
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(duplicate_identity)
+
+        no_attempt = json.loads(json.dumps(valid))
+        no_attempt["functions"][0]["attemptedPasses"] = []
+        no_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(no_attempt)
+
+        missing_resource_plan = json.loads(json.dumps(valid))
+        missing_resource_plan["functions"][0].pop("resourcePlan")
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(missing_resource_plan)
+
+        passed_partial_missing_record = json.loads(json.dumps(valid))
+        passed_partial_missing_record["status"] = "passed"
+        passed_partial_missing_record["transformationStatus"] = "partial"
+        passed_partial_missing_record["transformedFunctionCount"] = 1
+        passed_partial_missing_record["functions"] = [{
+            "name": "target",
+            "table": "symtab",
+            "tableIndex": 21,
+            "address": 4096,
+            "size": 8,
+            "attemptedPasses": ["register-permutation"],
+            "appliedPasses": ["register-permutation"],
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "diagnostics": [],
+        }]
+        passed_partial_missing_record["coverage"].update({
+            "status": "partial",
+            "requestedFunctionCount": 2,
+            "attemptedFunctionCount": 1,
+            "transformedFunctionCount": 1,
+            "skippedFunctionCount": 0,
+            "passes": [{
+                "pass": "register-permutation",
+                "requestedFunctionCount": 2,
+                "attemptedFunctionCount": 1,
+                "appliedFunctionCount": 1,
+            }],
+        })
+        passed_partial_missing_record["selectors"].append("table=symtab, index=21")
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(passed_partial_missing_record)
+
+        boolean_version = json.loads(json.dumps(valid))
+        boolean_version["schemaVersion"] = True
+        with self.assertRaises(SystemExit):
+            check(boolean_version)
+
+        boolean_count = json.loads(json.dumps(valid))
+        boolean_count["coverage"]["requestedFunctionCount"] = True
+        with self.assertRaisesRegex(SystemExit, "coverage"):
+            check(boolean_count)
+
+    def test_complete_producer_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = _producer_stage_v2("producer-stage-underreported-test")
+        transformed = json.loads(json.dumps(stage["functions"][0]))
+        transformed.update({
+            "name": "target",
+            "tableIndex": 21,
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "appliedPasses": ["register-permutation"],
+            "diagnostics": [],
+        })
+        transformed.pop("resourcePlan")
+        stage.update({
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["name=target", "table=symtab, index=21"],
+            "functions": [transformed],
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+        })
+
+        REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
+        stage["selectors"] = ["table=symtab, index=21", "table=symtab, index=23"]
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
 
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")

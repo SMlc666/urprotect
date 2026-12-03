@@ -95,6 +95,8 @@ public sealed partial class FunctionProtectionService
                     {
                         ResourcePlan = resourcePlan,
                         Outcome = FunctionProtectionOutcomeClassifier.ForDiagnostic(functionDiagnostic),
+                        AttemptedPasses = passes.ToArray(),
+                        Disposition = FunctionProtectionDisposition.Failed,
                     });
                 }
 
@@ -140,6 +142,8 @@ public sealed partial class FunctionProtectionService
                     {
                         ResourcePlan = resourcePlan,
                         Outcome = emissionOutcome,
+                        AttemptedPasses = passes.ToArray(),
+                        Disposition = FunctionProtectionDisposition.Failed,
                     });
                 }
 
@@ -160,6 +164,8 @@ public sealed partial class FunctionProtectionService
                     Array.Empty<Diagnostic>())
                 {
                     ResourcePlan = resourcePlan,
+                    AttemptedPasses = passes.ToArray(),
+                    Disposition = FunctionProtectionDisposition.Transformed,
                 });
             }
         }

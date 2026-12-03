@@ -1,17 +1,24 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+import copy
 from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / "scripts/check-protected-image-evidence.py"
+CHECKER_SPEC = importlib.util.spec_from_file_location("protected_image_evidence_checker_test", CHECKER)
+if CHECKER_SPEC is None or CHECKER_SPEC.loader is None:
+    raise RuntimeError("could not load protected-image evidence checker")
+CHECKER_MODULE = importlib.util.module_from_spec(CHECKER_SPEC)
+CHECKER_SPEC.loader.exec_module(CHECKER_MODULE)
 
 
 def write_closed_manifest(root: Path) -> None:
@@ -20,6 +27,23 @@ def write_closed_manifest(root: Path) -> None:
         if path.is_file() and path.name != "SHA256SUMS":
             entries.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root).as_posix()}\n")
     (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+
+
+def resource_plan_record(failure_reason: str) -> dict:
+    if failure_reason.startswith("Register permutation"):
+        used = [9]
+        reserved = [16, 18]
+    else:
+        used = [16, 18]
+        reserved = [16, 18]
+    return {
+        "usedGeneralRegisters": used,
+        "reservedGeneralRegisters": reserved,
+        "availableScratchRegisters": [register for register in range(31) if register not in used and register not in reserved],
+        "pressure": len(used),
+        "sufficient": False,
+        "failureReason": failure_reason,
+    }
 
 
 def run_checker(root: Path, expect_failure: bool = False) -> subprocess.CompletedProcess[str]:
@@ -106,6 +130,50 @@ def write_tls_evidence(
 
 
 class ProtectedImageEvidenceTests(unittest.TestCase):
+    def test_complete_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = {
+            "schemaVersion": 2,
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["table=symtab, index=21", "table=symtab, index=23"],
+            "passes": ["register-permutation"],
+            "fallbackPolicy": "none",
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+            "functions": [{
+                "name": "target",
+                "table": "symtab",
+                "tableIndex": 21,
+                "address": 4096,
+                "size": 8,
+                "attemptedPasses": ["register-permutation"],
+                "appliedPasses": ["register-permutation"],
+                "disposition": "Transformed",
+                "outcome": "ValidatedWithinScope",
+                "diagnostics": [],
+            }],
+        }
+
+        selector_aliases = copy.deepcopy(stage)
+        selector_aliases["selectors"] = ["name=target", "table=symtab, index=21"]
+        CHECKER_MODULE.check_stage_coverage(selector_aliases)
+
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            CHECKER_MODULE.check_stage_coverage(stage)
+
     def make_tls_tree(self, root: Path, result: str) -> None:
         root.mkdir()
         producer_sha = hashlib.sha256(b"producer").hexdigest()
@@ -333,6 +401,135 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
             result = run_checker(root)
             self.assertEqual(result.returncode, 0, result.stderr)
 
+            role["selectors"] = ["name=target", "table=symtab, index=23"]
+            stage["selectors"] = role["selectors"]
+            stage.update({
+                "schemaVersion": 2,
+                "status": "passed",
+                "transformationStatus": "partial",
+                "transformedFunctionCount": 1,
+                "fallbackPolicy": "skip-insufficient-register-resources",
+                "coverage": {
+                    "status": "partial",
+                    "requestedFunctionCount": 2,
+                    "attemptedFunctionCount": 2,
+                    "transformedFunctionCount": 1,
+                    "skippedFunctionCount": 1,
+                    "failedFunctionCount": 0,
+                    "passes": [{
+                        "pass": "control-flow-flattening",
+                        "requestedFunctionCount": 2,
+                        "attemptedFunctionCount": 2,
+                        "appliedFunctionCount": 1,
+                    }],
+                },
+                "functions": [
+                    {
+                        "name": "target",
+                        "table": "symtab",
+                        "tableIndex": 21,
+                        "address": 4096,
+                        "size": 8,
+                        "attemptedPasses": ["control-flow-flattening"],
+                        "appliedPasses": ["control-flow-flattening"],
+                        "disposition": "Transformed",
+                        "outcome": "ValidatedWithinScope",
+                        "diagnostics": [],
+                    },
+                    {
+                        "name": "retained",
+                        "table": "symtab",
+                        "tableIndex": 23,
+                        "address": 820,
+                        "size": 8,
+                        "attemptedPasses": ["control-flow-flattening"],
+                        "appliedPasses": [],
+                        "disposition": "RetainedOriginal",
+                        "outcome": "PassUnsupported",
+                        "resourcePlan": resource_plan_record(
+                            "Reserved AArch64 register(s) are used by the selected function: x16, x18."
+                        ),
+                        "diagnostics": [{
+                            "severity": "Error",
+                            "code": "FunctionResourceUnavailable",
+                            "message": "Reserved AArch64 register(s) are used by the selected function: x16, x18.",
+                            "offset": 820,
+                        }],
+                    },
+                ],
+            })
+            (root / "protected-image.json").write_text(json.dumps(role, indent=2) + "\n", encoding="utf-8")
+            (root / "stage.json").write_text(json.dumps(stage, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            partial = run_checker(root)
+            self.assertEqual(partial.returncode, 0, partial.stderr)
+
+            duplicate_applied = copy.deepcopy(stage)
+            duplicate_applied["functions"][0]["appliedPasses"] = [
+                "control-flow-flattening",
+                "control-flow-flattening",
+            ]
+            duplicate_applied["coverage"]["passes"][0]["appliedFunctionCount"] = 2
+            (root / "stage.json").write_text(json.dumps(duplicate_applied, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            duplicate_result = run_checker(root, expect_failure=True)
+            self.assertNotEqual(duplicate_result.returncode, 0)
+
+            boolean_transformed_count = copy.deepcopy(stage)
+            boolean_transformed_count["transformedFunctionCount"] = True
+            (root / "stage.json").write_text(
+                json.dumps(boolean_transformed_count, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            write_closed_manifest(root)
+            boolean_count = run_checker(root)
+            self.assertNotEqual(boolean_count.returncode, 0)
+
+            skipped_without_opt_in = copy.deepcopy(stage)
+            skipped_without_opt_in["fallbackPolicy"] = "none"
+            (root / "stage.json").write_text(
+                json.dumps(skipped_without_opt_in, indent=2) + "\n",
+                encoding="utf-8",
+            )
+            write_closed_manifest(root)
+            missing_policy = run_checker(root)
+            self.assertNotEqual(missing_policy.returncode, 0)
+
+            relabeled_invalid_range = copy.deepcopy(stage)
+            relabeled_invalid_range["functions"][1]["outcome"] = "InvalidInput"
+            relabeled_invalid_range["functions"][1].pop("resourcePlan")
+            relabeled_invalid_range["functions"][1]["diagnostics"][0]["message"] = "Selected range is outside an executable PT_LOAD range."
+            relabeled_invalid_range["functions"][1]["outcome"] = "PassUnsupported"
+            (root / "stage.json").write_text(json.dumps(relabeled_invalid_range, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            invalid_range = run_checker(root)
+            self.assertNotEqual(invalid_range.returncode, 0)
+
+            duplicate_identity = copy.deepcopy(stage)
+            duplicate_identity["functions"][1]["tableIndex"] = duplicate_identity["functions"][0]["tableIndex"]
+            (root / "stage.json").write_text(json.dumps(duplicate_identity, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            duplicate_function = run_checker(root)
+            self.assertNotEqual(duplicate_function.returncode, 0)
+
+            missing_attempt = copy.deepcopy(stage)
+            missing_attempt["functions"][1]["attemptedPasses"] = []
+            missing_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 1
+            (root / "stage.json").write_text(json.dumps(missing_attempt, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            unattempted_skip = run_checker(root)
+            self.assertNotEqual(unattempted_skip.returncode, 0)
+
+            missing_record = copy.deepcopy(stage)
+            missing_record["functions"] = missing_record["functions"][:1]
+            missing_record["coverage"]["attemptedFunctionCount"] = 1
+            missing_record["coverage"]["skippedFunctionCount"] = 0
+            missing_record["coverage"]["passes"][0]["attemptedFunctionCount"] = 1
+            (root / "stage.json").write_text(json.dumps(missing_record, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            incomplete_passed_stage = run_checker(root)
+            self.assertNotEqual(incomplete_passed_stage.returncode, 0)
+
     def test_failed_tree_retains_diagnostics_without_partial_outputs(self) -> None:
         with tempfile.TemporaryDirectory(prefix="urprotect-protected-image-failure-") as directory:
             root = Path(directory) / "unit"
@@ -369,6 +566,121 @@ class ProtectedImageEvidenceTests(unittest.TestCase):
             write_closed_manifest(root)
             result = run_checker(root, expect_failure=True)
             self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_v2_stage_retains_all_skipped_coverage_and_rejects_tampering(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="urprotect-protected-image-skipped-") as directory:
+            root = Path(directory) / "unit"
+            root.mkdir()
+            stage = {
+                "schemaVersion": 2,
+                "stage": "protected-image-producer",
+                "status": "failed",
+                "unitId": root.name,
+                "profile": "outer-execveat",
+                "sourceSha256": hashlib.sha256(b"source").hexdigest(),
+                "requestSha256": hashlib.sha256(b"request").hexdigest(),
+                "producerId": "producer.fixture",
+                "producerBuildSha256": hashlib.sha256(b"producer").hexdigest(),
+                "rehydratorConsumerId": "urprotect.rehydrator.v1",
+                "artifactSha256": None,
+                "artifactSize": None,
+                "commandDigest": hashlib.sha256(b"command").hexdigest(),
+                "environmentDigest": hashlib.sha256(b"environment").hexdigest(),
+                "artifactPath": "protected-image.bin",
+                "rolePath": "protected-image.json",
+                "rawEvidenceManifestPath": "SHA256SUMS",
+                "transformationStatus": "failed",
+                "transformedFunctionCount": 0,
+                "fallbackPolicy": "skip-insufficient-register-resources",
+                "coverage": {
+                    "status": "none",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "transformedFunctionCount": 0,
+                    "skippedFunctionCount": 1,
+                    "failedFunctionCount": 0,
+                    "passes": [{
+                        "pass": "register-permutation",
+                        "requestedFunctionCount": 1,
+                        "attemptedFunctionCount": 1,
+                        "appliedFunctionCount": 0,
+                    }],
+                },
+                "functions": [{
+                    "name": "urp_api_v1",
+                    "table": "symtab",
+                    "tableIndex": 23,
+                    "address": 820,
+                    "size": 8,
+                    "attemptedPasses": ["register-permutation"],
+                    "appliedPasses": [],
+                    "disposition": "RetainedOriginal",
+                    "outcome": "PassUnsupported",
+                    "resourcePlan": resource_plan_record(
+                        "Register permutation requires both x9 and x10 to carry function values."
+                    ),
+                    "diagnostics": [{
+                        "severity": "Error",
+                        "code": "FunctionResourceUnavailable",
+                        "message": "Register permutation requires both x9 and x10 to carry function values.",
+                        "offset": 820,
+                    }],
+                }],
+                "selectors": ["table=symtab, index=23"],
+                "passes": ["register-permutation"],
+                "diagnostics": [{
+                    "severity": "Error",
+                    "code": "ProtectionPassFailed",
+                    "message": "No selected function could be transformed; no protection artifact was produced.",
+                    "offset": None,
+                }],
+                "publicationComplete": False,
+            }
+            (root / "stage.json").write_text(json.dumps(stage, indent=2) + "\n", encoding="utf-8")
+            (root / "stdout.txt").write_text("", encoding="utf-8")
+            (root / "stderr.txt").write_text("partial request produced no artifact\n", encoding="utf-8")
+            write_closed_manifest(root)
+
+            result = run_checker(root, expect_failure=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+            inconsistent_applied = copy.deepcopy(stage)
+            inconsistent_applied["functions"][0]["appliedPasses"] = ["register-permutation"]
+            inconsistent_applied["coverage"]["passes"][0]["appliedFunctionCount"] = 1
+            (root / "stage.json").write_text(json.dumps(inconsistent_applied, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            applied_to_retained = run_checker(root, expect_failure=True)
+            self.assertNotEqual(applied_to_retained.returncode, 0)
+
+            tampered_counts = copy.deepcopy(stage)
+            tampered_counts["coverage"]["skippedFunctionCount"] = 0
+            (root / "stage.json").write_text(json.dumps(tampered_counts, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            counts = run_checker(root, expect_failure=True)
+            self.assertNotEqual(counts.returncode, 0)
+
+            invalid_pass_lists = copy.deepcopy(stage)
+            invalid_pass_lists["functions"][0]["attemptedPasses"] = ["register-permutation", "register-permutation"]
+            invalid_pass_lists["coverage"]["passes"][0]["attemptedFunctionCount"] = 2
+            (root / "stage.json").write_text(json.dumps(invalid_pass_lists, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            duplicate = run_checker(root, expect_failure=True)
+            self.assertNotEqual(duplicate.returncode, 0)
+
+            invalid_integer = copy.deepcopy(stage)
+            invalid_integer["coverage"]["attemptedFunctionCount"] = True
+            (root / "stage.json").write_text(json.dumps(invalid_integer, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            boolean = run_checker(root, expect_failure=True)
+            self.assertNotEqual(boolean.returncode, 0)
+
+            no_attempt = copy.deepcopy(stage)
+            no_attempt["functions"][0]["attemptedPasses"] = []
+            no_attempt["coverage"]["passes"][0]["attemptedFunctionCount"] = 0
+            (root / "stage.json").write_text(json.dumps(no_attempt, indent=2) + "\n", encoding="utf-8")
+            write_closed_manifest(root)
+            unattempted_skip = run_checker(root, expect_failure=True)
+            self.assertNotEqual(unattempted_skip.returncode, 0)
 
     def test_checker_rejects_an_unlisted_retained_file(self) -> None:
         with tempfile.TemporaryDirectory(prefix="urprotect-protected-image-open-") as directory:

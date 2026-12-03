@@ -27,6 +27,8 @@ public sealed record ProtectedImageCommandRequest(
     string ToolVersion)
 {
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
+
+    public FunctionProtectionFallbackPolicy FallbackPolicy { get; init; } = FunctionProtectionFallbackPolicy.None;
 }
 
 /// <summary>Producer output and stage evidence consumed by CLI rendering.</summary>
@@ -110,9 +112,17 @@ public static class ProtectedImageCommandWorkflow
         };
         var emission = new ProtectionWorkflow().Emit(
             input.Bytes,
-            new FunctionProtectionOptions(request.Functions, request.Passes),
+            new FunctionProtectionOptions(request.Functions, request.Passes)
+            {
+                FallbackPolicy = request.FallbackPolicy,
+            },
             producerOptions);
         var transformedCount = emission.Functions.Count(function => function.Transformed);
+        var coverage = FunctionProtectionCoverage.Create(
+            FunctionProtectionCoverage.CountUniqueSelectedFunctions(emission.Functions),
+            request.Passes,
+            emission.Functions,
+            outputAvailable: emission.IsSuccess);
         if (!emission.IsSuccess || emission.Role is null || emission.ArtifactBytes is null)
         {
             var failedStage = CreateStage(
@@ -127,7 +137,10 @@ public static class ProtectedImageCommandWorkflow
                 ProtectedImageStageRecord.FailedStatus,
                 false,
                 emission.AnalysisDurationMilliseconds,
-                emission.EmissionDurationMilliseconds);
+                emission.EmissionDurationMilliseconds,
+                emission.Functions,
+                coverage,
+                outputAvailable: false);
             var stageDiagnostics = WriteStage(request.StagePath, failedStage);
             var diagnostics = emission.Diagnostics.Concat(stageDiagnostics).ToArray();
             return Result(
@@ -145,13 +158,16 @@ public static class ProtectedImageCommandWorkflow
             emission.Role.RequestSha256,
             emission.Role.ProducerBuildSha256,
             emission.Role,
-            "passed",
+            coverage.Status == FunctionProtectionCoverageStatus.Partial ? "partial" : "passed",
             transformedCount,
             emission.Diagnostics,
             ProtectedImageStageRecord.PassedStatus,
             true,
             emission.AnalysisDurationMilliseconds,
-            emission.EmissionDurationMilliseconds);
+            emission.EmissionDurationMilliseconds,
+            emission.Functions,
+            coverage,
+            outputAvailable: true);
         var publication = ProtectedImagePublisher.Publish(
             emission,
             request.ArtifactPath,
@@ -214,7 +230,10 @@ public static class ProtectedImageCommandWorkflow
         string status,
         bool publicationComplete,
         long? analysisDurationMilliseconds = null,
-        long? emissionDurationMilliseconds = null) =>
+        long? emissionDurationMilliseconds = null,
+        IReadOnlyList<FunctionProtectionFunctionResult>? functions = null,
+        FunctionProtectionCoverage? coverage = null,
+        bool outputAvailable = false) =>
         ProtectedImageStageRecord.Create(
             status,
             request.UnitId,
@@ -238,7 +257,14 @@ public static class ProtectedImageCommandWorkflow
             diagnostics,
             publicationComplete,
             analysisDurationMilliseconds,
-            emissionDurationMilliseconds);
+            emissionDurationMilliseconds,
+            request.FallbackPolicy,
+            coverage ?? FunctionProtectionCoverage.Create(
+                FunctionProtectionCoverage.CountUniqueSelectedFunctions(functions ?? Array.Empty<FunctionProtectionFunctionResult>()),
+                request.Passes,
+                functions ?? Array.Empty<FunctionProtectionFunctionResult>(),
+                outputAvailable),
+            functions ?? Array.Empty<FunctionProtectionFunctionResult>());
 
     private static IReadOnlyList<Diagnostic> WriteStage(string path, ProtectedImageStageRecord stage)
     {

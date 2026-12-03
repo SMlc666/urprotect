@@ -386,6 +386,7 @@ internal static class CommandLineParser
         var profileSet = false;
         var functions = new List<FunctionSelector>();
         var passes = new List<ProtectionPass>();
+        var skipInsufficientRegisterResources = false;
         for (var index = 2; index < args.Length; index++)
         {
             switch (args[index])
@@ -596,6 +597,15 @@ internal static class CommandLineParser
                     }
 
                     break;
+                case "--skip-insufficient-register-resources":
+                    if (skipInsufficientRegisterResources)
+                    {
+                        error = "Usage: --skip-insufficient-register-resources may be specified only once.";
+                        return false;
+                    }
+
+                    skipInsufficientRegisterResources = true;
+                    break;
                 case "--json" when index + 1 < args.Length
                     && (args[index + 1] == "-" || !args[index + 1].StartsWith('-')):
                     if (jsonPath is not null)
@@ -673,6 +683,9 @@ internal static class CommandLineParser
             args.ToArray())
         {
             ExternalJumpTableProviderInput = externalProviderInput,
+            FallbackPolicy = skipInsufficientRegisterResources
+                ? FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources
+                : FunctionProtectionFallbackPolicy.None,
         };
         return true;
     }
@@ -734,6 +747,7 @@ internal static class CommandLineParser
         string? jsonPath = null;
         var functions = new List<FunctionSelector>();
         var passes = new List<ProtectionPass>();
+        var skipInsufficientRegisterResources = false;
         for (var index = 2; index < args.Length; index++)
         {
             switch (args[index])
@@ -809,6 +823,15 @@ internal static class CommandLineParser
                         passes.Add(pass);
                     }
                     break;
+                case "--skip-insufficient-register-resources":
+                    if (skipInsufficientRegisterResources)
+                    {
+                        error = "Usage: --skip-insufficient-register-resources may be specified only once.";
+                        return false;
+                    }
+
+                    skipInsufficientRegisterResources = true;
+                    break;
                 case "--json" when index + 1 < args.Length
                     && (args[index + 1] == "-" || !args[index + 1].StartsWith('-')):
                     if (jsonPath is not null)
@@ -847,7 +870,12 @@ internal static class CommandLineParser
             return false;
         }
 
-        options = new ProtectOptions(args[1], outputPath, jsonPath, functions, passes);
+        options = new ProtectOptions(args[1], outputPath, jsonPath, functions, passes)
+        {
+            FallbackPolicy = skipInsufficientRegisterResources
+                ? FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources
+                : FunctionProtectionFallbackPolicy.None,
+        };
         return true;
     }
 
