@@ -72,7 +72,7 @@ public sealed class ProtectionCliOwnershipTests
             new[]
             {
                 "protect", inputPath, "--output", outputPath,
-                "--function-id", "symtab:23", "--function-id", "symtab:21",
+                "--function", "urp_api_v1", "--function-id", "symtab:23", "--function", "urp_api_v2", "--function-id", "symtab:21",
                 "--pass", "register-permutation", "--skip-insufficient-register-resources",
                 "--json", reportPath,
             },
