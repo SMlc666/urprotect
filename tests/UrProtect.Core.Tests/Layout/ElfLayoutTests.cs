@@ -179,6 +179,42 @@ public sealed class ElfLayoutTests
 
     [Fact]
     [Trait("Category", "ElfLayout")]
+    public void GeneratedLoadHonorsLargestSourceLoadAlignmentFor64KiBPageHost()
+    {
+        const ulong requiredPageAlignment = 0x10000;
+        var source = ElfFixture.MinimalPie();
+        WriteProgramHeader(
+            source,
+            ElfFixture.FirstProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR,
+            0,
+            0,
+            0x200,
+            0x200,
+            requiredPageAlignment);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var requests = Requests(new VirtualAddress(0x1200));
+        var planning = ElfLayoutPlanner.Plan(
+            source,
+            parsed.File!,
+            requests.Regions,
+            requests.Branches,
+            new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable));
+        Assert.True(planning.IsSuccess, string.Join(Environment.NewLine, planning.Diagnostics));
+
+        var materialized = ElfLayoutMaterializer.Materialize(source, parsed.File!, planning.Plan!);
+        Assert.True(materialized.IsSuccess, string.Join(Environment.NewLine, materialized.Diagnostics));
+        var generatedLoad = materialized.ParsedOutput!.ProgramHeaders[^1];
+        Assert.True(generatedLoad.Alignment >= requiredPageAlignment);
+        Assert.Equal(generatedLoad.Offset % requiredPageAlignment, generatedLoad.VirtualAddress % requiredPageAlignment);
+        Assert.Equal(generatedLoad.Offset % generatedLoad.Alignment, generatedLoad.VirtualAddress % generatedLoad.Alignment);
+    }
+
+    [Fact]
+    [Trait("Category", "ElfLayout")]
     public void RelativeJumpTableEvidenceCarriesPlannerDerivedPerTargetOutputMappings()
     {
         var (source, sourceFile, planning) = PlanRelativeJumpTableLayout();
