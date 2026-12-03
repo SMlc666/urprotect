@@ -136,6 +136,8 @@ public sealed record ProductFunctionProtectionReport(
     IReadOnlyList<ProductDiagnosticReport> Diagnostics)
 {
     public ProductProtectionResourceReport? ResourcePlan { get; init; }
+
+    public string? Outcome { get; init; }
 }
 
 public sealed record ProductProtectionResourceReport(
@@ -264,7 +266,10 @@ public static class ProductReportFactory
                     function.Selected,
                     function.Transformed,
                     function.AppliedPasses.Select(ProtectionPassOrdering.Describe).ToArray(),
-                    function.Diagnostics.Select(ProductDiagnosticReport.From).ToArray());
+                    function.Diagnostics.Select(ProductDiagnosticReport.From).ToArray())
+                {
+                    Outcome = function.Outcome?.ToString(),
+                };
                 return function.ResourcePlan is null
                     ? report
                     : report with

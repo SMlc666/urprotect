@@ -94,6 +94,7 @@ public sealed partial class FunctionProtectionService
                         new[] { functionDiagnostic })
                     {
                         ResourcePlan = resourcePlan,
+                        Outcome = FunctionProtectionOutcomeClassifier.ForDiagnostic(functionDiagnostic),
                     });
                 }
 
@@ -121,8 +122,11 @@ public sealed partial class FunctionProtectionService
                 hasFlattening,
                 hasPermutation);
             var start = emitter.PositionAddress;
+            var diagnosticsBeforeEmit = diagnosticBag.Count;
             if (!builder.Emit(emitter, encoder, diagnosticBag))
             {
+                var emissionOutcome = FunctionProtectionOutcomeClassifier.ForDiagnostics(
+                    diagnosticBag.Skip(diagnosticsBeforeEmit));
                 foreach (var alias in analysisGroups.First(group =>
                              group.Any(analysis => analysis.Function.Value == builder.Source.Function.Value
                                  && analysis.Function.Size == builder.Source.Function.Size)))
@@ -135,6 +139,7 @@ public sealed partial class FunctionProtectionService
                         diagnosticBag.ToArray())
                     {
                         ResourcePlan = resourcePlan,
+                        Outcome = emissionOutcome,
                     });
                 }
 
