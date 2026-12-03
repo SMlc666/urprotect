@@ -65,6 +65,21 @@ and demand-driven.
 
 ## Evidence facts and non-promotion constraints
 
+- Owner-row collection guarantee (reviewed 2026-12-03; this records what the
+  resolver proves today and deliberately does not close
+  `child.general-ownership` or change `OwnerInventoryComplete` semantics):
+  For a bounded in-image signed-relative-32 table, the selected ADRP/ADD pair
+  must supply one unambiguous relocation identity to seed owner-row
+  collection. The resolver retains every parsed section-linked
+  `ADR_PREL_PG_HI21`, `ADR_PREL_PG_HI21_NC`, and `ADD_ABS_LO12_NC` row for
+  that exact symbol whose symbol value plus addend equals the table base,
+  provided the symbol covers the entire table and every matching row has a
+  unique, valid function and section attribution. A missing seed or failed
+  attribution yields no owner rows. A 1,025th match rejects resolution
+  before any rows are retained. Rehydration requires an exact match with
+  the source-derived ordered rows. A fully validated unselected
+  ADRP/ADD/indexed-LDRSW owner group establishes `Shared`. Without one, a
+  successfully resolved table remains `Ambiguous`.
 - The ordinary signed-relative-32 jump-table row passed identity-required
   exact-root checks in post-merge hosted run `39864478180`. This is a scoped
   observation only, not runtime/feature promotion.
