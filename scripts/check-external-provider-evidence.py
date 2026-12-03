@@ -1244,9 +1244,16 @@ def validate_handoff_record(
     }
 
 
-def _require_role(root: Path, relative: str, expected_stage: str, expected_unit: str) -> dict[str, Any]:
+def _require_role(
+    root: Path,
+    relative: str,
+    expected_stage: str,
+    expected_unit: str,
+    schema_versions: tuple[int, ...] = (1,),
+) -> dict[str, Any]:
     record = read_json(root, relative)
-    require_version(record, "schemaVersion", 1, relative)
+    if require_int(record.get("schemaVersion"), f"{relative}.schemaVersion") not in schema_versions:
+        fail(f"{relative}.schemaVersion is unsupported")
     if "abiVersion" in record:
         require_version(record, "abiVersion", 1, relative)
     if record.get("status") != "passed" or record.get("stage") != expected_stage:
@@ -2602,7 +2609,7 @@ def _build_report_from_snapshot(root: Path) -> dict[str, Any]:
     if commands.get("wrongProviderSha256") == provider["sha256"] or not isinstance(commands.get("wrongProviderSha256"), str) or not DIGEST.fullmatch(commands["wrongProviderSha256"]):
         fail("negative provider pin is not a distinct normalized SHA-256")
 
-    stage = _require_role(root, "stage.json", "protected-image-producer", UNIT_ID)
+    stage = _require_role(root, "stage.json", "protected-image-producer", UNIT_ID, schema_versions=(1, 2))
     protected_role = read_json(root, "protected-image.json")
     native_role = read_json(root, "native-image.json")
     producer_output = read_json(root, "producer.json")
