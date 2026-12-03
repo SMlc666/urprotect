@@ -111,6 +111,18 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 
 **Acceptance:** C# production validation and all three Python evidence consumers agree on v2 records and counts; the invalid-range negative control cannot become an accepted skip by relabeling its shared diagnostic code; selector aliases follow existing resolver semantics without false partial coverage.
 
+### PR #41 round 4: bind selectors to recorded identities
+
+**Scope:** Close confirmation re-review findings 2 and 4 without changing the already-closed provenance and resource-plan behavior.
+
+- [x] Add the exact under-reporting regression: two distinct identity selectors, `requestedFunctionCount=1`, one transformed record, and complete status must fail C# validation and each Python evidence consumer.
+- [x] Bind the requested count and function-record identity set to identities resolved by the selectors. Require every selector to bind for passed or complete/partial coverage; preserve alias selectors that resolve to the same `(table, tableIndex)` identity.
+- [x] Add a direct CLI report regression using an identity, then a name, then the same identity so the parser retains two raw selectors; assert two reported selectors and one requested, attempted, transformed identity.
+- [x] Run the three local Python evidence suites and Python compilation/diff checks.
+- [ ] Run focused/full managed tests and the CNB oracle/CI reruns in the director environment; local .NET is unavailable.
+
+**Acceptance:** The crafted complete stage is rejected by the managed producer validator, the Protected Image checker, the rehydration checker, and the external-provider checker. A direct report generated from two raw selectors for one function remains complete with requested coverage one. Previously accepted alias selections and provenance/resource-plan controls remain intact.
+
 ---
 
 ### Task 3: Add an independent post-transformation validation and measurement lane
@@ -147,8 +159,9 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 
 - Task 1: implementation and regression assertions are present; the pre-implementation focused test attempt and post-implementation verification are blocked because this sandbox has no .NET SDK (`dotnet: command not found`). Steps 2 and 6 remain open pending director-side .NET verification.
 - Task 2: steps 1, 3, and 4 implemented. Steps 2 and 5 remain open because `dotnet` is unavailable in this sandbox; director-side focused and full .NET verification is required. Python Protected Image, rehydration, dynamic-import, and external-provider evidence tests passed locally. Exact-class decision: only the insufficient resource plan after complete analysis; the same-code `InvalidInput` range case remains a hard stop. Mixed `protect`/`protect-image` results publish with partial coverage and exit success; all-skipped requests publish no artifact and exit validation failure.
-- PR #41 review follow-up: implementation and regression coverage for findings 1–4 are present. Against the baseline protected-image checker, the invalid-range relabel regression failed because that checker accepted the record; all three current Python evidence suites passed locally (99 tests, 5 skipped). Plan A remains open: `dotnet build -c Release` cannot run locally (`dotnet: command not found`), CNB hostname resolution failed, and the specified fallback IP was blocked by the sandbox (`socket: Operation not permitted`); the full managed suite and CNB Python runs therefore remain unverified.
+- PR #41 confirmation re-review: findings 1 and 3 were closed; findings 2 and 4 remained open and are addressed in the round 4 section above. Earlier round verification passed the three Python evidence suites (99 tests, 5 skipped). Plan A remains open: local `dotnet build -c Release` is unavailable (`dotnet: command not found`), CNB hostname resolution failed, and the specified fallback IP was blocked by the sandbox (`socket: Operation not permitted`); managed and CNB verification remain open.
 - PR #41 round 2: corrected the stage JSON assertion to read the published camelCase `stage.json` while retaining the resource-plan witness checks; changed the duplicate producer selection to a name refined by identity plus its identity alias; and corrected the CLI selector listing expectation to the single refined selector, separate from unique-identity coverage counts. The three local Python evidence suites passed (99 tests, 5 skipped). `dotnet` remains unavailable locally; director-side managed rerun is pending.
+- PR #41 round 4: C# and Python validators now reconcile selectors with their recorded function identities and requested count. Added the exact forged-stage regressions in C# and all three Python checkers, plus a direct CLI report regression that uses the parser's identity/name/identity sequence to retain two raw selectors for one function. All three local Python evidence suites passed (102 tests, 5 skipped); Python compilation and `git diff --check` passed. Managed tests and director-side oracle/CI reruns remain open because .NET is unavailable locally.
 - Task 3: not started; blocked on Task 2 reporting and candidate policy.
 
 ## Whole-RFC Acceptance
