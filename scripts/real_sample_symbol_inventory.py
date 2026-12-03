@@ -530,7 +530,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--json", type=Path)
     parser.add_argument("--policy", type=Path)
     parser.add_argument("--manifest", type=Path)
-    parser.add_argument("--output-root", type=Path)
+    parser.add_argument(
+        "--output-root",
+        type=Path,
+        help="write bounded pilot selection evidence (inventory.json and report.json) under this directory",
+    )
     parser.add_argument("--project-id")
     parser.add_argument("--member-path")
     parser.add_argument("--archive-sha256")
