@@ -48,7 +48,7 @@ class RuntimeClosureContractTests(unittest.TestCase):
             (ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8")
         )
         musl = closures["runtimes"]["musl"]
-        expected_index = "e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb"
+        expected_index = "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798"
         self.assertEqual(
             musl["packageIndexUrl"],
             "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz",
