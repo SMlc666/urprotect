@@ -22,6 +22,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
         *,
         dropper: bool = False,
         fake_sudo: bool = False,
+        write_bind: tuple[Path, str] | None = None,
     ) -> tuple[subprocess.CompletedProcess[str], float]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -92,6 +93,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
                     "32",
                     "--output-limit",
                     str(1024 * 1024),
+                    *( ["--write-bind", str(write_bind[0]), write_bind[1]] if write_bind else [] ),
                     *( ["--dropper", str(dropper_path)] if dropper else [] ),
                     "--",
                     *command,
@@ -124,7 +126,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
             'shift; '
             'if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
             'exec "$@"',
-            ["/bin/sh", "-c", "exec 1>&-; exec 2>&-; sleep 3"],
+            ["/bin/sh", "-c", "exec 1>&-; exec 2>&-; exec sleep 3"],
             dropper=True,
         )
         self.assertEqual(result.returncode, 124, result.stderr)
@@ -212,6 +214,30 @@ class IsolatedRealSampleTests(unittest.TestCase):
         self.assertIsNone(self.helper_result["helperStatus"])
         self.assertEqual(self.helper_result["targetStatus"], 125)
         self.assertEqual(self.helper_result["outcome"], "target-exit")
+
+    def test_write_bind_mounts_only_an_explicit_temporary_output_directory(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolated-real-sample-write-bind-") as directory:
+            output_root = Path(directory) / "output"
+            output_root.mkdir()
+            result, _ = self.run_helper(
+                'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+                'if [ "$1" = "--bind" ] && [ "$3" = "/evidence" ]; then exit 0; fi; shift; done; exit 1',
+                ["/bin/sh", "-c", "exit 0"],
+                write_bind=(output_root, "/evidence"),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_write_bind_rejects_non_root_or_traversing_destinations(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolated-real-sample-write-bind-invalid-") as directory:
+            output_root = Path(directory) / "output"
+            output_root.mkdir()
+            result, _ = self.run_helper(
+                'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+                ["/bin/true"],
+                write_bind=(output_root, "/evidence/../root"),
+            )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("invalid write-bind", result.stderr)
 
     def test_bubblewrap_namespace_failure_is_environment_status_before_readiness(self) -> None:
         result, _ = self.run_helper(
