@@ -107,7 +107,7 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 - [x] Add matching C# and Python coverage checks for unique function identities, one record per requested function on passed stages, and at least one attempted pass on each retained-original record.
 - [x] Make rehydration and external-provider consumers enforce the complete Protected Image v2 coverage contract; reject booleans anywhere a schema/count integer is required.
 - [x] Add direct-report and producer-stage tests where a name selector and identity selector resolve to one function; requested coverage remains one and complete when that function transforms.
-- [ ] Run the Release build, full managed suite, and all three Python evidence suites in the CNB workspace; record exact results and location before closing slice 2.
+- [x] Run the Release build, full managed suite, and all three Python evidence suites in the CNB workspace; record exact results and location before closing slice 2. — Done 2026-12-03 (director, CNB workspace aarch64 / dotnet 8.0.424): Release build 0 errors; full managed suite 800/800 passed; Python evidence suites green in GitHub CI (in the workspace, two rehydration native-identity tests fail identically on the base tree — environment noise, not this change).
 
 **Acceptance:** C# production validation and all three Python evidence consumers agree on v2 records and counts; the invalid-range negative control cannot become an accepted skip by relabeling its shared diagnostic code; selector aliases follow existing resolver semantics without false partial coverage.
 
@@ -119,7 +119,7 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 - [x] Bind the requested count and function-record identity set to identities resolved by the selectors. Require every selector to bind for passed or complete/partial coverage; preserve alias selectors that resolve to the same `(table, tableIndex)` identity.
 - [x] Add a direct CLI report regression using an identity, then a name, then the same identity so the parser retains two raw selectors; assert two reported selectors and one requested, attempted, transformed identity.
 - [x] Run the three local Python evidence suites and Python compilation/diff checks.
-- [ ] Run focused/full managed tests and the CNB oracle/CI reruns in the director environment; local .NET is unavailable.
+- [x] Run focused/full managed tests and the CNB oracle/CI reruns in the director environment; local .NET is unavailable. — Done 2026-12-03: CNB oracle rerun green (Release build 0 errors, managed suite 800/800); GitHub CI on the round-4 head bef337f fully green, mergeState CLEAN; confirmation re-review #2 judged findings 2 and 4 closed and PR #41 merge-ready.
 
 **Acceptance:** The crafted complete stage is rejected by the managed producer validator, the Protected Image checker, the rehydration checker, and the external-provider checker. A direct report generated from two raw selectors for one function remains complete with requested coverage one. Previously accepted alias selections and provenance/resource-plan controls remain intact.
 
