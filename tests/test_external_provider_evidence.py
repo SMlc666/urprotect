@@ -287,6 +287,45 @@ class ExternalProviderProducerStageCoverageTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "coverage"):
             self.validate(missing_passed_record)
 
+    def test_complete_producer_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = producer_stage_v2()
+        transformed = json.loads(json.dumps(stage["functions"][0]))
+        transformed.update({
+            "name": "target",
+            "tableIndex": 21,
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "appliedPasses": ["register-permutation"],
+            "diagnostics": [],
+        })
+        transformed.pop("resourcePlan")
+        stage.update({
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["name=target", "table=symtab, index=21"],
+            "functions": [transformed],
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+        })
+
+        CHECKER.check_producer_stage_v2_coverage(stage)
+        stage["selectors"] = ["table=symtab, index=21", "table=symtab, index=23"]
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            CHECKER.check_producer_stage_v2_coverage(stage)
+
         bool_count = json.loads(json.dumps(stage))
         bool_count["coverage"]["requestedFunctionCount"] = True
         with self.assertRaisesRegex(SystemExit, "integer"):

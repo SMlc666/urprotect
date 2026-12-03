@@ -9,6 +9,7 @@ public sealed class ProtectionCliOwnershipTests
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
     private static readonly string[] DuplicateSelectorDisplayValues =
     [
+        "table=symtab, index=21",
         "name=urp_api_v2, table=symtab, index=21",
     ];
 
@@ -138,7 +139,8 @@ public sealed class ProtectionCliOwnershipTests
             new[]
             {
                 "protect", inputPath, "--output", outputPath,
-                "--function", "urp_api_v2", "--function-id", "symtab:21",
+                "--function-id", "symtab:21", "--function", "urp_api_v2",
+                "--function-id", "symtab:21",
                 "--pass", "register-permutation", "--json", reportPath,
             },
             stdout,

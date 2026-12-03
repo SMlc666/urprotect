@@ -995,6 +995,45 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "coverage"):
             check(boolean_count)
 
+    def test_complete_producer_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = _producer_stage_v2("producer-stage-underreported-test")
+        transformed = json.loads(json.dumps(stage["functions"][0]))
+        transformed.update({
+            "name": "target",
+            "tableIndex": 21,
+            "disposition": "Transformed",
+            "outcome": "ValidatedWithinScope",
+            "appliedPasses": ["register-permutation"],
+            "diagnostics": [],
+        })
+        transformed.pop("resourcePlan")
+        stage.update({
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["name=target", "table=symtab, index=21"],
+            "functions": [transformed],
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+        })
+
+        REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
+        stage["selectors"] = ["table=symtab, index=21", "table=symtab, index=23"]
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
+
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")
         for marker in ("memfd_create", "F_ADD_SEALS", "fsync", "execveat", "AT_EMPTY_PATH"):

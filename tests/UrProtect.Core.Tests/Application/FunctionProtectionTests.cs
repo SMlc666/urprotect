@@ -1265,6 +1265,21 @@ public sealed class FunctionProtectionTests
         Assert.Equal(1, command.Stage.Coverage.TransformedFunctionCount);
         Assert.Single(command.Stage.Functions);
         Assert.True(command.Stage.Validate(new DiagnosticBag()));
+
+        var underreportedCoverage = command.Stage with
+        {
+            Selectors = new[]
+            {
+                "table=symtab, index=21",
+                "table=symtab, index=23",
+            },
+        };
+        Assert.Equal("passed", underreportedCoverage.Status);
+        Assert.Equal("complete", underreportedCoverage.Coverage.Status);
+        Assert.Equal(1, underreportedCoverage.Coverage.RequestedFunctionCount);
+        Assert.Single(underreportedCoverage.Functions);
+        Assert.Equal("Transformed", Assert.Single(underreportedCoverage.Functions).Disposition);
+        Assert.False(underreportedCoverage.Validate(new DiagnosticBag()));
     }
 
     [Fact]

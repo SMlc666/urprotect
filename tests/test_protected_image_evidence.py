@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import shutil
 import subprocess
@@ -13,6 +14,11 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECKER = ROOT / "scripts/check-protected-image-evidence.py"
+CHECKER_SPEC = importlib.util.spec_from_file_location("protected_image_evidence_checker_test", CHECKER)
+if CHECKER_SPEC is None or CHECKER_SPEC.loader is None:
+    raise RuntimeError("could not load protected-image evidence checker")
+CHECKER_MODULE = importlib.util.module_from_spec(CHECKER_SPEC)
+CHECKER_SPEC.loader.exec_module(CHECKER_MODULE)
 
 
 def write_closed_manifest(root: Path) -> None:
@@ -124,6 +130,50 @@ def write_tls_evidence(
 
 
 class ProtectedImageEvidenceTests(unittest.TestCase):
+    def test_complete_stage_rejects_requested_count_underreported_against_selectors(self) -> None:
+        stage = {
+            "schemaVersion": 2,
+            "status": "passed",
+            "transformationStatus": "passed",
+            "transformedFunctionCount": 1,
+            "selectors": ["table=symtab, index=21", "table=symtab, index=23"],
+            "passes": ["register-permutation"],
+            "fallbackPolicy": "none",
+            "coverage": {
+                "status": "complete",
+                "requestedFunctionCount": 1,
+                "attemptedFunctionCount": 1,
+                "transformedFunctionCount": 1,
+                "skippedFunctionCount": 0,
+                "failedFunctionCount": 0,
+                "passes": [{
+                    "pass": "register-permutation",
+                    "requestedFunctionCount": 1,
+                    "attemptedFunctionCount": 1,
+                    "appliedFunctionCount": 1,
+                }],
+            },
+            "functions": [{
+                "name": "target",
+                "table": "symtab",
+                "tableIndex": 21,
+                "address": 4096,
+                "size": 8,
+                "attemptedPasses": ["register-permutation"],
+                "appliedPasses": ["register-permutation"],
+                "disposition": "Transformed",
+                "outcome": "ValidatedWithinScope",
+                "diagnostics": [],
+            }],
+        }
+
+        selector_aliases = copy.deepcopy(stage)
+        selector_aliases["selectors"] = ["name=target", "table=symtab, index=21"]
+        CHECKER_MODULE.check_stage_coverage(selector_aliases)
+
+        with self.assertRaisesRegex(SystemExit, "selector identities"):
+            CHECKER_MODULE.check_stage_coverage(stage)
+
     def make_tls_tree(self, root: Path, result: str) -> None:
         root.mkdir()
         producer_sha = hashlib.sha256(b"producer").hexdigest()
