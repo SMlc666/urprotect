@@ -18,6 +18,63 @@ public sealed record ProtectedImageStageDiagnostic(
         new(diagnostic.Severity.ToString(), diagnostic.Code.ToString(), diagnostic.Message, diagnostic.Offset);
 }
 
+public sealed record ProtectedImageStageFunctionRecord(
+    string Name,
+    string Table,
+    uint TableIndex,
+    ulong Address,
+    ulong Size,
+    IReadOnlyList<string> AttemptedPasses,
+    IReadOnlyList<string> AppliedPasses,
+    string Disposition,
+    string? Outcome,
+    IReadOnlyList<ProtectedImageStageDiagnostic> Diagnostics)
+{
+    public static ProtectedImageStageFunctionRecord From(
+        FunctionProtectionFunctionResult function,
+        int maximumDiagnostics = ProtectedImageStageLimits.MaximumDiagnostics) =>
+        new(
+            BoundDisplayName(function.Function.Name),
+            function.Function.IsDynamic ? "dynsym" : "symtab",
+            function.Function.TableIndex,
+            function.Function.Value,
+            function.Function.Size,
+            function.AttemptedPasses.Select(ProtectionPassOrdering.Describe).ToArray(),
+            function.AppliedPasses.Select(ProtectionPassOrdering.Describe).ToArray(),
+            function.Disposition.ToString(),
+            function.Outcome?.ToString(),
+            function.Diagnostics.Take(maximumDiagnostics)
+                .Select(ProtectedImageStageDiagnostic.From)
+                .ToArray());
+
+    private static string BoundDisplayName(string name)
+    {
+        const string marker = "…";
+        const int maximumBytes = ProtectedImageStageLimits.MaximumIdentityBytes;
+        if (Encoding.UTF8.GetByteCount(name) <= maximumBytes)
+        {
+            return name;
+        }
+
+        var output = new StringBuilder();
+        var remainingBytes = maximumBytes - Encoding.UTF8.GetByteCount(marker);
+        foreach (var rune in name.EnumerateRunes())
+        {
+            var text = rune.ToString();
+            var byteCount = Encoding.UTF8.GetByteCount(text);
+            if (byteCount > remainingBytes)
+            {
+                break;
+            }
+
+            output.Append(text);
+            remainingBytes -= byteCount;
+        }
+
+        return output.Append(marker).ToString();
+    }
+}
+
 /// <summary>
 /// Product-owned evidence for the Protected Image producer stage. The record is
 /// deliberately separate from ProductReport and from evaluator compatibility
@@ -56,9 +113,23 @@ public sealed record ProtectedImageStageRecord(
 {
     public string WorkflowOwner { get; init; } = ProtectionWorkflowIdentity.Owner;
 
+    public string FallbackPolicy { get; init; } = "none";
+
+    public FunctionProtectionCoverage Coverage { get; init; } = new(
+        FunctionProtectionCoverageStatus.Failed,
+        0,
+        0,
+        0,
+        0,
+        0,
+        Array.Empty<FunctionProtectionPassCoverage>());
+
+    public IReadOnlyList<ProtectedImageStageFunctionRecord> Functions { get; init; } = Array.Empty<ProtectedImageStageFunctionRecord>();
+
     public string? FirstFailureStage { get; init; }
 
-    public const int CurrentSchemaVersion = 1;
+    public const int LegacySchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
     public const string ProducerStage = "protected-image-producer";
     public const string PassedStatus = "passed";
     public const string FailedStatus = "failed";
@@ -88,7 +159,10 @@ public sealed record ProtectedImageStageRecord(
         IEnumerable<Diagnostic> diagnostics,
         bool publicationComplete,
         long? analysisDurationMilliseconds = null,
-        long? emissionDurationMilliseconds = null) =>
+        long? emissionDurationMilliseconds = null,
+        FunctionProtectionFallbackPolicy fallbackPolicy = FunctionProtectionFallbackPolicy.None,
+        FunctionProtectionCoverage? coverage = null,
+        IReadOnlyList<FunctionProtectionFunctionResult>? functions = null) =>
         new(
             CurrentSchemaVersion,
             ProducerStage,
@@ -123,6 +197,16 @@ public sealed record ProtectedImageStageRecord(
             emissionDurationMilliseconds)
         {
             WorkflowOwner = ProtectionWorkflowIdentity.Owner,
+            FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(fallbackPolicy),
+            Coverage = coverage ?? new FunctionProtectionCoverage(
+                FunctionProtectionCoverageStatus.Failed,
+                selectors.Count,
+                0,
+                0,
+                0,
+                0,
+                Array.Empty<FunctionProtectionPassCoverage>()),
+            Functions = CreateFunctionRecords(functions),
             FirstFailureStage = status == FailedStatus ? ProducerStage : null,
         };
 
@@ -130,7 +214,7 @@ public sealed record ProtectedImageStageRecord(
     {
         ArgumentNullException.ThrowIfNull(diagnostics);
         var valid = true;
-        if (SchemaVersion != CurrentSchemaVersion)
+        if (SchemaVersion is not (LegacySchemaVersion or CurrentSchemaVersion))
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "Protected Image stage schema version is unsupported.");
             valid = false;
@@ -215,6 +299,11 @@ public sealed record ProtectedImageStageRecord(
             valid = false;
         }
 
+        if (SchemaVersion == CurrentSchemaVersion)
+        {
+            valid &= ValidateCoverage(diagnostics);
+        }
+
         if (ArtifactSize is < 0 or > ProtectedImageLimits.MaximumArtifactBytes)
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageLimitExceeded, "Protected Image stage artifact size is outside the supported bounds.");
@@ -247,6 +336,189 @@ public sealed record ProtectedImageStageRecord(
         }
 
         return valid && !diagnostics.HasErrors;
+    }
+
+    private bool ValidateCoverage(DiagnosticBag diagnostics)
+    {
+        var valid = true;
+        if (Coverage is null || Coverage.Passes is null || Selectors is null || Passes is null)
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage inputs are missing.");
+            return false;
+        }
+
+        if (FallbackPolicy is not ("none" or "skip-insufficient-register-resources"))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage fallback policy is unsupported.");
+            valid = false;
+        }
+
+        if (Coverage is null
+            || Coverage.Status is not (FunctionProtectionCoverageStatus.Complete
+                or FunctionProtectionCoverageStatus.Partial
+                or FunctionProtectionCoverageStatus.None
+                or FunctionProtectionCoverageStatus.Failed)
+            || Coverage.RequestedFunctionCount != Selectors.Count
+            || Coverage.AttemptedFunctionCount < 0
+            || Coverage.AttemptedFunctionCount > Coverage.RequestedFunctionCount
+            || Coverage.TransformedFunctionCount < 0
+            || Coverage.SkippedFunctionCount < 0
+            || Coverage.FailedFunctionCount < 0
+            || Coverage.TransformedFunctionCount + Coverage.SkippedFunctionCount + Coverage.FailedFunctionCount
+                != Coverage.AttemptedFunctionCount
+            || Coverage.TransformedFunctionCount != TransformedFunctionCount
+            || Coverage.Passes is null
+            || Coverage.Passes.Count != Passes.Count
+            || Coverage.Passes.Any(pass => pass is null)
+            || Coverage.Passes.Select(pass => pass.Pass).Distinct(StringComparer.Ordinal).Count() != Passes.Count)
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage is inconsistent or outside its bounds.");
+            valid = false;
+        }
+
+        if (Functions is null || Functions.Count > ProtectedImageLimits.MaximumSelectorCount)
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageLimitExceeded, "Protected Image stage function records exceed their bound.");
+            return false;
+        }
+
+        if (Functions.Any(function => function is null)
+            || Coverage.Passes.Any(pass => pass is null))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage contains a missing record.");
+            return false;
+        }
+
+        var dispositionCounts = new Dictionary<string, int>(StringComparer.Ordinal)
+        {
+            [FunctionProtectionDisposition.Transformed.ToString()] = 0,
+            [FunctionProtectionDisposition.RetainedOriginal.ToString()] = 0,
+            [FunctionProtectionDisposition.Failed.ToString()] = 0,
+        };
+        var functionDiagnosticCount = 0;
+        foreach (var function in Functions)
+        {
+            valid &= ValidateBoundedString(function.Name, ProtectedImageStageLimits.MaximumIdentityBytes, "function name", diagnostics);
+            if (function.Table is not ("symtab" or "dynsym")
+                || !dispositionCounts.ContainsKey(function.Disposition)
+                || function.AttemptedPasses is null
+                || function.AppliedPasses is null
+                || function.AttemptedPasses.Count > Passes.Count
+                || function.AppliedPasses.Count > function.AttemptedPasses.Count
+                || function.AttemptedPasses.Distinct(StringComparer.Ordinal).Count() != function.AttemptedPasses.Count
+                || function.AppliedPasses.Distinct(StringComparer.Ordinal).Count() != function.AppliedPasses.Count
+                || function.AttemptedPasses.Any(pass => !Passes.Contains(pass, StringComparer.Ordinal))
+                || function.AppliedPasses.Any(pass => !function.AttemptedPasses.Contains(pass, StringComparer.Ordinal))
+                || (function.Disposition != FunctionProtectionDisposition.Transformed.ToString()
+                    && function.AppliedPasses.Count != 0)
+                || (function.Disposition == FunctionProtectionDisposition.Transformed.ToString()
+                    && function.AppliedPasses.Count == 0))
+            {
+                diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage function pass or disposition data is inconsistent.");
+                valid = false;
+                continue;
+            }
+
+            dispositionCounts[function.Disposition]++;
+            if (function.Outcome is not null
+                && (!Enum.TryParse<FunctionProtectionOutcome>(function.Outcome, out var parsedOutcome)
+                    || !Enum.IsDefined(parsedOutcome)))
+            {
+                diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage function outcome is unsupported.");
+                valid = false;
+            }
+
+            if (function.Diagnostics is null
+                || function.Diagnostics.Count > ProtectedImageStageLimits.MaximumDiagnostics
+                || function.Diagnostics.Any(diagnostic => diagnostic is null))
+            {
+                diagnostics.Error(DiagnosticCode.ProtectedImageLimitExceeded, "Protected Image stage function diagnostics exceed their bound.");
+                valid = false;
+                continue;
+            }
+
+            foreach (var diagnostic in function.Diagnostics)
+            {
+                functionDiagnosticCount++;
+                valid &= ValidateBoundedString(diagnostic.Message, ProtectedImageStageLimits.MaximumDiagnosticMessageBytes, "function diagnostic message", diagnostics);
+                valid &= ValidateBoundedString(diagnostic.Code, ProtectedImageStageLimits.MaximumIdentityBytes, "function diagnostic code", diagnostics);
+                valid &= ValidateBoundedString(diagnostic.Severity, ProtectedImageStageLimits.MaximumIdentityBytes, "function diagnostic severity", diagnostics);
+            }
+
+            if (function.Disposition == FunctionProtectionDisposition.RetainedOriginal.ToString()
+                && (FallbackPolicy != "skip-insufficient-register-resources"
+                    || function.Outcome != FunctionProtectionOutcome.PassUnsupported.ToString()
+                    || !function.Diagnostics.Any(diagnostic =>
+                        diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable.ToString())))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.ProtectedImageMalformed,
+                    "A retained-original function must bind the opt-in resource policy and its resource diagnostic.");
+                valid = false;
+            }
+        }
+
+        if (functionDiagnosticCount > ProtectedImageStageLimits.MaximumDiagnostics)
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageLimitExceeded, "Protected Image stage aggregate function diagnostics exceed their bound.");
+            valid = false;
+        }
+
+        if (Coverage is not null
+            && (Coverage.AttemptedFunctionCount != Functions.Count
+                || Coverage.TransformedFunctionCount != dispositionCounts[FunctionProtectionDisposition.Transformed.ToString()]
+                || Coverage.SkippedFunctionCount != dispositionCounts[FunctionProtectionDisposition.RetainedOriginal.ToString()]
+                || Coverage.FailedFunctionCount != dispositionCounts[FunctionProtectionDisposition.Failed.ToString()]
+                || Coverage.Passes is null
+                || Coverage.Passes.Any(pass => !Passes.Contains(pass.Pass, StringComparer.Ordinal)
+                    || pass.RequestedFunctionCount != Selectors.Count
+                    || pass.AttemptedFunctionCount != Functions.Count(function =>
+                        function.AttemptedPasses.Contains(pass.Pass, StringComparer.Ordinal))
+                    || pass.AppliedFunctionCount != Functions.Count(function =>
+                        function.AppliedPasses.Contains(pass.Pass, StringComparer.Ordinal))))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage does not match its function records.");
+            valid = false;
+        }
+
+        var expectedPassedCoverageStatus = Coverage.SkippedFunctionCount > 0
+            || Coverage.TransformedFunctionCount < Coverage.RequestedFunctionCount
+            ? FunctionProtectionCoverageStatus.Partial
+            : FunctionProtectionCoverageStatus.Complete;
+        if (IsPassed && (Coverage.Status != expectedPassedCoverageStatus
+                || Coverage.TransformedFunctionCount == 0
+                || Coverage.FailedFunctionCount != 0))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "A passed Protected Image stage must contain transformed function coverage.");
+            valid = false;
+        }
+
+        if (!IsPassed
+            && (Coverage.Status is FunctionProtectionCoverageStatus.Complete or FunctionProtectionCoverageStatus.Partial)
+            && !string.Equals(TransformationStatus, "publication-failed", StringComparison.Ordinal))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "A failed Protected Image stage cannot claim successful function coverage before publication failure.");
+            valid = false;
+        }
+
+        return valid;
+    }
+
+    private static IReadOnlyList<ProtectedImageStageFunctionRecord> CreateFunctionRecords(
+        IReadOnlyList<FunctionProtectionFunctionResult>? functions)
+    {
+        var source = functions ?? Array.Empty<FunctionProtectionFunctionResult>();
+        var records = new List<ProtectedImageStageFunctionRecord>(
+            Math.Min(source.Count, ProtectedImageLimits.MaximumSelectorCount));
+        var remainingDiagnostics = ProtectedImageStageLimits.MaximumDiagnostics;
+        foreach (var function in source.Take(ProtectedImageLimits.MaximumSelectorCount))
+        {
+            var record = ProtectedImageStageFunctionRecord.From(function, remainingDiagnostics);
+            records.Add(record);
+            remainingDiagnostics -= record.Diagnostics.Count;
+        }
+
+        return records;
     }
 
     private static bool ValidateBoundedString(

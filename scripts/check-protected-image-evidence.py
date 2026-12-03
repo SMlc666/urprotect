@@ -368,7 +368,7 @@ def check_stage(stage: dict) -> None:
     missing = sorted(required - stage.keys())
     if missing:
         fail(f"stage record is missing fields: {missing}")
-    if stage["schemaVersion"] != 1 or stage["stage"] != "protected-image-producer":
+    if type(stage["schemaVersion"]) is not int or stage["schemaVersion"] not in (1, 2) or stage["stage"] != "protected-image-producer":
         fail("stage record has an unsupported schema or stage")
     if stage["status"] not in ("passed", "failed"):
         fail("stage record has an unsupported status")
@@ -379,13 +379,17 @@ def check_stage(stage: dict) -> None:
         fail("stage selectors are missing")
     if not isinstance(stage["passes"], list) or not stage["passes"]:
         fail("stage passes are missing")
+    if any(not isinstance(item, str) or not item for item in stage["passes"]):
+        fail("stage passes are malformed")
+    if len(stage["passes"]) > 2 or len(set(stage["passes"])) != len(stage["passes"]):
+        fail("stage passes exceed their bound or contain duplicates")
     if not isinstance(stage["diagnostics"], list) or len(stage["diagnostics"]) > 128:
         fail("stage diagnostics are outside the bounded contract")
     if stage["status"] == "failed" and not stage["diagnostics"]:
         fail("failed stage has no retained diagnostics")
     for field in ("analysisDurationMilliseconds", "emissionDurationMilliseconds"):
         value = stage.get(field)
-        if value is not None and (not isinstance(value, int) or value < 0):
+        if value is not None and (type(value) is not int or value < 0):
             fail(f"stage {field} is not a non-negative integer")
     if stage["status"] == "passed":
         for field in ("sourceSha256", "requestSha256", "artifactSha256", "artifactRole", "abiId", "abiVersion"):
@@ -393,12 +397,155 @@ def check_stage(stage: dict) -> None:
                 fail(f"passed stage is missing {field}")
         if stage["artifactRole"] != "protected-image" or stage["abiId"] != "urprotect.protected-image.v1":
             fail("passed stage does not bind the Protected Image ABI")
-        if stage["abiVersion"] != 1 or stage.get("publicationComplete") is not True:
+        if type(stage["abiVersion"]) is not int or stage["abiVersion"] != 1 or stage.get("publicationComplete") is not True:
             fail("passed stage does not bind complete publication")
-        if not isinstance(stage.get("artifactSize"), int) or stage["artifactSize"] <= 0:
+        if type(stage.get("artifactSize")) is not int or stage["artifactSize"] <= 0:
             fail("passed stage has an invalid artifact size")
     elif stage.get("publicationComplete"):
         fail("failed stage claims complete publication")
+    if stage["schemaVersion"] == 2:
+        check_stage_coverage(stage)
+
+
+def check_stage_coverage(stage: dict[str, Any]) -> None:
+    coverage = stage.get("coverage")
+    functions = stage.get("functions")
+    if not isinstance(coverage, dict) or not isinstance(functions, list) or len(functions) > 64:
+        fail("stage v2 requires bounded coverage and function records")
+    fallback_policy = stage.get("fallbackPolicy")
+    if not isinstance(fallback_policy, str) or fallback_policy not in {"none", "skip-insufficient-register-resources"}:
+        fail("stage fallback policy is unsupported")
+
+    selectors = stage["selectors"]
+    if (len(selectors) > 64
+            or any(not isinstance(selector, str) or not selector or len(selector.encode("utf-8")) > 256
+                   for selector in selectors)):
+        fail("stage selectors exceed their bound or are malformed")
+    requested = len(stage["selectors"])
+    stage_transformed_count = stage.get("transformedFunctionCount")
+    if type(stage_transformed_count) is not int or stage_transformed_count < 0 or stage_transformed_count > requested:
+        fail("stage transformed-function count is outside its bound")
+    counts = {}
+    for field in (
+        "requestedFunctionCount",
+        "attemptedFunctionCount",
+        "transformedFunctionCount",
+        "skippedFunctionCount",
+        "failedFunctionCount",
+    ):
+        value = coverage.get(field)
+        if type(value) is not int or value < 0 or value > requested:
+            fail(f"stage coverage {field} is outside its bound")
+        counts[field] = value
+    if counts["requestedFunctionCount"] != requested:
+        fail("stage coverage does not match the selector count")
+    if counts["attemptedFunctionCount"] != len(functions):
+        fail("stage attempted-function count does not match its records")
+    if counts["transformedFunctionCount"] != stage_transformed_count:
+        fail("stage transformed-function coverage does not match the stage count")
+
+    disposition_counts = {"Transformed": 0, "RetainedOriginal": 0, "Failed": 0}
+    passes = set(stage["passes"])
+    actual_pass_counts = {name: [0, 0] for name in passes}
+    function_diagnostic_count = 0
+    for function in functions:
+        if not isinstance(function, dict):
+            fail("stage function record is malformed")
+        for field, maximum in (("name", 128), ("table", 16), ("disposition", 32)):
+            value = function.get(field)
+            if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
+                fail(f"stage function {field} is outside its bound")
+        if function["table"] not in {"symtab", "dynsym"} or function["disposition"] not in disposition_counts:
+            fail("stage function table or disposition is unsupported")
+        for field, maximum in (("tableIndex", 0xFFFFFFFF), ("address", 0xFFFFFFFFFFFFFFFF), ("size", 0xFFFFFFFFFFFFFFFF)):
+            value = function.get(field)
+            if type(value) is not int or value < 0 or value > maximum:
+                fail(f"stage function {field} is invalid")
+        attempted_passes = function.get("attemptedPasses")
+        applied_passes = function.get("appliedPasses")
+        if (not isinstance(attempted_passes, list) or not isinstance(applied_passes, list)
+                or any(not isinstance(item, str) for item in attempted_passes + applied_passes)
+                or len(set(attempted_passes)) != len(attempted_passes)
+                or len(set(applied_passes)) != len(applied_passes)
+                or any(item not in passes for item in attempted_passes)
+                or any(item not in attempted_passes for item in applied_passes)
+                or (function["disposition"] != "Transformed" and applied_passes)
+                or (function["disposition"] == "Transformed" and not applied_passes)):
+            fail("stage function pass records are inconsistent")
+        for item in attempted_passes:
+            actual_pass_counts[item][0] += 1
+        for item in applied_passes:
+            actual_pass_counts[item][1] += 1
+        outcome = function.get("outcome")
+        if outcome is not None and (not isinstance(outcome, str) or outcome not in {
+            "InvalidInput", "ProvenUnsafe", "PassUnsupported", "CandidateNeedsValidation",
+            "ValidationFailed", "ValidatedWithinScope",
+        }):
+            fail("stage function outcome is unsupported")
+        diagnostics = function.get("diagnostics")
+        if not isinstance(diagnostics, list) or len(diagnostics) > 128:
+            fail("stage function diagnostics are outside their bound")
+        function_diagnostic_count += len(diagnostics)
+        if function_diagnostic_count > 128:
+            fail("stage aggregate function diagnostics exceed their bound")
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict):
+                fail("stage function diagnostic is malformed")
+            for field, maximum in (("severity", 16), ("code", 128), ("message", 4096)):
+                value = diagnostic.get(field)
+                if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
+                    fail(f"stage function diagnostic {field} is outside its bound")
+        if function["disposition"] == "RetainedOriginal" and (
+                fallback_policy != "skip-insufficient-register-resources"
+                or outcome != "PassUnsupported"
+                or not any(diagnostic.get("code") == "FunctionResourceUnavailable" for diagnostic in diagnostics)):
+            fail("retained-original function does not bind the opt-in resource limitation")
+        disposition_counts[function["disposition"]] += 1
+
+    if (counts["transformedFunctionCount"] != disposition_counts["Transformed"]
+            or counts["skippedFunctionCount"] != disposition_counts["RetainedOriginal"]
+            or counts["failedFunctionCount"] != disposition_counts["Failed"]
+            or counts["attemptedFunctionCount"] != sum(disposition_counts.values())):
+        fail("stage disposition counts do not match function records")
+
+    pass_coverage = coverage.get("passes")
+    if not isinstance(pass_coverage, list) or len(pass_coverage) != len(passes):
+        fail("stage pass coverage is outside its bound")
+    seen_passes = set()
+    for item in pass_coverage:
+        if not isinstance(item, dict):
+            fail("stage pass coverage contains an unknown or duplicate pass")
+        pass_name = item.get("pass")
+        if not isinstance(pass_name, str) or pass_name not in passes or pass_name in seen_passes:
+            fail("stage pass coverage contains an unknown or duplicate pass")
+        seen_passes.add(pass_name)
+        pass_counts = (
+            item.get("requestedFunctionCount"),
+            item.get("attemptedFunctionCount"),
+            item.get("appliedFunctionCount"),
+        )
+        if (any(type(value) is not int or value < 0 or value > requested for value in pass_counts)
+                or pass_counts[0] != requested
+                or pass_counts[1] != actual_pass_counts[pass_name][0]
+                or pass_counts[2] != actual_pass_counts[pass_name][1]):
+            fail("stage pass coverage does not match function records")
+
+    status = coverage.get("status")
+    if not isinstance(status, str) or status not in {"complete", "partial", "none", "failed"}:
+        fail("stage coverage status is unsupported")
+    if stage["status"] == "passed":
+        expected = "partial" if (
+            disposition_counts["RetainedOriginal"]
+            or disposition_counts["Transformed"] < requested
+        ) else "complete"
+        if (status != expected or disposition_counts["Transformed"] == 0
+                or disposition_counts["Failed"] != 0
+                or stage.get("transformationStatus") != ("partial" if expected == "partial" else "passed")):
+            fail("passed stage does not match its function coverage")
+    elif status in {"complete", "partial"} and stage.get("transformationStatus") != "publication-failed":
+        fail("failed stage has successful coverage without a publication failure")
+    elif status not in {"none", "failed", "complete", "partial"}:
+        fail("failed stage has an unsupported coverage status")
 
 
 def check_success(root: Path, stage: dict) -> None:

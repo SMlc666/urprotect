@@ -54,11 +54,20 @@ public sealed partial class FunctionProtectionService
             selectorSnapshot,
             passSnapshot,
             proofContext,
-            externalProviderFacts);
+            externalProviderFacts,
+            options.FallbackPolicy);
         diagnostics.AddRange(selectedPlan.Diagnostics);
         functionResults.AddRange(selectedPlan.FunctionResults);
         if (!selectedPlan.IsSuccess)
         {
+            return new FunctionProtectionPlanResult(null, functionResults, diagnostics.ToArray());
+        }
+
+        if (selectedPlan.Analyses.Count == 0)
+        {
+            diagnostics.Error(
+                DiagnosticCode.ProtectionPassFailed,
+                "No selected function could be transformed; no protection artifact was produced.");
             return new FunctionProtectionPlanResult(null, functionResults, diagnostics.ToArray());
         }
 

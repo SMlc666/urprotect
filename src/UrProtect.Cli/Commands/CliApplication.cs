@@ -135,8 +135,8 @@ public sealed class CliApplication
         writer.WriteLine("  urprotect validate <input> [--copy <output>] [--json <path|->] [--observe-analysis]");
         writer.WriteLine("    Structural validation is the default; use --observe-analysis for explicit whole-image observation.");
         writer.WriteLine("  urprotect pack <input> --output <wrapper> [--json <path|->] [--launcher <path>] [--profile <outer-execveat|host-context-entry>] [--entry-symbol <name>] [--thread-lifetime] [--path-preserving]");
-        writer.WriteLine("  urprotect protect <input> --output <protected> --function <name>|--function-id <symtab|dynsym>:<index>|--function-address <0xaddr> --pass <control-flow-flattening|register-permutation> [--pass <...>] [--json <path|->]");
-        writer.WriteLine("  urprotect protect-image <input> --artifact <path> --role <path> --manifest <path> --stage <path> --unit <id> --profile <outer-execveat|host-context-entry> --function <name>|--function-id <symtab|dynsym>:<index>|--function-address <0xaddr> --pass <control-flow-flattening|register-permutation> [--producer-id <id>] [--producer-build-sha256 <sha256>] [--rehydrator <id>] [--source-sha256 <sha256>] [--request-sha256 <sha256>] [--provider-file <path> --provider-soname <soname> --provider-build-id <hex> --provider-sha256 <sha256>] [--json <path|->]");
+        writer.WriteLine("  urprotect protect <input> --output <protected> --function <name>|--function-id <symtab|dynsym>:<index>|--function-address <0xaddr> --pass <control-flow-flattening|register-permutation> [--pass <...>] [--skip-insufficient-register-resources] [--json <path|->]");
+        writer.WriteLine("  urprotect protect-image <input> --artifact <path> --role <path> --manifest <path> --stage <path> --unit <id> --profile <outer-execveat|host-context-entry> --function <name>|--function-id <symtab|dynsym>:<index>|--function-address <0xaddr> --pass <control-flow-flattening|register-permutation> [--skip-insufficient-register-resources] [--producer-id <id>] [--producer-build-sha256 <sha256>] [--rehydrator <id>] [--source-sha256 <sha256>] [--request-sha256 <sha256>] [--provider-file <path> --provider-soname <soname> --provider-build-id <hex> --provider-sha256 <sha256>] [--json <path|->]");
         writer.WriteLine("  urprotect rehydrate-image <source> --artifact <path> --native-image <path> --role <path> --record <path> --unit <id> --profile <outer-execveat|host-context-entry> --source-sha256 <sha256> --request-sha256 <sha256> --producer-id <id> --producer-build-sha256 <sha256> --consumer-id <id> --consumer-build-sha256 <sha256> [--provider-file <path> --provider-soname <soname> --provider-build-id <hex> --provider-sha256 <sha256>] [--json <path|->]");
     }
 
@@ -264,7 +264,10 @@ public sealed class CliApplication
                 options.InputPath,
                 options.OutputPath,
                 options.JsonPath,
-                new FunctionProtectionOptions(options.Functions, options.Passes)));
+                new FunctionProtectionOptions(options.Functions, options.Passes)
+                {
+                    FallbackPolicy = options.FallbackPolicy,
+                }));
         if (command.Diagnostics.Any(diagnostic => diagnostic.Code == DiagnosticCode.OutputPathConflict))
         {
             return WriteProtectionUsageFailure(
@@ -288,6 +291,12 @@ public sealed class CliApplication
                 command.Diagnostics.Select(ProductDiagnosticReport.From).ToArray())
             {
                 Selectors = options.Functions.Select(selector => selector.ToDisplayString()).ToArray(),
+                FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(options.FallbackPolicy),
+                Coverage = FunctionProtectionCoverage.Create(
+                    options.Functions.Count,
+                    options.Passes,
+                    Array.Empty<FunctionProtectionFunctionResult>(),
+                    outputAvailable: false),
             };
         }
         else
@@ -333,6 +342,7 @@ public sealed class CliApplication
                 ToolVersion)
             {
                 ExternalJumpTableProviderInput = options.ExternalJumpTableProviderInput,
+                FallbackPolicy = options.FallbackPolicy,
             });
         if (command.Diagnostics.Any(diagnostic => diagnostic.Code == DiagnosticCode.OutputPathConflict))
         {
@@ -667,7 +677,18 @@ public sealed class CliApplication
 
             if (report.Success)
             {
-                stdout.WriteLine($"Protected {report.Functions.Count(function => function.Transformed)} selected function(s).");
+                if (report.Coverage.Status == FunctionProtectionCoverageStatus.Partial)
+                {
+                    stdout.WriteLine(
+                        $"Protection was partial: transformed {report.Coverage.TransformedFunctionCount} of "
+                        + $"{report.Coverage.RequestedFunctionCount} selected function(s); "
+                        + $"skipped {report.Coverage.SkippedFunctionCount}.");
+                }
+                else
+                {
+                    stdout.WriteLine($"Protected {report.Functions.Count(function => function.Transformed)} selected function(s).");
+                }
+
                 stdout.WriteLine($"Protected output written to {options.OutputPath}.");
             }
         }

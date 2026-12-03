@@ -470,12 +470,24 @@ def check_diagnostics(record: dict[str, Any], status: str) -> None:
 
 def check_producer(root: Path, unit: str) -> tuple[dict[str, Any], dict[str, Any], bytes | None, bytes | None]:
     stage = read_json(require_file(root, "stage.json"))
-    if stage.get("schemaVersion") != 1 or stage.get("stage") != "protected-image-producer":
+    if stage.get("schemaVersion") not in {1, 2} or stage.get("stage") != "protected-image-producer":
         fail("producer stage schema or identity is unsupported")
     if stage.get("status") not in {"passed", "failed"}:
         fail("producer stage has an unsupported status")
     if stage.get("unitId") != unit:
         fail("producer stage unit does not match the requested unit")
+    if stage.get("schemaVersion") == 2:
+        coverage = stage.get("coverage")
+        functions = stage.get("functions")
+        if (not isinstance(coverage, dict) or not isinstance(functions, list)
+                or len(functions) > 64 or coverage.get("requestedFunctionCount") != len(stage.get("selectors", []))
+                or coverage.get("attemptedFunctionCount") != len(functions)
+                or coverage.get("transformedFunctionCount") != stage.get("transformedFunctionCount")):
+            fail("producer stage v2 coverage is missing or inconsistent")
+        if stage.get("fallbackPolicy") not in {"none", "skip-insufficient-register-resources"}:
+            fail("producer stage fallback policy is unsupported")
+        if stage.get("status") == "passed" and coverage.get("status") not in {"complete", "partial"}:
+            fail("passed producer stage has no successful function coverage")
     if stage.get("status") == "failed":
         if (root / "protected-image.bin").exists() or (root / "protected-image.json").exists():
             fail("failed producer stage retained a Protected Image success artifact")

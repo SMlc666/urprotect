@@ -117,6 +117,17 @@ public sealed record ProductProtectionReport(
 {
     public IReadOnlyList<string> Selectors { get; init; } = Array.Empty<string>();
 
+    public string FallbackPolicy { get; init; } = "none";
+
+    public FunctionProtectionCoverage Coverage { get; init; } = new(
+        FunctionProtectionCoverageStatus.Failed,
+        0,
+        0,
+        0,
+        0,
+        0,
+        Array.Empty<FunctionProtectionPassCoverage>());
+
     public string WorkflowOwner { get; init; } = ProtectionWorkflowIdentity.Owner;
 
     public string? FirstFailureStage { get; init; }
@@ -138,6 +149,10 @@ public sealed record ProductFunctionProtectionReport(
     public ProductProtectionResourceReport? ResourcePlan { get; init; }
 
     public string? Outcome { get; init; }
+
+    public IReadOnlyList<string> AttemptedPasses { get; init; } = Array.Empty<string>();
+
+    public string Disposition { get; init; } = FunctionProtectionDisposition.Failed.ToString();
 }
 
 public sealed record ProductProtectionResourceReport(
@@ -269,6 +284,10 @@ public static class ProductReportFactory
                     function.Diagnostics.Select(ProductDiagnosticReport.From).ToArray())
                 {
                     Outcome = function.Outcome?.ToString(),
+                    AttemptedPasses = function.AttemptedPasses
+                        .Select(ProtectionPassOrdering.Describe)
+                        .ToArray(),
+                    Disposition = function.Disposition.ToString(),
                 };
                 return function.ResourcePlan is null
                     ? report
@@ -291,6 +310,12 @@ public static class ProductReportFactory
             result.Diagnostics.Select(ProductDiagnosticReport.From).ToArray())
         {
             Selectors = options.Selectors.Select(selector => selector.ToDisplayString()).ToArray(),
+            FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(options.FallbackPolicy),
+            Coverage = FunctionProtectionCoverage.Create(
+                options.Selectors.Count,
+                options.Passes,
+                result.Functions,
+                result.OutputBytes is not null),
             WorkflowOwner = result.WorkflowOwner,
             FirstFailureStage = result.FirstFailureStage,
         };

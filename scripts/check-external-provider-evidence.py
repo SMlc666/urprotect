@@ -2030,7 +2030,6 @@ def _exact_root_files() -> set[str]:
 def _validate_root_integer_schemas(root: Path) -> None:
     versioned = (
         ("commands.json", "schemaVersion", 1),
-        ("stage.json", "schemaVersion", 1),
         ("stage.json", "abiVersion", 1),
         ("protected-image.json", "schemaVersion", 1),
         ("protected-image.json", "abiVersion", 1),
@@ -2046,6 +2045,10 @@ def _validate_root_integer_schemas(root: Path) -> None:
     )
     for relative, field, expected in versioned:
         require_version(read_json(root, relative), field, expected, relative)
+
+    producer_stage = read_json(root, "stage.json")
+    if require_int(producer_stage.get("schemaVersion"), "stage.json.schemaVersion") not in {1, 2}:
+        fail("stage.json schemaVersion is unsupported")
 
     commands = read_json(root, "commands.json")
     for command_name in ("producer", "rehydration", "wrongProviderSha256Rollback", "transformedNativeRollback"):

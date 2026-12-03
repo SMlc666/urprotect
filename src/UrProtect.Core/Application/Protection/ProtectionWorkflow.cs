@@ -115,11 +115,21 @@ public sealed class ProtectionWorkflow
             bag.Error(DiagnosticCode.InvalidArgument, "The protection request contains an unknown pass.");
         }
 
+        if (options.FallbackPolicy is not (
+                FunctionProtectionFallbackPolicy.None
+                or FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources))
+        {
+            bag.Error(DiagnosticCode.InvalidArgument, "The protection request contains an unknown fallback policy.");
+        }
+
         if (!bag.HasErrors)
         {
             normalized = new FunctionProtectionOptions(
                 options.Selectors!.ToArray(),
-                ProtectionPassOrdering.Normalize(options.Passes!));
+                ProtectionPassOrdering.Normalize(options.Passes!))
+            {
+                FallbackPolicy = options.FallbackPolicy,
+            };
         }
 
         diagnostics = bag.ToArray();
