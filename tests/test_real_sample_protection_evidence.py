@@ -43,6 +43,10 @@ ARCHIVE_VERSION = "1.0"
 SOURCE_SHA256 = "b" * 64
 PRODUCT_SHA256 = "c" * 64
 RUNTIME_CLOSURE_SHA256 = "d" * 64
+PROTECTED_IMAGE_SHA256 = "e" * 64
+NATIVE_IMAGE_SHA256 = "f" * 64
+STDOUT_SHA256 = "1" * 64
+STDERR_SHA256 = "2" * 64
 FUNCTION_IDENTITY = {
     "table": "dynsym",
     "index": 17,
@@ -50,6 +54,90 @@ FUNCTION_IDENTITY = {
     "address": "0x1040",
     "size": 96,
 }
+
+
+def end_to_end_record(case: str) -> dict:
+    stages = [
+        {"name": "original-input", "status": "passed", "sourceSha256": SOURCE_SHA256},
+        {"name": "candidate", "status": "passed", "candidateSha256": PRODUCT_SHA256},
+        {"name": "protected-image", "status": "passed", "protectedImageSha256": PROTECTED_IMAGE_SHA256},
+        {"name": "rehydrated-native-image", "status": "passed", "nativeImageSha256": NATIVE_IMAGE_SHA256},
+        {
+            "name": "baseline-target-behavior",
+            "status": "passed",
+            "baselineStatus": 0,
+            "targetStatus": 0,
+            "baselineSignal": None,
+            "targetSignal": None,
+            "baselineStdoutSha256": STDOUT_SHA256,
+            "targetStdoutSha256": STDOUT_SHA256,
+            "baselineStderrSha256": STDERR_SHA256,
+            "targetStderrSha256": STDERR_SHA256,
+            "stdoutEqual": True,
+            "stderrEqual": True,
+        },
+        {
+            "name": "byte-dependent-source-checks",
+            "status": "passed",
+            "performedBeforeCleanup": True,
+            "sourceSha256": SOURCE_SHA256,
+            "candidateSha256": PRODUCT_SHA256,
+            "selectorIdentity": FUNCTION_IDENTITY,
+            "checks": [
+                {"id": "source-symbol-identity", "status": "passed"},
+                {"id": "candidate-function-bytes", "status": "passed"},
+                {"id": "protected-image-source-binding", "status": "passed"},
+                {"id": "native-image-source-binding", "status": "passed"},
+            ],
+        },
+    ]
+    first_failure = None
+    status = "passed"
+    if case == "no-candidate":
+        status = "rejected"
+        first_failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateUnavailable", "message": "candidate generation failed"},
+        }
+        stages[1] = {"name": "candidate", "status": "failed"}
+        for stage in stages[2:]:
+            stage["status"] = "not-run"
+    elif case == "candidate-rejected":
+        status = "rejected"
+        first_failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateRejected", "message": "candidate was rejected"},
+        }
+        stages[1] = {"name": "candidate", "status": "failed", "candidateSha256": PRODUCT_SHA256}
+        for stage in stages[2:]:
+            stage["status"] = "not-run"
+    elif case == "validation-failure":
+        status = "rejected"
+        first_failure = {
+            "stage": "byte-dependent-source-checks",
+            "diagnostic": {"code": "ByteCheckFailed", "message": "candidate function bytes did not validate"},
+        }
+        stages[5]["status"] = "failed"
+        stages[5]["checks"][1]["status"] = "failed"
+    return {
+        "schemaVersion": 1,
+        "projectId": PROJECT_ID,
+        "tier": "pr",
+        "status": status,
+        "sourceSha256": SOURCE_SHA256,
+        "selectorIdentity": FUNCTION_IDENTITY,
+        "candidateSha256": None if case == "no-candidate" else PRODUCT_SHA256,
+        "protectedImageSha256": None if case in {"no-candidate", "candidate-rejected"} else PROTECTED_IMAGE_SHA256,
+        "nativeImageSha256": None if case in {"no-candidate", "candidate-rejected"} else NATIVE_IMAGE_SHA256,
+        "runtimeIdentity": {
+            "runtime": RUNTIME,
+            "closureSha256": RUNTIME_CLOSURE_SHA256,
+            "loaderPath": "/lib/ld-linux-aarch64.so.1",
+            "loaderSha256": "3" * 64,
+        },
+        "firstFailure": first_failure,
+        "stages": stages,
+    }
 
 
 def diagnostic(stage: str, code: str, message: str) -> dict:
@@ -213,6 +301,8 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
         "functions": functions,
         "counts": counts_for(functions),
     }
+    if functions:
+        report["endToEnd"] = end_to_end_record(case)
     write_json(root / "report.json", report)
 
     if functions:
@@ -397,6 +487,53 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             "skipped": 0,
             "actuallyTransformed": 1,
         }, report["counts"])
+
+    def test_candidate_validation_without_the_full_end_to_end_chain_is_rejected(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual("passed", report["functions"][0]["validationStatus"])
+        del report["endToEnd"]
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(
+            any("end-to-end" in message for message in errors),
+            f"producer-only success must not earn validated credit: {errors}",
+        )
+
+    def test_end_to_end_success_requires_source_checks_before_cleanup(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        report["endToEnd"]["stages"][5]["performedBeforeCleanup"] = False
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("before cleanup" in message for message in errors), errors)
 
     def test_counts_are_recomputed_from_function_records(self) -> None:
         errors, report, root = self.check_case("transformed-success")

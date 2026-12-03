@@ -123,6 +123,20 @@ PROTECTION_COUNT_FIELDS = (
 )
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+REAL_SAMPLE_E2E_STAGES = (
+    "original-input",
+    "candidate",
+    "protected-image",
+    "rehydrated-native-image",
+    "baseline-target-behavior",
+    "byte-dependent-source-checks",
+)
+REAL_SAMPLE_E2E_SOURCE_CHECKS = (
+    "source-symbol-identity",
+    "candidate-function-bytes",
+    "protected-image-source-binding",
+    "native-image-source-binding",
+)
 
 
 def _protection_identity(value: Any, label: str) -> tuple[tuple[str, int] | None, list[str]]:
@@ -178,6 +192,195 @@ def _protection_failure(value: Any, label: str, expected_stage: str | None = Non
     ):
         errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
     return value, errors
+
+
+def check_real_sample_protection_end_to_end(
+    value: Any,
+    *,
+    expected_project_id: str,
+    expected_tier: str,
+    expected_runtime: str,
+    expected_source_sha256: str,
+    expected_runtime_closure_sha256: str,
+    function: dict[str, Any],
+) -> list[str]:
+    """Validate one selected function's retained end-to-end result projection."""
+    errors: list[str] = []
+    label = "function-protection end-to-end"
+    if not isinstance(value, dict):
+        return [f"{label} evidence must be an object"]
+    if value.get("schemaVersion") != 1:
+        errors.append(f"{label} schemaVersion is unsupported")
+    if value.get("projectId") != expected_project_id or value.get("tier") != expected_tier:
+        errors.append(f"{label} project/tier identity does not match the sample row")
+    if value.get("sourceSha256") != expected_source_sha256:
+        errors.append(f"{label} source SHA-256 does not match the locked input")
+    if value.get("selectorIdentity") != function.get("identity"):
+        errors.append(f"{label} selector identity does not match the unique selected function")
+
+    status = value.get("status")
+    if status not in {"passed", "rejected", "environment-unavailable"}:
+        errors.append(f"{label} status is unsupported")
+    runtime_identity = value.get("runtimeIdentity")
+    if not isinstance(runtime_identity, dict):
+        errors.append(f"{label} runtime identity must be an object")
+        runtime_identity = {}
+    if runtime_identity.get("runtime") != expected_runtime:
+        errors.append(f"{label} runtime identity differs from the declared runtime")
+    if runtime_identity.get("closureSha256") != expected_runtime_closure_sha256:
+        errors.append(f"{label} runtime closure hash differs from the measured closure")
+    loader_path = runtime_identity.get("loaderPath")
+    if not isinstance(loader_path, str) or not loader_path.startswith("/") or "\x00" in loader_path:
+        errors.append(f"{label} runtime loader path is missing or invalid")
+    loader_hash = runtime_identity.get("loaderSha256")
+    if not isinstance(loader_hash, str) or not SHA256.fullmatch(loader_hash):
+        errors.append(f"{label} runtime loader SHA-256 is missing or invalid")
+
+    stages = value.get("stages")
+    if not isinstance(stages, list) or len(stages) != len(REAL_SAMPLE_E2E_STAGES):
+        errors.append(f"{label} must retain every ordered end-to-end stage")
+        stages = []
+    stage_values: dict[str, dict[str, Any]] = {}
+    for index, expected_name in enumerate(REAL_SAMPLE_E2E_STAGES):
+        if index >= len(stages) or not isinstance(stages[index], dict):
+            continue
+        stage = stages[index]
+        if stage.get("name") != expected_name:
+            errors.append(f"{label} stage {index} does not match the required order")
+        if stage.get("name") in stage_values:
+            errors.append(f"{label} contains a duplicate stage")
+        stage_values[expected_name] = stage
+        if stage.get("status") not in {"passed", "failed", "environment-unavailable", "not-run"}:
+            errors.append(f"{label} stage {expected_name} has an unsupported status")
+
+    failure = value.get("firstFailure")
+    first_failure_stage: str | None = None
+    failure_indexes = [
+        index for index, stage_name in enumerate(REAL_SAMPLE_E2E_STAGES)
+        if stage_values.get(stage_name, {}).get("status") in {"failed", "environment-unavailable"}
+    ]
+    if status == "passed":
+        if failure is not None:
+            errors.append(f"{label} passed but retains a first failure")
+        if any(stage_values.get(name, {}).get("status") != "passed" for name in REAL_SAMPLE_E2E_STAGES):
+            errors.append(f"{label} passed without every stage passing")
+        if failure_indexes:
+            errors.append(f"{label} passed while a stage records a failure")
+    else:
+        if not failure_indexes:
+            errors.append(f"{label} rejection or environment failure lacks a failed first stage")
+        else:
+            first_index = failure_indexes[0]
+            first_failure_stage = REAL_SAMPLE_E2E_STAGES[first_index]
+            if len(failure_indexes) != 1:
+                errors.append(f"{label} must stop at its first failed stage")
+            for index, stage_name in enumerate(REAL_SAMPLE_E2E_STAGES):
+                expected_stage_status = "passed" if index < first_index else (
+                    "environment-unavailable" if index == first_index and status == "environment-unavailable" else
+                    "failed" if index == first_index else "not-run"
+                )
+                if stage_values.get(stage_name, {}).get("status") != expected_stage_status:
+                    errors.append(f"{label} stage {stage_name} does not match first-failure order")
+        _, failure_errors = _protection_failure(failure, f"{label} firstFailure", first_failure_stage)
+        errors.extend(failure_errors)
+
+    source_stage = stage_values.get("original-input", {})
+    if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:
+        errors.append(f"{label} original input stage does not bind the locked source")
+    candidate_hash = value.get("candidateSha256")
+    if function.get("candidateGenerated") is True:
+        if not isinstance(candidate_hash, str) or not SHA256.fullmatch(candidate_hash):
+            errors.append(f"{label} generated candidate lacks a valid SHA-256")
+        if candidate_hash != function.get("productSha256"):
+            errors.append(f"{label} candidate digest differs from the function product digest")
+    elif candidate_hash is not None:
+        errors.append(f"{label} claims a candidate digest without a generated candidate")
+    candidate_stage = stage_values.get("candidate", {})
+    if candidate_stage.get("status") == "passed" and candidate_stage.get("candidateSha256") != candidate_hash:
+        errors.append(f"{label} candidate stage digest differs from the candidate outcome")
+    elif candidate_stage.get("status") == "failed" and candidate_hash is not None and candidate_stage.get("candidateSha256") != candidate_hash:
+        errors.append(f"{label} rejected candidate stage digest differs from the candidate outcome")
+
+    for stage_name, field in (
+        ("protected-image", "protectedImageSha256"),
+        ("rehydrated-native-image", "nativeImageSha256"),
+    ):
+        digest_value = value.get(field)
+        stage = stage_values.get(stage_name, {})
+        stage_digest_field = field
+        if stage.get("status") == "passed":
+            if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+                errors.append(f"{label} {field} is required for a passed stage")
+            if stage.get(stage_digest_field) != digest_value:
+                errors.append(f"{label} {stage_name} digest differs from the retained stage")
+        elif digest_value is not None and (not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value)):
+            errors.append(f"{label} {field} is not a valid SHA-256")
+
+    behavior = stage_values.get("baseline-target-behavior", {})
+    if behavior.get("status") == "passed":
+        for field in ("baselineStatus", "targetStatus"):
+            number = behavior.get(field)
+            if not isinstance(number, int) or isinstance(number, bool) or not 0 <= number <= 255:
+                errors.append(f"{label} behavior {field} must be an exit status from 0 through 255")
+        for field in ("baselineSignal", "targetSignal"):
+            number = behavior.get(field)
+            if number is not None and (not isinstance(number, int) or isinstance(number, bool) or number <= 0):
+                errors.append(f"{label} behavior {field} must be null or a positive signal number")
+        for field in ("baselineStdoutSha256", "targetStdoutSha256", "baselineStderrSha256", "targetStderrSha256"):
+            digest_value = behavior.get(field)
+            if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+                errors.append(f"{label} behavior {field} must be a SHA-256 digest")
+        if behavior.get("baselineStatus") != behavior.get("targetStatus"):
+            errors.append(f"{label} baseline and target statuses differ")
+        if behavior.get("baselineSignal") != behavior.get("targetSignal"):
+            errors.append(f"{label} baseline and target signals differ")
+        if behavior.get("stdoutEqual") is not True or behavior.get("stderrEqual") is not True:
+            errors.append(f"{label} baseline and target streams are not equal")
+        if behavior.get("baselineStdoutSha256") != behavior.get("targetStdoutSha256"):
+            errors.append(f"{label} baseline and target stdout hashes differ")
+        if behavior.get("baselineStderrSha256") != behavior.get("targetStderrSha256"):
+            errors.append(f"{label} baseline and target stderr hashes differ")
+
+    source_checks = stage_values.get("byte-dependent-source-checks", {})
+    if source_checks.get("status") in {"passed", "failed"}:
+        if source_checks.get("performedBeforeCleanup") is not True:
+            errors.append(f"{label} byte-dependent source checks must run before cleanup")
+        if source_checks.get("sourceSha256") != expected_source_sha256:
+            errors.append(f"{label} byte-dependent checks do not bind the locked source")
+        if source_checks.get("candidateSha256") != candidate_hash:
+            errors.append(f"{label} byte-dependent checks do not bind the candidate")
+        if source_checks.get("selectorIdentity") != function.get("identity"):
+            errors.append(f"{label} byte-dependent checks do not bind the selected function")
+        checks = source_checks.get("checks")
+        if not isinstance(checks, list) or not checks:
+            errors.append(f"{label} byte-dependent source checks are missing")
+        else:
+            by_id: dict[str, dict[str, Any]] = {}
+            for check in checks:
+                if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+                    errors.append(f"{label} byte-dependent check is malformed")
+                    continue
+                if check["id"] in by_id:
+                    errors.append(f"{label} contains duplicate byte-dependent checks")
+                by_id[check["id"]] = check
+                if check.get("status") not in {"passed", "failed"}:
+                    errors.append(f"{label} byte-dependent check status is unsupported")
+            if set(by_id) != set(REAL_SAMPLE_E2E_SOURCE_CHECKS):
+                errors.append(f"{label} byte-dependent source checks do not cover the required byte checks")
+            check_statuses = [check.get("status") for check in by_id.values()]
+            if source_checks.get("status") == "passed" and any(item != "passed" for item in check_statuses):
+                errors.append(f"{label} passed byte-dependent checks contain a failure")
+            if source_checks.get("status") == "failed" and "failed" not in check_statuses:
+                errors.append(f"{label} failed byte-dependent checks have no failed check")
+
+    function_validation = function.get("validationStatus")
+    if status == "passed" and function_validation != "passed":
+        errors.append(f"{label} success does not match a passed function validation record")
+    if status != "passed" and function_validation == "passed":
+        errors.append(f"{label} rejection cannot earn validated function credit")
+    if status == "passed" and (function.get("rejected") is True or function.get("phase1Transformed") is not True):
+        errors.append(f"{label} success must bind an unrejected transformed function")
+    return errors
 
 
 def _protection_root_files(root: Path) -> tuple[dict[str, str], list[str]]:
@@ -759,6 +962,28 @@ def check_function_protection_report(
                 errors.append("passed function-protection validation must not retain a failure diagnostic")
     elif validation_path.exists():
         errors.append("function-protection validation report exists without a validation outcome")
+
+    end_to_end = report.get("endToEnd")
+    if functions:
+        if len(function_values) != 1:
+            errors.append("function-protection end-to-end evidence requires exactly one uniquely selected function")
+        elif expected_source_sha256 is None:
+            errors.append("function-protection end-to-end evidence requires the locked source bytes")
+        else:
+            function = next(iter(function_values.values()))
+            errors.extend(
+                check_real_sample_protection_end_to_end(
+                    end_to_end,
+                    expected_project_id=expected_project_id,
+                    expected_tier=str(report.get("tier", "")),
+                    expected_runtime=expected_runtime,
+                    expected_source_sha256=expected_source_sha256,
+                    expected_runtime_closure_sha256=expected_runtime_closure_sha256,
+                    function=function,
+                )
+            )
+    elif end_to_end is not None:
+        errors.append("function-protection end-to-end evidence cannot exist without a unique function outcome")
 
     return errors
 
