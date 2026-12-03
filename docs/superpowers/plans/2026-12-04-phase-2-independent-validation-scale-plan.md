@@ -1,0 +1,128 @@
+# Phase 2 — Independent Validation on Unmodified Inputs: Scale Plan
+
+**Status:** Scale planned; implementation acceptance remains open. This plan covers RFC #28 slice 3 and the Phase 2 section of the master roadmap.
+
+**Goal:** Measure exact selected-function outcomes and independently validate any produced candidate on unmodified ELF inputs from the complete 100-project real-sample registry.
+
+**Architecture:** Extend the existing real-sample CI runner, per-sample evidence, Protected Image production, rehydration, and native handoff path. Keep the independent evaluator and strict fixture corpus as regression evidence; neither substitutes for the unmodified real-sample measurements.
+
+**Tech Stack:** .NET 8 CLI and workflow; Python evidence producers/checkers; native AArch64 runtime closures; GitHub Actions.
+
+**Source plans and contracts:** [Master roadmap](./2026-12-03-master-roadmap.md) · [RFC #28 staged plan, Task 3](./2026-12-03-rfc28-evidence-driven-protection.md#task-3-add-an-independent-post-transformation-validation-and-measurement-lane) · [Real-sample quality contract](../../engineering/specs/backend/quality-guidelines.md#public-real-sample-ci-corpus) · [Real-sample registry](../../../fixtures/real-samples/manifest.json) · [Protection policy](../../../fixtures/real-samples/protection-policy.json)
+
+## Global Constraints
+
+- The measurement input is the locked package member in the registry, unchanged. Record the package archive digest and the extracted member ELF digest.
+- Preserve the 100-project registry count, all current archive locks, the runtime closure, isolation, and cleanup requirements.
+- Function selection is explicit. No all-functions policy, automatic name guessing, rewriting, or test-only ELF normalization earns a real-sample measurement.
+- Reuse Phase 1 function records. Keep eligible, attempted, candidate-generated, rejected, validated, and actually transformed counts distinct.
+- A finite validated row is scoped to its exact input, selected function identity, passes, profile, runtime, and checks. It does not establish universal equivalence or production eligibility.
+- Raw package archives, ELFs, extracted roots, and raw command output stay runner-temporary and are not uploaded or cached.
+
+## Review Focus
+
+- Missing or ambiguous selected symbols: report the exact selector failure as ineligible/rejected; never choose a nearby symbol.
+- Stripped or otherwise unselectable input: retain the per-input row and reason; do not omit the project.
+- Selector aliases: reconcile requested selectors to unique table/index identities and count each function once.
+- Producer-only, wrapper-only, or normalized-input results: count zero independently validated function candidates.
+- Runtime or isolation unavailable: retain environment failure and keep the lane open; do not call it not-applicable.
+
+## Declared Scale
+
+The current manifest contains exactly 100 projects: 78 glibc, 21 musl, and 1 Bionic. It names one archive-relative executable member per project and locks ELF64, little-endian, AArch64, and ET_DYN invariants. The dynamic fingerprint, including stripped state, is CI-generated. The project selector map in protection-policy.json is empty; only its separate smoke fixture has explicit selectors.
+
+The target is 100 project input rows and 100 independently checked per-input reports on PR, nightly, and release tiers. Each row names the registered member ELF and one explicit policy state. Rows with no unique selected function still receive a report with a reason and zero function candidates; they are not dropped. The number of function candidates and successful transformations is an empirical result, so the plan does not invent those totals.
+
+| Expansion dimension | Locked facts today | Target observations |
+| --- | --- | --- |
+| Compiler family / producer | 100 project rows; producer annotations group to 95 GCC-family builds, 3 Go, 1 Rust, and 1 Clang. Exact annotation counts: Debian GCC 32, Autotools GCC 24, Alpine musl GCC 17, configure GCC 10, make GCC 4, Alpine musl G++ 4, Debian G++ 3, CMake GCC 1, Go 3, Rust 1, and Termux Clang 1. | 100 producer-family values. Record compiler version/build identity only when supplied by locked provenance or measured evidence. Do not treat a producer label as an exact compiler binary. |
+| Optimization level | No project optimization-level field exists in the manifest or policy. | 100 per-input classifications: exact observed level(s) when bound to package build provenance or retained ELF producer data, otherwise explicit unknown/unrecorded. Do not rebuild at invented -O levels: that would change the unmodified input. |
+| Language | The producer annotations explicitly identify 3 Go and 1 Rust projects, and 7 G++-annotated projects. The other 89 labels do not prove a C-only source language; mixed-language projects are possible. | 100 per-input classifications with provenance and confidence. Keep ambiguous C/C++ and unknown labels explicit. |
+| Linkage and layout | All 100 registry rows are ET_DYN AArch64 executables. PT_LOAD details, PT_INTERP, dynamic dependencies, RELRO, TLS, CFI, and stripped state are CI observations, not registry facts. | 100 bounded CI layout observations and 100 report bindings. Preserve actual values; do not infer static/dynamic linkage from ET_DYN alone. |
+| Declared runtime | Exactly 78 glibc, 21 musl, and 1 Bionic project. | 100 runtime-matched observations: 78/21/1. Missing runtime evidence is a gate failure, never a substituted host result. |
+
+The five dimension columns therefore target 100 observations each (500 classification cells over 100 project inputs), not a fabricated Cartesian product of compiler, optimization, language, layout, and runtime values.
+
+## Pilot Candidates and Selector Gate
+
+These are exact project/member rows chosen from the registry to cover GCC, Go, C++, musl, and Bionic inputs. All use the existing policy smoke pass control-flow-flattening as the initial pass. Their per-project selectors are not present in the checked-in policy or registry.
+
+| Project | Exact member ELF | Runtime and registered producer | Selector | Passes |
+| --- | --- | --- | --- | --- |
+| gnu-bash | bin/bash | glibc; autotools-gcc | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
+| caddy | usr/bin/caddy | glibc; go | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
+| alpine-7zip | usr/bin/7z | musl; alpine-musl-g++ | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
+| nodejs | data/data/com.termux/files/usr/bin/node | bionic; termux-clang | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
+
+This is an explicit planning blocker: the registry publishes project/member identities and static metadata, not function symbols, and protection-policy.json has zero project entries. The real-sample contract acquires raw ELFs only in native ARM64 GitHub Actions and removes them before upload. A truthful exact name or symtab/dynsym index cannot be derived in this worktree. The first pilot slice must inspect each locked member inside its CI extraction root, retain bounded symbol-inventory evidence, and freeze only a unique STT_FUNC selector into the explicit project policy. If a listed member has no unique selectable function, its row records that measured fact; it is not silently replaced. Any replacement project must be an exact registry row with the same declared coverage need and a separately reviewed selector.
+
+The separate protection-symbolized-fixture smoke selectors are useful for contract tests but are not real-sample rows and do not count toward the 100.
+
+## Per-Input Reporting Contract
+
+Each project report must bind:
+
+- project ID, identity key, locked archive URL/version/hash, archive-relative member path, extracted ELF SHA-256, runtime closure ID, and measured loader/runtime identity;
+- the exact project policy selectors and ordered passes, the resolved symbol-table/index/name/address/size identities, unique requested-function count, and the Phase 1 per-function attempted/applied pass records;
+- producer annotation separately from measured producer/compiler versions; original optimization/language claims separately from observed ELF properties;
+- counts for eligible, attempted, candidate-generated, rejected, validated-passed, validated-failed, skipped, and actually transformed unique functions; every count is recomputed from records, not trusted from summary fields;
+- each function's first failure stage and stable diagnostic, candidate/product digest where one exists, exact validation checks, assumptions, and known gaps;
+- baseline and transformed execution statuses, signals, bounded stdout/stderr, and runtime identity for the same locked input and closure;
+- byte-dependent checks before cleanup, raw-input cleanup marker, and a closed checksum inventory for the retained sanitized evidence.
+
+The independent checker must reject duplicate function identities, selector/count disagreement, a validation result without exact source/product hashes, a transformed count inconsistent with Phase 1 records, a checksum-refreshed semantic tamper, and credit from producer-only or wrapper-only evidence. Validated means the independent checks passed for that exact row; only then may its actual transformed-function count contribute.
+
+## Evidence Roots and CI Lanes
+
+- Extend the existing root .artifacts/real-samples/<tier>/<project>/ with a function-protection child report and exact input/selector/outcome bindings. Keep Protected Image and rehydration child roots under .artifacts/protected-image/<tier>/<runtime>/ and retain their complete original publication trees.
+- Run the full 100-project matrix in the required real-sample-matrix native AArch64 job on every PR, nightly, and release. The new candidate run must occur before that project's private extraction root is deleted; the final real-sample checker must validate every child and aggregate report.
+- Add the checked roots and checker result to ci-quality-gate. Keep protection-and-tls as the existing glibc fixture/control lane, musl-container-smoke as its pinned musl regression, and bionic-native-arm64 / runtime-matrix-native-arm64 as runtime-specific controls. A lane's green result cannot substitute for a per-project row in the full real-sample root.
+- Keep the four strict-compatibility-shard jobs and independent-evaluator as the separate 100-unit strict regression; they do not add real-sample rows.
+- Preserve RUNNER_TEMP-only acquisition, networkless sample execution, current resource/time/output limits, and the existing never-upload-raw-inputs rule.
+
+## PR-Sized Slices
+
+### Slice 1 — Lock pilot selectors and prove the reporting contract
+
+**Files:** fixtures/real-samples/protection-policy.json; scripts/run-real-sample-matrix.sh; scripts/run-isolated-real-sample.py; scripts/check-real-sample-evidence.py; scripts/render-real-sample-report.py; tests/test_real_sample_evidence.py; a focused new real-sample protection evidence test module; .github/workflows/ci.yml.
+
+- [ ] Add metadata-only failing tests for the full per-input count contract, exact selector identity reconciliation, and refusal of automatic/all-functions selection.
+- [ ] Implement the bounded CI symbol inventory and freeze exact unique selectors for the four listed candidate rows, or record their measured ineligibility without selecting a substitute. The raw ELF remains private to the sample runner.
+- [ ] Pin schema tests for all required counts, first-failure diagnostics, source/product hashes, and root closure. Exercise missing selector, ambiguous selector, alias selector, no candidate, candidate rejected, validation failure, and transformed success.
+- [ ] Acceptance: policy selectors resolve uniquely against the locked member hash in CI; all four pilot project rows have a terminal selection result; no selector name/index is guessed from registry annotations.
+
+### Slice 2 — First glibc real-sample end-to-end row
+
+**Files:** scripts/run-real-sample-matrix.sh; scripts/run-isolated-real-sample.py; scripts/run-protected-image-e2e.sh or a narrowly scoped real-sample caller; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; tests/test_real_sample_evidence.py; tests/test_protected_image_evidence.py; .github/workflows/ci.yml.
+
+- [ ] Select the first uniquely selectable glibc candidate among the locked gnu-bash/caddy pilot rows only after Slice 1's exact symbol record exists.
+- [ ] Produce and independently check the original input, candidate, Protected Image, rehydrated Native Image, baseline/target behavior, and byte-dependent source checks before cleanup.
+- [ ] Retain successful and rejected candidate outcomes with first-failure stage and replayable sanitized diagnostics.
+- [ ] Acceptance: at least one unmodified glibc sample has an independently validated transformed function; any pilot rejection is still reported and does not become a false success.
+
+### Slice 3 — Musl and Bionic pilot rows
+
+**Files:** scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; scripts/check-rehydration-evidence.py; tests/test_real_sample_evidence.py; .github/workflows/ci.yml.
+
+- [ ] Run alpine-7zip and nodejs only in their registry-declared musl and Bionic closures with their exact selectors frozen from Slice 1.
+- [ ] Bind the musl runtime identity and locked Bionic Termux closure/loader identity; compare unmodified and transformed execution inside the same runtime-specific isolation path.
+- [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open. No runtime may borrow another runtime's result.
+
+### Slice 4 — Expand to all 100 registered projects
+
+**Files:** fixtures/real-samples/protection-policy.json; scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/render-real-sample-report.py; focused real-sample evidence tests; .github/workflows/ci.yml; docs/engineering/specs/backend/quality-guidelines.md.
+
+- [ ] Add only individually reviewed, exact selectors to the policy. A project with no selectable function still receives an explicit measured report.
+- [ ] Execute all 100 project rows on every required tier; retain actual runtime, compiler-family, optimization, language, linkage/layout, and per-function classifications with unknowns explicit.
+- [ ] Acceptance: 100/100 project reports independently pass, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload.
+
+### Slice 5 — User release-policy decision
+
+- [ ] Keep exploratory and validated observations separate from production eligibility.
+- [ ] **PROPOSED — user ratification required:** a Phase 2 measurement release requires all 100 project reports to be checker-valid and all selected-function outcomes to be terminal; environment-unavailable, tampered, unbound, or omitted rows block it. Any candidate described as validated must pass the exact independent checks and same-runtime baseline/target oracle above.
+- [ ] **PROPOSED — user ratification required:** support claims are row-scoped to the observed compiler/provenance, optimization evidence, language evidence, layout, pass set, profile, and runtime. A finite corpus result creates no general claim. The user must decide any minimum positive/negative observations per claimed stratum before support promotion; until then no automatic production eligibility is emitted.
+
+## Plan End State
+
+The measurement scale is 100 complete per-project report rows: 100 checker-validated reports, 0 silently excluded rows, and 0 rows remaining. This is not a target of 100 successful transformations. Function-level eligible, attempted, candidate, rejection, validation, and transformation counts are measured from the locked inputs and remain empirical. Release criteria above are PROPOSED and do not authorize a promotion claim.
+
