@@ -8,11 +8,14 @@ FROM mcr.microsoft.com/dotnet/sdk:8.0.424
 # Toolchain the repo's scripts and native builds expect
 # (scripts/package-release.sh and scripts/install-runtime-musl-toolchain.sh
 # check for: dotnet file git make python3 readelf sha256sum tar, plus gcc/ar/ld/sudo),
-# plus openssh-server so local VS Code / Cursor / JetBrains can use Remote-SSH.
+# plus openssh-server so local VS Code / Cursor / JetBrains can use Remote-SSH,
+# and bubblewrap for the real-sample matrix's isolated execution
+# (scripts/run-isolated-real-sample.py, which CI installs separately).
 RUN apt-get update \
   && apt-get install -y --no-install-recommends \
     build-essential \
     binutils \
+    bubblewrap \
     file \
     git \
     wget \
