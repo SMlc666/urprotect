@@ -151,8 +151,10 @@ classifications, and the fixed first-failure taxonomy
 The four locked pilot members also retain per-input function-protection
 evidence under `<project>/function-protection/`. `inventory.json` contains a
 bounded, metadata-only inventory of defined, sized `STT_FUNC` symbols;
-`report.json` records the locked input bindings, selector resolution or
-measured terminal ineligibility, and function outcome fields. The policy fixes
+`report.json` records the locked input bindings, the selector outcome —
+resolved, measured terminal ineligibility, blocked, missing-selector, or
+ambiguous-selector — and function outcome fields. An unavailable input
+produces a blocked report with an empty inventory rather than no report. The policy fixes
 selectors for gnu-bash, caddy, and nodejs, and records alpine-7zip as
 ineligible from its measured `_init`/`_fini` inventory. No function is selected
 automatically or via an all-functions selector. Slice 1 reports mark candidate
