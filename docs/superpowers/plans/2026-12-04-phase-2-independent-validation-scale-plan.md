@@ -45,16 +45,16 @@ The five dimension columns therefore target 100 observations each (500 classific
 
 ## Pilot Candidates and Selector Gate
 
-These are exact project/member rows chosen from the registry to cover GCC, Go, C++, musl, and Bionic inputs. All use the existing policy smoke pass control-flow-flattening as the initial pass. Their per-project selectors are not present in the checked-in policy or registry.
+These are exact project/member rows chosen from the registry to cover GCC, Go, C++, musl, and Bionic inputs. All use the existing policy smoke pass control-flow-flattening as the initial pass. Slice 1 froze the per-project selectors from the locked member inventories where a suitable function was measured and recorded the measured ineligibility otherwise.
 
-| Project | Exact member ELF | Runtime and registered producer | Selector | Passes |
+| Project | Exact member ELF | Runtime and registered producer | Terminal selector result from locked-member inventory | Passes |
 | --- | --- | --- | --- | --- |
-| gnu-bash | bin/bash | glibc; autotools-gcc | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
-| caddy | usr/bin/caddy | glibc; go | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
-| alpine-7zip | usr/bin/7z | musl; alpine-musl-g++ | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
-| nodejs | data/data/com.termux/files/usr/bin/node | bionic; termux-clang | BLOCKED: no project selector is registered; must be frozen from the CI-only symbol inventory | control-flow-flattening |
+| gnu-bash | bin/bash | glibc; autotools-gcc | **selected** `dynsym:2385` → `main`, address `0x32b80`, size 6268; source SHA-256 `f5918390c5b15392ad8835e8368a79c1ee9937fbb19f2349cccf5d4524183299` | control-flow-flattening |
+| caddy | usr/bin/caddy | glibc; go | **selected** `dynsym:140` → `main`, address `0x4714f0`, size 32; source SHA-256 `3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6` | control-flow-flattening |
+| alpine-7zip | usr/bin/7z | musl; alpine-musl-g++ | **ineligible**; exactly two defined, sized `STT_FUNC` records were measured: `dynsym:131` `_init` (`0x5998`, size 4) and `dynsym:132` `_fini` (`0x14fbc0`, size 4); no application selector or substitute; source SHA-256 `df4ef5e518b13915f4e0c81bfd87f92660ab7dbff4c529256ea5af32723636e9` | control-flow-flattening |
+| nodejs | data/data/com.termux/files/usr/bin/node | bionic; termux-clang | **selected** `dynsym:20826` → `main`, address `0x240ef80`, size 8; source SHA-256 `a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6` | control-flow-flattening |
 
-This is an explicit planning blocker: the registry publishes project/member identities and static metadata, not function symbols, and protection-policy.json has zero project entries. The real-sample contract acquires raw ELFs only in native ARM64 GitHub Actions and removes them before upload. A truthful exact name or symtab/dynsym index cannot be derived in this worktree. The first pilot slice must inspect each locked member inside its CI extraction root, retain bounded symbol-inventory evidence, and freeze only a unique STT_FUNC selector into the explicit project policy. If a listed member has no unique selectable function, its row records that measured fact; it is not silently replaced. Any replacement project must be an exact registry row with the same declared coverage need and a separately reviewed selector.
+The registry still publishes project/member identities and static metadata, not function symbols. Slice 1 acquired each locked archive in the replacement CNB native AArch64 oracle workspace, verified the downloaded archive digest against the manifest, safely extracted the exact member, and inspected its bounded `readelf -Ws --wide` inventory. The policy records the archive digest, exact member path and digest, runtime, selector identity (or measured ineligibility), and pass list. The inventory retained 1,670 defined, sized functions for gnu-bash, 73 for caddy, 2 for alpine-7zip, and 18,455 for nodejs. Nodejs exceeded the initial 16,384-record cap; the reviewed bound was raised to 32,768 records while retaining the 8 MiB readelf-output, 45-second timeout, and 16 MiB retained-file bounds. Its measured symbols-only JSON projection was 3,925,935 bytes. No selector was inferred from producer annotations. Candidate execution remains not started for all four rows. The existing native `real-sample-matrix` lane can carry this inventory; hosted GitHub CI acceptance remains open until that lane runs the final branch.
 
 The separate protection-symbolized-fixture smoke selectors are useful for contract tests but are not real-sample rows and do not count toward the 100.
 
@@ -92,10 +92,14 @@ These existing controls are hard lane limits, not an invented Phase 2 scale budg
 
 **Files:** fixtures/real-samples/protection-policy.json; scripts/run-real-sample-matrix.sh; scripts/run-isolated-real-sample.py; scripts/check-real-sample-evidence.py; scripts/render-real-sample-report.py; tests/test_real_sample_evidence.py; a focused new real-sample protection evidence test module; .github/workflows/ci.yml.
 
-- [ ] Add metadata-only failing tests for the full per-input count contract, exact selector identity reconciliation, and refusal of automatic/all-functions selection.
-- [ ] Implement the bounded CI symbol inventory and freeze exact unique selectors for the four listed candidate rows, or record their measured ineligibility without selecting a substitute. The raw ELF remains private to the sample runner.
-- [ ] Pin schema tests for all required counts, first-failure diagnostics, source/product hashes, and root closure. Exercise missing selector, ambiguous selector, alias selector, no candidate, candidate rejected, validation failure, and transformed success.
+- [x] Add metadata-only tests for the full per-input count contract, exact selector identity reconciliation, and refusal of automatic/all-functions selection.
+- [x] Implement the bounded CI symbol inventory and freeze exact unique selectors for the four listed candidate rows, or record their measured ineligibility without selecting a substitute. The raw ELF remains private to the sample runner.
+- [x] Pin schema tests for all required counts, first-failure diagnostics, source/product hashes, and root closure. Exercise missing selector, ambiguous selector, alias selector, no candidate, candidate rejected, validation failure, and transformed success.
 - [ ] Acceptance: policy selectors resolve uniquely against the locked member hash in CI; all four pilot project rows have a terminal selection result; no selector name/index is guessed from registry annotations.
+
+Implementation and selector inventory are complete for the four pilot rows, and the direct metadata report/check path passed on the native AArch64 oracle. The acceptance checkbox remains open until the existing GitHub Actions `real-sample-matrix` lane validates all four roots on the branch.
+
+Verification record: the oracle workspace passed the focused contract module at 20 tests and the existing real-sample evidence suite at 41 tests before the final two focused assertions were added; the final four-row inventory/report/check path passed on that AArch64 workspace. The final local focused module passed 22 tests and the local existing suite passed 41 tests. A final workspace suite rerun could not reconnect: SSH resolved the replacement workspace and opened TCP, then timed out during the SSH banner exchange through the workspace gateway. GitHub-hosted CI has not yet run this branch.
 
 ### Slice 2 — First glibc real-sample end-to-end row
 
