@@ -1034,6 +1034,25 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "selector identities"):
             REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
 
+    def test_sanitized_real_sample_requires_source_and_raw_streams_to_be_removed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-sanitized-real-sample-") as directory:
+            root = Path(directory)
+            (root / "source-image.bin").write_bytes(b"raw-source")
+            stream_paths = [
+                root / name
+                for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr")
+            ]
+            for path in stream_paths:
+                path.write_bytes(b"")
+            with self.assertRaisesRegex(SystemExit, "raw Source Image"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            (root / "source-image.bin").unlink()
+            stream_paths[2].write_bytes(b"raw target output")
+            with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            stream_paths[2].write_bytes(b"")
+            REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")
         for marker in ("memfd_create", "F_ADD_SEALS", "fsync", "execveat", "AT_EMPTY_PATH"):
