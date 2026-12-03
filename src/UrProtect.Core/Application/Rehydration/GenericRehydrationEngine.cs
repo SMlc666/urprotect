@@ -19,7 +19,11 @@ public static class RehydrationLimits
     public const int MaximumNativeImageBytes = 128 * 1024 * 1024;
     public const int MaximumDiagnostics = 128;
     public const int MaximumDiagnosticMessageBytes = 4096;
+    // Baseline layout alignment; the target-loader guarantee is passed separately below.
     public const ulong PageAlignment = 4096;
+    // AArch64 Linux supports 4, 16, and 64 KiB pages. Generated images may be
+    // loaded on another host, so target the largest supported page size.
+    public const ulong PortableTargetPageSize = 64 * 1024;
 }
 
 public sealed record RehydrationOptions(
@@ -1537,7 +1541,8 @@ public static class GenericRehydrationEngine
             MaximumPaddingBytes: RehydrationLimits.MaximumNativeImageBytes,
             SegmentAlignment: RehydrationLimits.PageAlignment,
             CodeAlignment: ElfLayoutLimits.DefaultCodeAlignment,
-            MaximumAlignment: ElfLayoutLimits.DefaultMaximumAlignment);
+            MaximumAlignment: ElfLayoutLimits.DefaultMaximumAlignment,
+            TargetPageSize: RehydrationLimits.PortableTargetPageSize);
         var initialPlanning = ElfLayoutPlanner.Plan(
             source,
             sourceFile,

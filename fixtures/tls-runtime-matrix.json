@@ -43,6 +43,7 @@
   ],
   "policy": {
     "outerRegisteredWorker": "not-applicable",
+    "outerRegisteredWorkerReason": "outer-execveat has no registered HostContext worker lifecycle",
     "hostContextRegisteredWorkerWithoutDedicatedTransformedOracle": "not-applicable",
     "missingRuntimeCapability": "environment-unavailable",
     "unimplementedTransformedModel": "not-applicable"
