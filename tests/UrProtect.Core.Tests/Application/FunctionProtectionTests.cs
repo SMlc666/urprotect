@@ -14,6 +14,11 @@ public sealed class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
+    private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
+
+    private static readonly string[] SkipRegisterResourcesImageArgs =
+        ["protect-image", "--skip-insufficient-register-resources"];
+
     private static string? ProtectionOutcome(FunctionProtectionFunctionResult result) =>
         result.Outcome?.ToString();
 
@@ -1059,7 +1064,7 @@ public sealed class FunctionProtectionTests
                 FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 21),
             },
             new[] { ProtectionPass.RegisterPermutation },
-            new[] { "protect-image", "--skip-insufficient-register-resources" },
+            SkipRegisterResourcesImageArgs,
             "test")
         {
             FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
@@ -1082,18 +1087,18 @@ public sealed class FunctionProtectionTests
         Assert.Equal(1, passCoverage.AppliedFunctionCount);
         var skipped = Assert.Single(command.Stage.Functions, function => function.TableIndex == 23);
         Assert.Equal("RetainedOriginal", skipped.Disposition);
-        Assert.Equal(new[] { "register-permutation" }, skipped.AttemptedPasses);
+        Assert.Equal(RegisterPermutationPassNames, skipped.AttemptedPasses);
         Assert.Empty(skipped.AppliedPasses);
         Assert.Contains(skipped.Diagnostics, diagnostic => diagnostic.Code == "FunctionResourceUnavailable");
         var transformed = Assert.Single(command.Stage.Functions, function => function.TableIndex == 21);
         Assert.Equal("Transformed", transformed.Disposition);
-        Assert.Equal(new[] { "register-permutation" }, transformed.AppliedPasses);
+        Assert.Equal(RegisterPermutationPassNames, transformed.AppliedPasses);
 
         var retainedWithAppliedPass = command.Stage with
         {
             Functions = command.Stage.Functions
                 .Select(function => function.TableIndex == 23
-                    ? function with { AppliedPasses = new[] { "register-permutation" } }
+                    ? function with { AppliedPasses = RegisterPermutationPassNames }
                     : function)
                 .ToArray(),
             Coverage = command.Stage.Coverage with
@@ -1149,7 +1154,7 @@ public sealed class FunctionProtectionTests
             null,
             new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, 23) },
             new[] { ProtectionPass.RegisterPermutation },
-            new[] { "protect-image", "--skip-insufficient-register-resources" },
+            SkipRegisterResourcesImageArgs,
             "test")
         {
             FallbackPolicy = FunctionProtectionFallbackPolicy.SkipInsufficientRegisterResources,
