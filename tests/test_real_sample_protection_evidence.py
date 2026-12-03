@@ -93,11 +93,22 @@ def end_to_end_record(case: str) -> dict:
     ]
     first_failure = None
     status = "passed"
+    replay = {
+        "commandId": "urprotect.protect",
+        "argvTemplate": [
+            "urprotect", "protect", "<SOURCE>", "--output", "<CANDIDATE>",
+            "--function-id", "dynsym:17", "--pass", "control-flow-flattening",
+        ],
+        "exitStatus": 1,
+        "stdoutSha256": "4" * 64,
+        "stderrSha256": "5" * 64,
+    }
     if case == "no-candidate":
         status = "rejected"
         first_failure = {
             "stage": "candidate",
-            "diagnostic": {"code": "CandidateUnavailable", "message": "candidate generation failed"},
+            "diagnostic": {"code": "CandidateUnavailable", "message": "producer did not publish a candidate"},
+            "replay": replay,
         }
         stages[1] = {"name": "candidate", "status": "failed"}
         for stage in stages[2:]:
@@ -106,7 +117,8 @@ def end_to_end_record(case: str) -> dict:
         status = "rejected"
         first_failure = {
             "stage": "candidate",
-            "diagnostic": {"code": "CandidateRejected", "message": "candidate was rejected"},
+            "diagnostic": {"code": "CandidateRejected", "message": "producer rejected the generated candidate"},
+            "replay": replay,
         }
         stages[1] = {"name": "candidate", "status": "failed", "candidateSha256": PRODUCT_SHA256}
         for stage in stages[2:]:
@@ -115,7 +127,8 @@ def end_to_end_record(case: str) -> dict:
         status = "rejected"
         first_failure = {
             "stage": "byte-dependent-source-checks",
-            "diagnostic": {"code": "ByteCheckFailed", "message": "candidate function bytes did not validate"},
+            "diagnostic": {"code": "ValidationFailed", "message": "independent check rejected the product"},
+            "replay": {**replay, "commandId": "real-sample.source-byte-checker"},
         }
         stages[5]["status"] = "failed"
         stages[5]["checks"][1]["status"] = "failed"
@@ -534,6 +547,50 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             policy_selectors=["dynsym:17"],
         )
         self.assertTrue(any("before cleanup" in message for message in errors), errors)
+
+    def test_rejected_end_to_end_outcome_requires_replayable_sanitized_diagnostic(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["firstFailure"]["replay"]["argvTemplate"][2] = "/tmp/private/source.elf"
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("replay" in message and "sanitized" in message for message in errors), errors)
+
+    def test_end_to_end_first_failure_diagnostic_matches_function_outcome(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["firstFailure"]["diagnostic"]["code"] = "DifferentFailure"
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("first-failure diagnostic" in message for message in errors), errors)
 
     def test_counts_are_recomputed_from_function_records(self) -> None:
         errors, report, root = self.check_case("transformed-success")

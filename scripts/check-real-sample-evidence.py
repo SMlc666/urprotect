@@ -123,6 +123,15 @@ PROTECTION_COUNT_FIELDS = (
 )
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
+    "urprotect.protect",
+    "urprotect.protect-image",
+    "urprotect.rehydrate-image",
+    "real-sample.baseline-isolation",
+    "real-sample.native-image-handoff",
+    "real-sample.source-byte-checker",
+})
 REAL_SAMPLE_E2E_STAGES = (
     "original-input",
     "candidate",
@@ -192,6 +201,39 @@ def _protection_failure(value: Any, label: str, expected_stage: str | None = Non
     ):
         errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
     return value, errors
+
+
+def _check_real_sample_replay(value: Any, label: str) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(value, dict) or set(value) != {
+        "commandId", "argvTemplate", "exitStatus", "stdoutSha256", "stderrSha256"
+    }:
+        return [f"{label} replay must be a complete sanitized command record"]
+    if value.get("commandId") not in REAL_SAMPLE_REPLAY_COMMANDS:
+        errors.append(f"{label} replay commandId is unsupported")
+    argv = value.get("argvTemplate")
+    if not isinstance(argv, list) or not argv or len(argv) > 32:
+        errors.append(f"{label} replay argvTemplate is outside its bound")
+    else:
+        for argument in argv:
+            if (
+                not isinstance(argument, str)
+                or not argument
+                or len(argument.encode("utf-8", errors="replace")) > 256
+                or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument)
+                or "/" in argument
+                or "\\" in argument
+            ):
+                errors.append(f"{label} replay argvTemplate is not sanitized")
+                break
+    exit_status = value.get("exitStatus")
+    if not isinstance(exit_status, int) or isinstance(exit_status, bool) or not 0 <= exit_status <= 255:
+        errors.append(f"{label} replay exitStatus must be an integer from 0 through 255")
+    for field in ("stdoutSha256", "stderrSha256"):
+        digest_value = value.get(field)
+        if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+            errors.append(f"{label} replay {field} must be a SHA-256 digest")
+    return errors
 
 
 def check_real_sample_protection_end_to_end(
@@ -281,8 +323,21 @@ def check_real_sample_protection_end_to_end(
                 )
                 if stage_values.get(stage_name, {}).get("status") != expected_stage_status:
                     errors.append(f"{label} stage {stage_name} does not match first-failure order")
-        _, failure_errors = _protection_failure(failure, f"{label} firstFailure", first_failure_stage)
+        parsed_failure, failure_errors = _protection_failure(failure, f"{label} firstFailure", first_failure_stage)
         errors.extend(failure_errors)
+        if parsed_failure is not None:
+            diagnostic = parsed_failure.get("diagnostic")
+            if isinstance(diagnostic, dict):
+                message = diagnostic.get("message")
+                if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+                    errors.append(f"{label} first-failure diagnostic is not sanitized")
+                errors.extend(_check_real_sample_replay(parsed_failure.get("replay"), label))
+                function_failure = function.get("firstFailure")
+                if (
+                    not isinstance(function_failure, dict)
+                    or function_failure.get("diagnostic") != diagnostic
+                ):
+                    errors.append(f"{label} first-failure diagnostic differs from the function outcome")
 
     source_stage = stage_values.get("original-input", {})
     if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:
