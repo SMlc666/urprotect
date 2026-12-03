@@ -107,7 +107,7 @@ class RealSampleManifestTests(unittest.TestCase):
         )
 
     def test_alpine_refresh_syncs_signed_index_without_runtime_promotion(self) -> None:
-        index_sha256 = "e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb"
+        index_sha256 = "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798"
         projects = self.manifest["corpus"]["projects"]
         alpine_projects = [
             project for project in projects
@@ -140,37 +140,97 @@ class RealSampleManifestTests(unittest.TestCase):
         )
         self.assertEqual(self.candidates["registryReview"]["alpineIndexSha256"], index_sha256)
 
-        project = next(item for item in alpine_projects if item["projectId"] == "alpine-libarchive")
-        candidate = next(item for item in alpine_candidates if item["projectId"] == "alpine-libarchive")
-        provenance = project["provenance"]
-        candidate_provenance = candidate["provenance"]
-        expected_provenance = {
-            "version": "3.8.10-r0",
-            "archivePath": "main/aarch64/libarchive-tools-3.8.10-r0.apk",
-            "archiveSha256": "8d02a3e2d9bbd9d6718bfa1a9c7773cecaf8f46a1b54cedae8ac433cd84478ee",
-            "archiveSizeBytes": 693632,
-            "archiveUrl": "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/libarchive-tools-3.8.10-r0.apk",
-            "packageChecksum": "Q1h09YexAZ0bqSAwneLYDp3lj46tQ=",
-            "sourceIndexSha256": index_sha256,
+        expected_refreshes = {
+            "alpine-apk-tools": {
+                "version": "2.14.13-r0",
+                "archivePath": "main/aarch64/apk-tools-2.14.13-r0.apk",
+                "archiveSha256": "d10c8d46cec91a67fbfec3f28bf4b3a7edcc6b9b0c479df5bdaa560719a0bf3f",
+                "archiveSizeBytes": 35821,
+                "archiveUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/apk-tools-2.14.13-r0.apk",
+                "packageChecksum": "Q1dp2WKtLJTIuB20VQs/nKknhZzV8=",
+                "origin": "apk-tools",
+                "license": "GPL-2.0-only",
+                "artifactSha256": "7e6a2fcb49a5206018866dfe7e9f1b13eacda0c2c12f6d5920a8126a8c32a8ad",
+                "artifactSizeBytes": 69264,
+            },
+            "alpine-libarchive": {
+                "version": "3.8.11-r0",
+                "archivePath": "main/aarch64/libarchive-tools-3.8.11-r0.apk",
+                "archiveSha256": "30205685c656aedd914dd4fb2c4397c12b3cc7b6010a2a0142b064ca76adf270",
+                "archiveSizeBytes": 694095,
+                "archiveUrl": "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/libarchive-tools-3.8.11-r0.apk",
+                "packageChecksum": "Q1OpqtjdteXJX/8vfh7QMo/7e6dA8=",
+                "origin": "libarchive",
+                "license": "BSD-2-Clause AND BSD-3-Clause AND Public-Domain",
+                "artifactSha256": "39a96688e55b8269dd19214343a8abf76286314e6f4ff6cf741b2d60ed0f324b",
+                "artifactSizeBytes": 657448,
+            },
+            "alpine-openssh": {
+                "version": "10.0_p1-r11",
+                "archivePath": "main/aarch64/openssh-client-default-10.0_p1-r11.apk",
+                "archiveSha256": "8df7c09e340fefe4c0e46a9af5eb41be6f40fff7eb35906d8e0258b477f50063",
+                "archiveSizeBytes": 368797,
+                "archiveUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/openssh-client-default-10.0_p1-r11.apk",
+                "packageChecksum": "Q12f+/El428o0Ljyd2IYird2DXrDM=",
+                "origin": "openssh",
+                "license": "SSH-OpenSSH",
+                "artifactSha256": "fe830f67aa3c2a1ea559e1845e730a87ad89787a3dbf4bd00f6940d721906f0f",
+                "artifactSizeBytes": 854744,
+            },
+            "alpine-zstd": {
+                "version": "1.6.0-r1",
+                "archivePath": "main/aarch64/zstd-1.6.0-r1.apk",
+                "archiveSha256": "8240fab3a4187ba670637e1ce4500fef75732104fe55e8f8746f9d7e3273f481",
+                "archiveSizeBytes": 127590,
+                "archiveUrl": "https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/zstd-1.6.0-r1.apk",
+                "packageChecksum": "Q1oEPVc3whF2Ke1F8OtMjgyMC4JAw=",
+                "origin": "zstd",
+                "license": "BSD-3-Clause OR GPL-2.0-or-later",
+                "artifactSha256": "87e84931170363fa15ccf9bdd29e0ac580ef7800f7ff433baeaba49dbb87beaf",
+                "artifactSizeBytes": 201656,
+            },
         }
-        for field, expected in expected_provenance.items():
-            self.assertEqual(provenance[field], expected)
-            self.assertEqual(candidate_provenance[field], expected)
-        self.assertEqual(provenance["boundedExtraction"]["localArchiveBytes"], 693632)
-        self.assertEqual(candidate_provenance["boundedExtraction"]["localArchiveBytes"], 693632)
-        expected_artifact = {
-            "artifactSha256": "265f3e0964973feb1dca883a109616b22a37f4745baf3b6ada4fda7be6bc3289",
-            "artifactSizeBytes": 657448,
-        }
-        project_review = project["featureFingerprint"]["localReview"]
-        candidate_review = candidate["featureFingerprint"]["localReview"]
-        self.assertEqual({key: project_review[key] for key in expected_artifact}, expected_artifact)
-        self.assertEqual({key: candidate_review[key] for key in expected_artifact}, expected_artifact)
-        self.assertEqual(project["target"]["runtime"], "musl")
-        self.assertEqual(project["expectedResults"]["baseline"], "accepted-and-runs")
-        self.assertEqual(project["expectedResults"]["outerWrapper"], "accepted-and-runs")
-        self.assertEqual(project["executionPolicy"]["baseline"]["expectedStatus"], 0)
-        self.assertEqual(project["executionPolicy"]["outerWrapper"]["expectedStatus"], 0)
+        projects_by_id = {item["projectId"]: item for item in alpine_projects}
+        candidates_by_id = {item["projectId"]: item for item in alpine_candidates}
+        for project_id, expected in expected_refreshes.items():
+            with self.subTest(project_id=project_id):
+                project = projects_by_id[project_id]
+                candidate = candidates_by_id[project_id]
+                for field in (
+                    "version",
+                    "archivePath",
+                    "archiveSha256",
+                    "archiveSizeBytes",
+                    "archiveUrl",
+                    "packageChecksum",
+                    "origin",
+                    "license",
+                    "sourceIndexSha256",
+                ):
+                    expected_value = index_sha256 if field == "sourceIndexSha256" else expected[field]
+                    self.assertEqual(project["provenance"][field], expected_value)
+                    self.assertEqual(candidate["provenance"][field], expected_value)
+                self.assertEqual(
+                    project["provenance"]["boundedExtraction"]["localArchiveBytes"],
+                    expected["archiveSizeBytes"],
+                )
+                self.assertEqual(
+                    candidate["provenance"]["boundedExtraction"]["localArchiveBytes"],
+                    expected["archiveSizeBytes"],
+                )
+                for review in (
+                    project["featureFingerprint"]["localReview"],
+                    candidate["featureFingerprint"]["localReview"],
+                ):
+                    self.assertEqual(review["artifactSha256"], expected["artifactSha256"])
+                    self.assertEqual(review["artifactSizeBytes"], expected["artifactSizeBytes"])
+                    self.assertTrue(review["archiveSha256Verified"])
+                    self.assertTrue(review["artifactExists"])
+                    self.assertTrue(review["elfFactsVerified"])
+                    self.assertEqual(review["managedStaticValidation"], "not-run")
+                    self.assertFalse(review["rawInputsRetained"])
+                self.assertEqual(project["expectedResults"]["static"], "validated")
+                self.assertEqual(project["executionPolicy"]["static"]["expectedResult"], "validated")
 
     def test_pr_runtime_witness_policies_are_explicit_and_bionic_is_locked(self) -> None:
         projects = {project["projectId"]: project for project in self.manifest["corpus"]["projects"]}
