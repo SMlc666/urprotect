@@ -2054,8 +2054,11 @@ def _validate_root_integer_schemas(root: Path) -> None:
         require_version(read_json(root, relative), field, expected, relative)
 
     producer_stage = read_json(root, "stage.json")
-    if require_int(producer_stage.get("schemaVersion"), "stage.json.schemaVersion") not in {1, 2}:
+    producer_schema = require_int(producer_stage.get("schemaVersion"), "stage.json.schemaVersion")
+    if producer_schema not in {1, 2}:
         fail("stage.json schemaVersion is unsupported")
+    if producer_schema == 2:
+        check_producer_stage_v2_coverage(producer_stage)
 
     commands = read_json(root, "commands.json")
     for command_name in ("producer", "rehydration", "wrongProviderSha256Rollback", "transformedNativeRollback"):
@@ -2149,6 +2152,203 @@ def _validate_root_integer_schemas(root: Path) -> None:
             for index in INDICES:
                 relative = f"handoffs/{lane}/{symbol}/index-{index}.json"
                 require_version(read_json(root, relative), "schemaVersion", 1, relative)
+
+
+def _check_producer_stage_resource_plan(resource_plan: Any, passes: list[str]) -> dict[str, Any] | None:
+    if resource_plan is None:
+        return None
+    if not isinstance(resource_plan, dict):
+        fail("producer stage v2 coverage resource plan is malformed")
+    fields = ("usedGeneralRegisters", "reservedGeneralRegisters", "availableScratchRegisters")
+    registers: dict[str, list[int]] = {}
+    for field in fields:
+        values = resource_plan.get(field)
+        if (not isinstance(values, list) or len(values) > 31
+                or any(type(value) is not int or value < 0 or value > 30 for value in values)
+                or len(set(values)) != len(values) or values != sorted(values)):
+            fail("producer stage v2 coverage resource-plan registers are malformed")
+        registers[field] = values
+    pressure = require_int(resource_plan.get("pressure"), "producer stage v2 coverage resource-plan pressure")
+    sufficient = resource_plan.get("sufficient")
+    failure_reason = resource_plan.get("failureReason")
+    used = registers["usedGeneralRegisters"]
+    reserved = registers["reservedGeneralRegisters"]
+    available = registers["availableScratchRegisters"]
+    if (pressure < 0 or pressure > 31 or pressure != len(used) or type(sufficient) is not bool
+            or (failure_reason is not None and (
+                not isinstance(failure_reason, str) or not failure_reason
+                or len(failure_reason.encode("utf-8")) > 4096))):
+        fail("producer stage v2 coverage resource-plan result is malformed")
+    flattening = "control-flow-flattening" in passes
+    permutation = "register-permutation" in passes
+    expected_reserved = [18]
+    if flattening or permutation:
+        expected_reserved.append(16)
+    if flattening and permutation:
+        expected_reserved.append(17)
+    expected_reserved.sort()
+    expected_available = [register for register in range(31) if register not in used and register not in reserved]
+    if reserved != expected_reserved or available != expected_available:
+        fail("producer stage v2 coverage resource-plan register sets are inconsistent")
+    conflicts = sorted(set(used).intersection(reserved))
+    if conflicts:
+        expected_failure = "Reserved AArch64 register(s) are used by the selected function: "
+        expected_failure += ", ".join(f"x{register}" for register in conflicts) + "."
+    elif permutation and (9 not in used or 10 not in used):
+        expected_failure = "Register permutation requires both x9 and x10 to carry function values."
+    else:
+        expected_failure = None
+    if sufficient is not (expected_failure is None) or failure_reason != expected_failure:
+        fail("producer stage v2 coverage resource-plan provenance is inconsistent")
+    return resource_plan
+
+
+def check_producer_stage_v2_coverage(stage: dict[str, Any]) -> None:
+    coverage = stage.get("coverage")
+    functions = stage.get("functions")
+    selectors = stage.get("selectors")
+    passes = stage.get("passes")
+    if not isinstance(coverage, dict) or not isinstance(functions, list) or len(functions) > 64:
+        fail("producer stage v2 coverage records are missing or outside their bound")
+    if (not isinstance(selectors, list) or not selectors or len(selectors) > 64
+            or any(not isinstance(selector, str) or not selector or len(selector.encode("utf-8")) > 256
+                   for selector in selectors)):
+        fail("producer stage v2 coverage selectors are malformed")
+    if (not isinstance(passes, list) or not 1 <= len(passes) <= 2
+            or any(not isinstance(item, str) or not item or len(item.encode("utf-8")) > 128 for item in passes)
+            or len(set(passes)) != len(passes)):
+        fail("producer stage v2 coverage passes are malformed")
+    fallback_policy = stage.get("fallbackPolicy")
+    if not isinstance(fallback_policy, str) or fallback_policy not in {"none", "skip-insufficient-register-resources"}:
+        fail("producer stage v2 coverage fallback policy is unsupported")
+
+    selector_count = len(selectors)
+    counts: dict[str, int] = {}
+    for field in (
+        "requestedFunctionCount", "attemptedFunctionCount", "transformedFunctionCount",
+        "skippedFunctionCount", "failedFunctionCount",
+    ):
+        value = require_int(coverage.get(field), f"producer stage v2 coverage {field}")
+        if value < 0 or value > selector_count:
+            fail(f"producer stage v2 coverage {field} is outside its bound")
+        counts[field] = value
+    requested = counts["requestedFunctionCount"]
+    transformed_stage_count = require_int(stage.get("transformedFunctionCount"), "stage transformedFunctionCount")
+    if (counts["attemptedFunctionCount"] > requested
+            or counts["transformedFunctionCount"] + counts["skippedFunctionCount"]
+            + counts["failedFunctionCount"] != counts["attemptedFunctionCount"]
+            or counts["attemptedFunctionCount"] != len(functions)
+            or counts["transformedFunctionCount"] != transformed_stage_count
+            or transformed_stage_count > requested):
+        fail("producer stage v2 coverage counters do not reconcile")
+
+    dispositions = {"Transformed": 0, "RetainedOriginal": 0, "Failed": 0}
+    identities: set[tuple[str, int]] = set()
+    actual_pass_counts = {name: [0, 0] for name in passes}
+    aggregate_diagnostics = 0
+    for function in functions:
+        if not isinstance(function, dict):
+            fail("producer stage v2 coverage function record is malformed")
+        for field, maximum in (("name", 128), ("table", 16), ("disposition", 32)):
+            value = function.get(field)
+            if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
+                fail(f"producer stage v2 coverage function {field} is malformed")
+        if function["table"] not in {"symtab", "dynsym"} or function["disposition"] not in dispositions:
+            fail("producer stage v2 coverage function identity or disposition is unsupported")
+        for field, maximum in (("tableIndex", 0xFFFFFFFF), ("address", 0xFFFFFFFFFFFFFFFF), ("size", 0xFFFFFFFFFFFFFFFF)):
+            value = function.get(field)
+            if type(value) is not int or value < 0 or value > maximum:
+                fail(f"producer stage v2 coverage function {field} is invalid")
+        identity = (function["table"], function["tableIndex"])
+        if identity in identities:
+            fail("producer stage v2 coverage contains duplicate function identities")
+        identities.add(identity)
+        attempted = function.get("attemptedPasses")
+        applied = function.get("appliedPasses")
+        if (not isinstance(attempted, list) or not isinstance(applied, list)
+                or len(attempted) > len(passes) or len(applied) > len(attempted)
+                or any(not isinstance(item, str) for item in attempted + applied)
+                or len(set(attempted)) != len(attempted) or len(set(applied)) != len(applied)
+                or any(item not in passes for item in attempted)
+                or any(item not in attempted for item in applied)
+                or (function["disposition"] != "Transformed" and applied)
+                or (function["disposition"] == "Transformed" and not applied)):
+            fail("producer stage v2 coverage function pass records are inconsistent")
+        for item in attempted:
+            actual_pass_counts[item][0] += 1
+        for item in applied:
+            actual_pass_counts[item][1] += 1
+        outcome = function.get("outcome")
+        if outcome is not None and (not isinstance(outcome, str) or outcome not in {
+            "InvalidInput", "ProvenUnsafe", "PassUnsupported", "CandidateNeedsValidation",
+            "ValidationFailed", "ValidatedWithinScope",
+        }):
+            fail("producer stage v2 coverage function outcome is unsupported")
+        diagnostics = function.get("diagnostics")
+        if not isinstance(diagnostics, list) or len(diagnostics) > 128:
+            fail("producer stage v2 coverage function diagnostics are outside their bound")
+        aggregate_diagnostics += len(diagnostics)
+        if aggregate_diagnostics > 128:
+            fail("producer stage v2 coverage aggregate function diagnostics exceed their bound")
+        for diagnostic in diagnostics:
+            if not isinstance(diagnostic, dict):
+                fail("producer stage v2 coverage function diagnostic is malformed")
+            for field, maximum in (("severity", 16), ("code", 128), ("message", 4096)):
+                value = diagnostic.get(field)
+                if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
+                    fail(f"producer stage v2 coverage function diagnostic {field} is malformed")
+            offset = diagnostic.get("offset")
+            if offset is not None and (type(offset) is not int or offset < 0 or offset > 0xFFFFFFFFFFFFFFFF):
+                fail("producer stage v2 coverage function diagnostic offset is invalid")
+        resource_plan = _check_producer_stage_resource_plan(function.get("resourcePlan"), passes)
+        if function["disposition"] == "RetainedOriginal":
+            if (stage.get("fallbackPolicy") != "skip-insufficient-register-resources"
+                    or outcome != "PassUnsupported" or not attempted or resource_plan is None
+                    or resource_plan["sufficient"] or len(diagnostics) != 1):
+                fail("producer stage v2 coverage retained function lacks its insufficient resource plan")
+            diagnostic = diagnostics[0]
+            if (diagnostic["severity"] != "Error"
+                    or diagnostic["code"] != "FunctionResourceUnavailable"
+                    or diagnostic.get("offset") != function["address"]
+                    or diagnostic["message"] != resource_plan["failureReason"]):
+                fail("producer stage v2 coverage retained diagnostic differs from resource-plan provenance")
+        dispositions[function["disposition"]] += 1
+
+    if (counts["transformedFunctionCount"] != dispositions["Transformed"]
+            or counts["skippedFunctionCount"] != dispositions["RetainedOriginal"]
+            or counts["failedFunctionCount"] != dispositions["Failed"]):
+        fail("producer stage v2 coverage disposition counts do not match function records")
+    if stage.get("status") == "passed" and len(functions) < requested:
+        fail("producer stage v2 coverage has fewer function records than requested")
+
+    pass_coverage = coverage.get("passes")
+    if not isinstance(pass_coverage, list) or len(pass_coverage) != len(passes):
+        fail("producer stage v2 coverage pass records are missing or outside their bound")
+    seen: set[str] = set()
+    for item in pass_coverage:
+        if not isinstance(item, dict):
+            fail("producer stage v2 coverage pass record is malformed")
+        pass_name = item.get("pass")
+        if not isinstance(pass_name, str) or pass_name not in actual_pass_counts or pass_name in seen:
+            fail("producer stage v2 coverage pass identity is duplicate or unsupported")
+        seen.add(pass_name)
+        values = (item.get("requestedFunctionCount"), item.get("attemptedFunctionCount"), item.get("appliedFunctionCount"))
+        if (any(type(value) is not int or value < 0 or value > requested for value in values)
+                or values[0] != requested or values[1] != actual_pass_counts[pass_name][0]
+                or values[2] != actual_pass_counts[pass_name][1]):
+            fail("producer stage v2 coverage pass counts do not match function records")
+
+    status = coverage.get("status")
+    if not isinstance(status, str) or status not in {"complete", "partial", "none", "failed"}:
+        fail("producer stage v2 coverage status is unsupported")
+    if stage.get("status") == "passed":
+        expected = "partial" if dispositions["RetainedOriginal"] or dispositions["Transformed"] < requested else "complete"
+        transformation_status = "partial" if expected == "partial" else "passed"
+        if (status != expected or dispositions["Transformed"] == 0 or dispositions["Failed"] != 0
+                or stage.get("transformationStatus") != transformation_status):
+            fail("producer stage v2 coverage does not match its passed status")
+    elif status in {"complete", "partial"} and stage.get("transformationStatus") != "publication-failed":
+        fail("producer stage v2 coverage claims success without a publication failure")
 
 
 def _decompress_provenance_gzip(raw: bytes) -> bytes:

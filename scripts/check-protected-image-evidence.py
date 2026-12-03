@@ -421,9 +421,16 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
             or any(not isinstance(selector, str) or not selector or len(selector.encode("utf-8")) > 256
                    for selector in selectors)):
         fail("stage selectors exceed their bound or are malformed")
-    requested = len(stage["selectors"])
+    selector_count = len(selectors)
+    stage_passes = stage["passes"]
+    if (not isinstance(stage_passes, list) or not 1 <= len(stage_passes) <= 2
+            or any(not isinstance(item, str) or not item or len(item.encode("utf-8")) > 128
+                   for item in stage_passes)
+            or len(set(stage_passes)) != len(stage_passes)):
+        fail("stage passes exceed their bound or are malformed")
+    passes = set(stage_passes)
     stage_transformed_count = stage.get("transformedFunctionCount")
-    if type(stage_transformed_count) is not int or stage_transformed_count < 0 or stage_transformed_count > requested:
+    if type(stage_transformed_count) is not int or stage_transformed_count < 0 or stage_transformed_count > selector_count:
         fail("stage transformed-function count is outside its bound")
     counts = {}
     for field in (
@@ -434,20 +441,26 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
         "failedFunctionCount",
     ):
         value = coverage.get(field)
-        if type(value) is not int or value < 0 or value > requested:
+        if type(value) is not int or value < 0 or value > selector_count:
             fail(f"stage coverage {field} is outside its bound")
         counts[field] = value
-    if counts["requestedFunctionCount"] != requested:
-        fail("stage coverage does not match the selector count")
+    requested = counts["requestedFunctionCount"]
+    if requested > selector_count:
+        fail("stage coverage exceeds the raw selector count")
+    if counts["attemptedFunctionCount"] > requested:
+        fail("stage attempted-function count exceeds requested coverage")
+    if (counts["transformedFunctionCount"] + counts["skippedFunctionCount"]
+            + counts["failedFunctionCount"] != counts["attemptedFunctionCount"]):
+        fail("stage function outcome counts do not reconcile")
     if counts["attemptedFunctionCount"] != len(functions):
         fail("stage attempted-function count does not match its records")
     if counts["transformedFunctionCount"] != stage_transformed_count:
         fail("stage transformed-function coverage does not match the stage count")
 
     disposition_counts = {"Transformed": 0, "RetainedOriginal": 0, "Failed": 0}
-    passes = set(stage["passes"])
     actual_pass_counts = {name: [0, 0] for name in passes}
     function_diagnostic_count = 0
+    function_identities: set[tuple[str, int]] = set()
     for function in functions:
         if not isinstance(function, dict):
             fail("stage function record is malformed")
@@ -461,6 +474,10 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
             value = function.get(field)
             if type(value) is not int or value < 0 or value > maximum:
                 fail(f"stage function {field} is invalid")
+        identity = (function["table"], function["tableIndex"])
+        if identity in function_identities:
+            fail("stage function identities contain a duplicate table/index pair")
+        function_identities.add(identity)
         attempted_passes = function.get("attemptedPasses")
         applied_passes = function.get("appliedPasses")
         if (not isinstance(attempted_passes, list) or not isinstance(applied_passes, list)
@@ -495,11 +512,24 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
                 value = diagnostic.get(field)
                 if not isinstance(value, str) or not value or len(value.encode("utf-8")) > maximum:
                     fail(f"stage function diagnostic {field} is outside its bound")
-        if function["disposition"] == "RetainedOriginal" and (
-                fallback_policy != "skip-insufficient-register-resources"
-                or outcome != "PassUnsupported"
-                or not any(diagnostic.get("code") == "FunctionResourceUnavailable" for diagnostic in diagnostics)):
-            fail("retained-original function does not bind the opt-in resource limitation")
+            offset = diagnostic.get("offset")
+            if offset is not None and (type(offset) is not int or offset < 0 or offset > 0xFFFFFFFFFFFFFFFF):
+                fail("stage function diagnostic offset is invalid")
+        resource_plan = check_stage_resource_plan(function.get("resourcePlan"), stage_passes)
+        if function["disposition"] == "RetainedOriginal":
+            if (fallback_policy != "skip-insufficient-register-resources"
+                    or outcome != "PassUnsupported"
+                    or not attempted_passes
+                    or resource_plan is None
+                    or resource_plan["sufficient"]
+                    or len(diagnostics) != 1):
+                fail("retained-original function does not bind the opt-in insufficient resource plan")
+            diagnostic = diagnostics[0]
+            if (diagnostic.get("severity") != "Error"
+                    or diagnostic.get("code") != "FunctionResourceUnavailable"
+                    or diagnostic.get("offset") != function["address"]
+                    or diagnostic.get("message") != resource_plan["failureReason"]):
+                fail("retained-original function diagnostic does not match its resource-plan provenance")
         disposition_counts[function["disposition"]] += 1
 
     if (counts["transformedFunctionCount"] != disposition_counts["Transformed"]
@@ -507,6 +537,9 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
             or counts["failedFunctionCount"] != disposition_counts["Failed"]
             or counts["attemptedFunctionCount"] != sum(disposition_counts.values())):
         fail("stage disposition counts do not match function records")
+
+    if stage["status"] == "passed" and len(functions) < requested:
+        fail("passed stage has fewer function records than requested coverage")
 
     pass_coverage = coverage.get("passes")
     if not isinstance(pass_coverage, list) or len(pass_coverage) != len(passes):
@@ -546,6 +579,60 @@ def check_stage_coverage(stage: dict[str, Any]) -> None:
         fail("failed stage has successful coverage without a publication failure")
     elif status not in {"none", "failed", "complete", "partial"}:
         fail("failed stage has an unsupported coverage status")
+
+
+def check_stage_resource_plan(resource_plan: Any, stage_passes: list[str]) -> dict[str, Any] | None:
+    if resource_plan is None:
+        return None
+    if not isinstance(resource_plan, dict):
+        fail("stage function resource plan is malformed")
+    register_fields = ("usedGeneralRegisters", "reservedGeneralRegisters", "availableScratchRegisters")
+    registers: dict[str, list[int]] = {}
+    for field in register_fields:
+        values = resource_plan.get(field)
+        if (not isinstance(values, list) or len(values) > 31
+                or any(type(value) is not int or value < 0 or value > 30 for value in values)
+                or len(set(values)) != len(values)
+                or values != sorted(values)):
+            fail("stage function resource-plan registers are malformed")
+        registers[field] = values
+
+    pressure = resource_plan.get("pressure")
+    sufficient = resource_plan.get("sufficient")
+    failure_reason = resource_plan.get("failureReason")
+    used = registers["usedGeneralRegisters"]
+    reserved = registers["reservedGeneralRegisters"]
+    available = registers["availableScratchRegisters"]
+    if (type(pressure) is not int or pressure < 0 or pressure > 31 or pressure != len(used)
+            or type(sufficient) is not bool
+            or (failure_reason is not None and (
+                not isinstance(failure_reason, str) or not failure_reason
+                or len(failure_reason.encode("utf-8")) > 4096))):
+        fail("stage function resource-plan result is malformed")
+
+    flattening = "control-flow-flattening" in stage_passes
+    permutation = "register-permutation" in stage_passes
+    expected_reserved = [18]
+    if flattening or permutation:
+        expected_reserved.append(16)
+    if flattening and permutation:
+        expected_reserved.append(17)
+    expected_reserved.sort()
+    expected_available = [register for register in range(31) if register not in used and register not in reserved]
+    if reserved != expected_reserved or available != expected_available:
+        fail("stage function resource-plan register sets are inconsistent")
+
+    conflicts = sorted(set(used).intersection(reserved))
+    if conflicts:
+        expected_failure = "Reserved AArch64 register(s) are used by the selected function: "
+        expected_failure += ", ".join(f"x{register}" for register in conflicts) + "."
+    elif permutation and (9 not in used or 10 not in used):
+        expected_failure = "Register permutation requires both x9 and x10 to carry function values."
+    else:
+        expected_failure = None
+    if sufficient is not (expected_failure is None) or failure_reason != expected_failure:
+        fail("stage function resource-plan result does not match its register evidence")
+    return resource_plan
 
 
 def check_success(root: Path, stage: dict) -> None:
