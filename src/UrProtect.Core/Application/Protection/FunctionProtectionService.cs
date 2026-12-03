@@ -120,6 +120,16 @@ public sealed record FunctionProtectionCoverage(
     int FailedFunctionCount,
     IReadOnlyList<FunctionProtectionPassCoverage> Passes)
 {
+    public static int CountUniqueSelectedFunctions(IEnumerable<FunctionProtectionFunctionResult> functions)
+    {
+        ArgumentNullException.ThrowIfNull(functions);
+        return functions
+            .Where(function => function.Selected)
+            .Select(function => (function.Function.Table, function.Function.TableIndex))
+            .Distinct()
+            .Count();
+    }
+
     public static FunctionProtectionCoverage Create(
         int requestedFunctionCount,
         IReadOnlyList<ProtectionPass> requestedPasses,

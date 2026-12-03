@@ -312,7 +312,7 @@ public static class ProductReportFactory
             Selectors = options.Selectors.Select(selector => selector.ToDisplayString()).ToArray(),
             FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(options.FallbackPolicy),
             Coverage = FunctionProtectionCoverage.Create(
-                options.Selectors.Count,
+                FunctionProtectionCoverage.CountUniqueSelectedFunctions(result.Functions),
                 options.Passes,
                 result.Functions,
                 result.OutputBytes is not null),

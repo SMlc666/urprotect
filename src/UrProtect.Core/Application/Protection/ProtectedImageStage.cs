@@ -18,6 +18,24 @@ public sealed record ProtectedImageStageDiagnostic(
         new(diagnostic.Severity.ToString(), diagnostic.Code.ToString(), diagnostic.Message, diagnostic.Offset);
 }
 
+public sealed record ProtectedImageStageResourcePlan(
+    IReadOnlyList<int> UsedGeneralRegisters,
+    IReadOnlyList<int> ReservedGeneralRegisters,
+    IReadOnlyList<int> AvailableScratchRegisters,
+    int Pressure,
+    bool Sufficient,
+    string? FailureReason)
+{
+    public static ProtectedImageStageResourcePlan From(Aarch64RegisterResourcePlan resourcePlan) =>
+        new(
+            resourcePlan.UsedGeneralRegisters.Select(register => (int)register).ToArray(),
+            resourcePlan.ReservedGeneralRegisters.Select(register => (int)register).ToArray(),
+            resourcePlan.AvailableScratchRegisters.Select(register => (int)register).ToArray(),
+            resourcePlan.Pressure,
+            resourcePlan.IsSufficient,
+            resourcePlan.FailureReason);
+}
+
 public sealed record ProtectedImageStageFunctionRecord(
     string Name,
     string Table,
@@ -30,10 +48,13 @@ public sealed record ProtectedImageStageFunctionRecord(
     string? Outcome,
     IReadOnlyList<ProtectedImageStageDiagnostic> Diagnostics)
 {
+    public ProtectedImageStageResourcePlan? ResourcePlan { get; init; }
+
     public static ProtectedImageStageFunctionRecord From(
         FunctionProtectionFunctionResult function,
-        int maximumDiagnostics = ProtectedImageStageLimits.MaximumDiagnostics) =>
-        new(
+        int maximumDiagnostics = ProtectedImageStageLimits.MaximumDiagnostics)
+    {
+        var record = new ProtectedImageStageFunctionRecord(
             BoundDisplayName(function.Function.Name),
             function.Function.IsDynamic ? "dynsym" : "symtab",
             function.Function.TableIndex,
@@ -46,6 +67,10 @@ public sealed record ProtectedImageStageFunctionRecord(
             function.Diagnostics.Take(maximumDiagnostics)
                 .Select(ProtectedImageStageDiagnostic.From)
                 .ToArray());
+        return function.ResourcePlan is null
+            ? record
+            : record with { ResourcePlan = ProtectedImageStageResourcePlan.From(function.ResourcePlan) };
+    }
 
     private static string BoundDisplayName(string name)
     {
@@ -200,7 +225,7 @@ public sealed record ProtectedImageStageRecord(
             FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(fallbackPolicy),
             Coverage = coverage ?? new FunctionProtectionCoverage(
                 FunctionProtectionCoverageStatus.Failed,
-                selectors.Count,
+                FunctionProtectionCoverage.CountUniqueSelectedFunctions(functions ?? Array.Empty<FunctionProtectionFunctionResult>()),
                 0,
                 0,
                 0,
@@ -358,7 +383,8 @@ public sealed record ProtectedImageStageRecord(
                 or FunctionProtectionCoverageStatus.Partial
                 or FunctionProtectionCoverageStatus.None
                 or FunctionProtectionCoverageStatus.Failed)
-            || Coverage.RequestedFunctionCount != Selectors.Count
+            || Coverage.RequestedFunctionCount < 0
+            || Coverage.RequestedFunctionCount > Selectors.Count
             || Coverage.AttemptedFunctionCount < 0
             || Coverage.AttemptedFunctionCount > Coverage.RequestedFunctionCount
             || Coverage.TransformedFunctionCount < 0
@@ -396,6 +422,7 @@ public sealed record ProtectedImageStageRecord(
             [FunctionProtectionDisposition.Failed.ToString()] = 0,
         };
         var functionDiagnosticCount = 0;
+        var functionIdentities = new HashSet<(string Table, uint TableIndex)>();
         foreach (var function in Functions)
         {
             valid &= ValidateBoundedString(function.Name, ProtectedImageStageLimits.MaximumIdentityBytes, "function name", diagnostics);
@@ -417,6 +444,12 @@ public sealed record ProtectedImageStageRecord(
                 diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage function pass or disposition data is inconsistent.");
                 valid = false;
                 continue;
+            }
+
+            if (!functionIdentities.Add((function.Table, function.TableIndex)))
+            {
+                diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage contains a duplicate function identity.");
+                valid = false;
             }
 
             dispositionCounts[function.Disposition]++;
@@ -445,15 +478,23 @@ public sealed record ProtectedImageStageRecord(
                 valid &= ValidateBoundedString(diagnostic.Severity, ProtectedImageStageLimits.MaximumIdentityBytes, "function diagnostic severity", diagnostics);
             }
 
+            valid &= ValidateResourcePlan(function.ResourcePlan, diagnostics);
+
             if (function.Disposition == FunctionProtectionDisposition.RetainedOriginal.ToString()
                 && (FallbackPolicy != "skip-insufficient-register-resources"
                     || function.Outcome != FunctionProtectionOutcome.PassUnsupported.ToString()
-                    || !function.Diagnostics.Any(diagnostic =>
-                        diagnostic.Code == DiagnosticCode.FunctionResourceUnavailable.ToString())))
+                    || function.AttemptedPasses.Count == 0
+                    || function.ResourcePlan is null
+                    || function.ResourcePlan.Sufficient
+                    || function.Diagnostics.Count != 1
+                    || function.Diagnostics[0].Severity != DiagnosticSeverity.Error.ToString()
+                    || function.Diagnostics[0].Code != DiagnosticCode.FunctionResourceUnavailable.ToString()
+                    || function.Diagnostics[0].Offset != function.Address
+                    || function.ResourcePlan.FailureReason != function.Diagnostics[0].Message))
             {
                 diagnostics.Error(
                     DiagnosticCode.ProtectedImageMalformed,
-                    "A retained-original function must bind the opt-in resource policy and its resource diagnostic.");
+                    "A retained-original function must bind the opt-in insufficient resource plan and its exact diagnostic.");
                 valid = false;
             }
         }
@@ -469,9 +510,10 @@ public sealed record ProtectedImageStageRecord(
                 || Coverage.TransformedFunctionCount != dispositionCounts[FunctionProtectionDisposition.Transformed.ToString()]
                 || Coverage.SkippedFunctionCount != dispositionCounts[FunctionProtectionDisposition.RetainedOriginal.ToString()]
                 || Coverage.FailedFunctionCount != dispositionCounts[FunctionProtectionDisposition.Failed.ToString()]
+                || (IsPassed && Functions.Count < Coverage.RequestedFunctionCount)
                 || Coverage.Passes is null
                 || Coverage.Passes.Any(pass => !Passes.Contains(pass.Pass, StringComparer.Ordinal)
-                    || pass.RequestedFunctionCount != Selectors.Count
+                    || pass.RequestedFunctionCount != Coverage.RequestedFunctionCount
                     || pass.AttemptedFunctionCount != Functions.Count(function =>
                         function.AttemptedPasses.Contains(pass.Pass, StringComparer.Ordinal))
                     || pass.AppliedFunctionCount != Functions.Count(function =>
@@ -500,6 +542,98 @@ public sealed record ProtectedImageStageRecord(
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageRoleMismatch, "A failed Protected Image stage cannot claim successful function coverage before publication failure.");
             valid = false;
+        }
+
+        return valid;
+    }
+
+    private bool ValidateResourcePlan(
+        ProtectedImageStageResourcePlan? resourcePlan,
+        DiagnosticBag diagnostics)
+    {
+        if (resourcePlan is null)
+        {
+            return true;
+        }
+
+        var valid = true;
+        var registerLists = new[]
+        {
+            resourcePlan.UsedGeneralRegisters,
+            resourcePlan.ReservedGeneralRegisters,
+            resourcePlan.AvailableScratchRegisters,
+        };
+        if (registerLists.Any(registers => registers is null
+                || registers.Count > 31
+                || registers.Any(register => register is < 0 or > 30)
+                || registers.Distinct().Count() != registers.Count
+                || !registers.SequenceEqual(registers.OrderBy(register => register))))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage resource-plan registers are malformed.");
+            valid = false;
+        }
+
+        if (!valid)
+        {
+            return false;
+        }
+
+        if (resourcePlan.Pressure is < 0 or > 31
+            || resourcePlan.Pressure != resourcePlan.UsedGeneralRegisters.Count)
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage resource-plan pressure is inconsistent.");
+            valid = false;
+        }
+
+        var expectsFlattening = Passes.Contains("control-flow-flattening", StringComparer.Ordinal);
+        var expectsPermutation = Passes.Contains("register-permutation", StringComparer.Ordinal);
+        var expectedReservedRegisters = new List<int> { 18 };
+        if (expectsFlattening || expectsPermutation)
+        {
+            expectedReservedRegisters.Add(16);
+        }
+
+        if (expectsFlattening && expectsPermutation)
+        {
+            expectedReservedRegisters.Add(17);
+        }
+
+        expectedReservedRegisters.Sort();
+        var expectedAvailableRegisters = Enumerable.Range(0, 31)
+            .Where(register => !resourcePlan.UsedGeneralRegisters.Contains(register)
+                && !resourcePlan.ReservedGeneralRegisters.Contains(register))
+            .ToArray();
+        if (!resourcePlan.ReservedGeneralRegisters.SequenceEqual(expectedReservedRegisters)
+            || !resourcePlan.AvailableScratchRegisters.SequenceEqual(expectedAvailableRegisters))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage resource-plan register sets are inconsistent.");
+            valid = false;
+        }
+
+        var conflicts = resourcePlan.UsedGeneralRegisters
+            .Intersect(resourcePlan.ReservedGeneralRegisters)
+            .OrderBy(register => register)
+            .ToArray();
+        string? expectedFailureReason = conflicts.Length > 0
+            ? $"Reserved AArch64 register(s) are used by the selected function: {string.Join(", ", conflicts.Select(register => $"x{register}"))}."
+            : expectsPermutation
+                && (!resourcePlan.UsedGeneralRegisters.Contains(9) || !resourcePlan.UsedGeneralRegisters.Contains(10))
+                ? "Register permutation requires both x9 and x10 to carry function values."
+                : null;
+        if (resourcePlan.Sufficient != (expectedFailureReason is null)
+            || !string.Equals(resourcePlan.FailureReason, expectedFailureReason, StringComparison.Ordinal))
+        {
+            diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage resource-plan result does not match its register evidence.");
+            valid = false;
+        }
+
+        if (resourcePlan.FailureReason is not null)
+        {
+            valid &= ValidateBoundedString(
+                resourcePlan.FailureReason,
+                ProtectedImageStageLimits.MaximumDiagnosticMessageBytes,
+                "resource-plan failure reason",
+                diagnostics);
         }
 
         return valid;

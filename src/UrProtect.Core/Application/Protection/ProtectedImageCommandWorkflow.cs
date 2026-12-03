@@ -119,7 +119,7 @@ public static class ProtectedImageCommandWorkflow
             producerOptions);
         var transformedCount = emission.Functions.Count(function => function.Transformed);
         var coverage = FunctionProtectionCoverage.Create(
-            request.Functions.Count,
+            FunctionProtectionCoverage.CountUniqueSelectedFunctions(emission.Functions),
             request.Passes,
             emission.Functions,
             outputAvailable: emission.IsSuccess);
@@ -260,7 +260,7 @@ public static class ProtectedImageCommandWorkflow
             emissionDurationMilliseconds,
             request.FallbackPolicy,
             coverage ?? FunctionProtectionCoverage.Create(
-                request.Functions.Count,
+                FunctionProtectionCoverage.CountUniqueSelectedFunctions(functions ?? Array.Empty<FunctionProtectionFunctionResult>()),
                 request.Passes,
                 functions ?? Array.Empty<FunctionProtectionFunctionResult>(),
                 outputAvailable),

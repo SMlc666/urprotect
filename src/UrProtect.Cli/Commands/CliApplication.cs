@@ -293,7 +293,7 @@ public sealed class CliApplication
                 Selectors = options.Functions.Select(selector => selector.ToDisplayString()).ToArray(),
                 FallbackPolicy = FunctionProtectionFallbackPolicyOrdering.Describe(options.FallbackPolicy),
                 Coverage = FunctionProtectionCoverage.Create(
-                    options.Functions.Count,
+                    0,
                     options.Passes,
                     Array.Empty<FunctionProtectionFunctionResult>(),
                     outputAvailable: false),
