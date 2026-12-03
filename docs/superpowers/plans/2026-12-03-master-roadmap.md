@@ -59,7 +59,7 @@ Coordinate changes to shared CI, runtime identity helpers, and registries when p
 
 **DECIDED FOR SLICE 2 (confirmed by managed/hosted verification):** Admit only `FunctionResourceUnavailable` emitted by the insufficient register-resource plan after complete function analysis. The earlier range validator can emit the same code, but classifies it as `InvalidInput` and remains a hard stop. The opt-in surface is `--skip-insufficient-register-resources` on `protect` and `protect-image`. Direct `protect` keeps report schema v1 and adds `fallbackPolicy`, per-function attempted/applied passes, disposition and diagnostics, plus aggregate coverage. New Protected Image producer stages use schema v2 for those records while checkers retain v1 compatibility. A published mixed result returns exit 0 with `Success=true` and `coverage.status=partial`; an all-skipped request returns validation failure with `coverage.status=none` and publishes no artifact or role. These results carry no production-eligibility or protection credit for skipped functions. The director's .NET and evidence runs verified the implementation (CNB oracle and hosted CI, above); this phase is closed.
 
-## Phase 2 — RFC #28 slice 3, independent validation on unmodified inputs
+## Phase 2 — RFC #28 slice 3, independent validation on unmodified inputs · [Scale plan](./2026-12-04-phase-2-independent-validation-scale-plan.md)
 
 **Objective** Measure actual function-level protection and independently validate eligible candidates on ordinary AArch64 ELFs.
 
@@ -81,9 +81,9 @@ Coordinate changes to shared CI, runtime identity helpers, and registries when p
 
 **DECIDED** Reuse existing infrastructure and measure unmodified inputs. Preserve the compatibility-only evaluator and the medium-tier limit from phase 1. [Issue #28](https://github.com/SMlc666/urprotect/issues/28) · [Staged RFC plan](./2026-12-03-rfc28-evidence-driven-protection.md) · [Compatibility evidence policy](../../compatibility-evidence-policy.md)
 
-**STILL OPEN** Exact pilot and expansion rows, applicable behavior per row, time and artifact budget within the existing lanes, and the separate release criteria and approval. Set these from measured pilot cost and evidence.
+**DECIDED SCALE MECHANISM — [Phase 2 plan](./2026-12-04-phase-2-independent-validation-scale-plan.md#runtime-and-artifact-budget).** The full set remains 100 real-sample project inputs and 100 checker-validated per-input reports on PR, nightly, and release; each of the five expansion dimensions targets 100 observations. Run the work through the existing `real-sample-matrix` lane, whose current hard limits include a 90-minute job and four workers; the plan records the per-command, source-archive, and retained-file bounds. The aggregate artifact upload has no configured byte ceiling. The pilot must publish measured per-row elapsed time and sanitized evidence bytes by tier, then ratify the exact numeric per-row runtime, per-row artifact, and aggregate artifact budgets in the plan before the runtime expansion tranches begin. The runtime split remains 78 glibc / 21 musl / 1 Bionic, and producer annotations group to 95 GCC-family / 3 Go / 1 Rust / 1 Clang. Optimization level and source language are recorded only when evidenced; the current registry has no optimization-level field and its GCC labels do not prove C-only sources. The concrete pilot project/member rows and control-flow-flattening pass are in the plan. Exact selectors are a named CI-only blocker because the project selector map is empty and the raw member symbols are not checked in. Release criteria remain **PROPOSED** for user ratification.
 
-## Phase 3 — TLS runtime tuples
+## Phase 3 — TLS runtime tuples · [Scale plan](./2026-12-04-phase-3-tls-runtime-tuples-scale-plan.md)
 
 **Objective** Establish independent transformed TLS behavior for applicable model, profile, runtime and lifecycle tuples.
 
@@ -104,9 +104,9 @@ Coordinate changes to shared CI, runtime identity helpers, and registries when p
 
 **DECIDED** Tuple-specific promotion, four current glibc promotions, outer worker inapplicability, and current glibc-only thread-lifetime capability. [TLS registry](../../../fixtures/tls-runtime-matrix.json) · [Runtime compatibility](../../engineering/specs/backend/runtime-compatibility.md)
 
-**STILL OPEN** First viable musl/Bionic model and pinned cell, precise outer/local-exec witness, and which further worker/model combinations can meet the runtime contract. Determine applicability and coverage with actual baseline and transformed execution. Record scope changes explicitly.
+**DECIDED SCALE — [Phase 3 plan](./2026-12-04-phase-3-tls-runtime-tuples-scale-plan.md).** The complete registry is 60 rows (5 models × 2 profiles × 3 runtimes × 2 lifecycles). The full declared target is 45 transformed rows independently validated, 15 outer-worker rows ruled not-applicable by profile, and 0 remaining. Current state is 4 promoted rows, 15 profile-inapplicable outer-worker rows, and 41 open rows. The plan assigns all 60 exact IDs to replay, glibc, pinned musl/Bionic initial-exec pilots, remaining runtime models, and worker lifecycle slices. Preserving current worker limits would remove 13 declared worker rows; that alternative is **PROPOSED** and needs user ratification.
 
-## Phase 4 — CFI/unwind tuples
+## Phase 4 — CFI/unwind tuples · [Scale plan](./2026-12-04-phase-4-cfi-unwind-tuples-scale-plan.md)
 
 **Objective** Extend bounded CFI acceptance for transformed code and verify unwind behavior on each claimed runtime/profile.
 
@@ -127,7 +127,7 @@ Coordinate changes to shared CI, runtime identity helpers, and registries when p
 
 **DECIDED** Preserve the bounded parser/layout and malformed rollback contracts. The glibc HostContext evidence binds only its registered row. New runtimes must have their own toolchain, loader, unwind and negative evidence. [Fixture registry](../../../fixtures/manifest.json) · [Parent plan](./2026-10-24-unify-elf-protection-infrastructure.md#required-evidence-and-scope-rules)
 
-**STILL OPEN** Exact recoverable malformed families, generated-code and profile cases in the next slice, pinned musl/Bionic C++ toolchains and unwinder packages, and applicable signal/cancellation behavior for each. Settle from bounded source fixtures and actual native baselines.
+**DECIDED SCALE — [Phase 4 plan](./2026-12-04-phase-4-cfi-unwind-tuples-scale-plan.md).** The plan defines 18 behavior rows (3 runtimes × 2 profiles × transformed-backtrace, signal-unwind, and cancellation-unwind). One glibc HostContext composite row is currently registered validated; 17 rows remain. The end-state target is 18 validated, 0 ruled inapplicable, and 0 remaining, each with a nearest malformed rollback negative. The plan inventories seven rejection families from the parser/rewriter and makes musl/Bionic C++ ABI and unwinder qualification its own slice before native row promotion.
 
 ## Phase 5 — README image workflow
 
