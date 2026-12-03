@@ -14,11 +14,187 @@ namespace UrProtect.Core.Tests.Integration;
 public sealed class SharedJumpTableOwnerWorkflowTests
 {
     private const string FixturePath = "Fixtures/SharedJumpTable/liburp-shared-jump-table.so";
+    private const string MultiConsumerFixturePath = "Fixtures/SharedJumpTable/liburp-shared-jump-table-multi-consumer.so";
     private const string UnitId = "shared-jump-table.owner-section.glibc.host-context-entry";
     private const string ProducerId = "gcc-aarch64-shared-jump-table-fixture";
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void MultipleAdditionalConsumersAndRepeatedSitesAreRetainedInDeterministicOrder()
+    {
+        var source = ReadMultiConsumerSource();
+        var scenario = CreateScenario(source);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var table = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        var owners = table.OwnerReferences;
+
+        Assert.Equal(SemanticJumpTableOwnership.Shared, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.NotEqual(SemanticJumpTableOwnership.SelectedFunctionPrivate, table.Ownership);
+        Assert.Equal(8, owners.Count);
+        Assert.Equal(owners.OrderBy(owner => owner.InstructionAddress), owners);
+        Assert.Equal(3, owners.Select(owner => owner.OwnerFunctionStart).Distinct().Count());
+        Assert.Equal(2, owners.Where(owner => !owner.IsSelectedFunction)
+            .Select(owner => owner.OwnerFunctionStart)
+            .Distinct()
+            .Count());
+
+        var repeatedOwner = Assert.Single(
+            owners.Where(owner => !owner.IsSelectedFunction)
+                .GroupBy(owner => owner.OwnerFunctionStart),
+            group => group.Count() == 4);
+        Assert.Equal(2, repeatedOwner.Count(owner => owner.RelocationType is
+            ElfConstants.RArm64AdrPrelPgHi21 or ElfConstants.RArm64AdrPrelPgHi21Nc));
+        Assert.Equal(2, repeatedOwner.Count(owner =>
+            owner.RelocationType == ElfConstants.RArm64AddAbsLo12Nc));
+
+        AssertClonePreservesSourceAndRetargetsSelectedReference(scenario, image, snapshot);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RepeatedVerifiedSitesStillProveSharedWhenAnotherConsumerReadIsMalformed()
+    {
+        var source = ReadMultiConsumerSource();
+        var malformedSource = WriteFunctionInstruction(
+            source,
+            "urp_observer_two",
+            2 * sizeof(uint),
+            0xD503201F);
+        var scenario = CreateScenario(malformedSource);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var table = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+
+        Assert.Equal(SemanticJumpTableOwnership.Shared, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.NotEqual(SemanticJumpTableOwnership.SelectedFunctionPrivate, table.Ownership);
+        Assert.Equal(8, table.OwnerReferences.Count);
+
+        AssertClonePreservesSourceAndRetargetsSelectedReference(scenario, image, snapshot);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void MalformedEarlierOwnerDoesNotPreventLaterVerifiedConsumerFromProvingShared()
+    {
+        var source = ReadMultiConsumerSource();
+        var malformedEarlierOwner = WriteFunctionInstruction(
+            WriteFunctionInstruction(source, "urp_observer", sizeof(uint) * 2, 0xD503201F),
+            "urp_observer",
+            sizeof(uint) * 5,
+            0xD503201F);
+        var scenario = CreateScenario(malformedEarlierOwner);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var table = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+
+        Assert.Equal(SemanticJumpTableOwnership.Shared, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.NotEqual(SemanticJumpTableOwnership.SelectedFunctionPrivate, table.Ownership);
+        Assert.Equal(8, table.OwnerReferences.Count);
+        AssertClonePreservesSourceAndRetargetsSelectedReference(scenario, image, snapshot);
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationRejectsOmittedAdditionalOwnerAfterSnapshotReencoding()
+    {
+        var scenario = CreateScenario(ReadMultiConsumerSource());
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var original = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        var omittedOwnerRows = original.OwnerReferences.Where(owner =>
+            !owner.IsSelectedFunction && owner.OwnerFunctionName == "urp_observer_two").ToArray();
+        Assert.Equal(2, omittedOwnerRows.Length);
+        var forgedTable = CopyTable(original, original.OwnerReferences.Where(owner =>
+            owner.OwnerFunctionName != "urp_observer_two"));
+        var forgedArtifact = EncodeWithTable(scenario, image, snapshot, forgedTable);
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            forgedArtifact,
+            scenario.RehydrationOptions);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanSnapshotMalformed
+            && diagnostic.Message.Contains("rederived jump-table ownership", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationRejectsDuplicatedAdditionalOwnerAfterSnapshotReencoding()
+    {
+        var scenario = CreateScenario(ReadMultiConsumerSource());
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var original = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        var duplicatedOwnerRows = original.OwnerReferences.Where(owner =>
+            !owner.IsSelectedFunction && owner.OwnerFunctionName == "urp_observer_two").ToArray();
+        Assert.Equal(2, duplicatedOwnerRows.Length);
+        var forgedTable = CopyTable(original, original.OwnerReferences.Concat(duplicatedOwnerRows));
+        var forgedArtifact = EncodeWithTable(scenario, image, snapshot, forgedTable);
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            forgedArtifact,
+            scenario.RehydrationOptions);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanSnapshotMalformed
+            && diagnostic.Message.Contains("rederived jump-table ownership", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void PartialRepeatedOwnerReadAndOtherConsumerMalformedRemainAmbiguous()
+    {
+        var source = ReadMultiConsumerSource();
+        var malformedSource = WriteFunctionInstruction(
+            WriteFunctionInstruction(
+                source,
+                "urp_observer",
+                sizeof(uint) * 5,
+                0xD503201F),
+            "urp_observer_two",
+            sizeof(uint) * 2,
+            0xD503201F);
+        var scenario = CreateScenario(malformedSource);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var table = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.NotEqual(SemanticJumpTableOwnership.Shared, table.Ownership);
+        Assert.NotEqual(SemanticJumpTableOwnership.SelectedFunctionPrivate, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.Equal(8, table.OwnerReferences.Count);
+
+        AssertClonePreservesSourceAndRetargetsSelectedReference(scenario, image, snapshot);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void OwnerReferenceOverflowFailsClosedWithoutTruncatingEvidence()
+    {
+        var source = WithOwnerReferenceOverflow(ReadMultiConsumerSource());
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_entry");
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("owner-reference limit of 1024", StringComparison.Ordinal));
+    }
 
     [Fact]
     [Trait("Category", "Protect")]
@@ -104,6 +280,206 @@ public sealed class SharedJumpTableOwnerWorkflowTests
     }
 
     [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerRelocationsWithoutLdrswReadRemainAmbiguousAndUseReadOnlyClone()
+    {
+        var source = ReadSource();
+        var ldrsw = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var mutatedSource = WriteObserverInstruction(source, ldrsw, 0xD503201F);
+
+        AssertUnselectedObserverDoesNotProveShared(mutatedSource);
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerLdrswWithDifferentBaseRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var ldrsw = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var memory = Assert.Single(ldrsw.Instruction.Operands, operand => operand.Memory is not null).Memory!;
+        Assert.Equal(1, memory.Base.Index);
+        var wrongBase = (ldrsw.Encoding & ~(0x1Fu << 5)) | (9u << 5);
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, ldrsw, wrongBase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerLdrswWithSignedIndexRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var ldrsw = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var memory = Assert.Single(ldrsw.Instruction.Operands, operand => operand.Memory is not null).Memory!;
+        Assert.Equal("Uxtw", memory.IndexModifierKind);
+        Assert.Equal(2, memory.IndexModifierAmount);
+        var wrongIndexForm = ldrsw.Encoding | (1u << 15);
+        var decoded = new AsmStoneAdapter().Decode(wrongIndexForm, ldrsw.Address);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("Sxtw", Assert.Single(
+            decoded.Instruction!.Operands,
+            operand => operand.Memory is not null).Memory!.IndexModifierKind);
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, ldrsw, wrongIndexForm));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerLdrshWithWrongElementWidthRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var ldrsw = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var wrongWidth = (ldrsw.Encoding & ~((0b11u << 30) | (0b11u << 22)))
+            | (0b01u << 30)
+            | (0b11u << 22);
+        var decoded = new AsmStoneAdapter().Decode(wrongWidth, ldrsw.Address);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("ldrsh", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(sizeof(short), Assert.Single(
+            decoded.Instruction.Operands,
+            operand => operand.Memory is not null).Memory!.AccessSize);
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, ldrsw, wrongWidth));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerWithNonAdjacentRelocationSitesRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var observer = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_observer");
+        var pageRelocation = Assert.Single(parsed.File.SectionRelocations, row =>
+            row.Symbol?.Name == "urp_shared_jump_table"
+            && row.Relocation.Type is ElfConstants.RArm64AdrPrelPgHi21 or ElfConstants.RArm64AdrPrelPgHi21Nc
+            && row.Relocation.Offset >= observer.Value
+            && row.Relocation.Offset - observer.Value < observer.Size);
+        var addRelocation = Assert.Single(parsed.File.SectionRelocations, row =>
+            row.Symbol?.Name == "urp_shared_jump_table"
+            && row.Relocation.Type == ElfConstants.RArm64AddAbsLo12Nc
+            && row.Relocation.Offset >= observer.Value
+            && row.Relocation.Offset - observer.Value < observer.Size);
+        var registerAdd = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("add", StringComparison.OrdinalIgnoreCase)
+            && instruction.Operands.All(operand => operand.Kind != Aarch64OperandKind.Immediate));
+        Assert.Equal(pageRelocation.Relocation.Offset + sizeof(uint), addRelocation.Relocation.Offset);
+        Assert.True(registerAdd.Address > pageRelocation.Relocation.Offset + sizeof(uint));
+        var relocationFileOffset = GetSectionRelocationFileOffset(parsed.File, addRelocation);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)relocationFileOffset), sizeof(ulong)),
+            registerAdd.Address);
+
+        AssertUnselectedObserverDoesNotProveShared(source);
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerAddResolvingToAnotherTableAddressRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var adrp = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("adrp", StringComparison.OrdinalIgnoreCase));
+        var add = FindObserverInstruction(source, instruction =>
+            instruction.Address == adrp.Address + sizeof(uint)
+            && instruction.Mnemonic.Equals("add", StringComparison.OrdinalIgnoreCase));
+        var immediate = (add.Encoding >> 10) & 0xFFF;
+        var wrongImmediate = immediate == 0xFFF ? immediate - 1 : immediate + 1;
+        var wrongAddressAdd = (add.Encoding & ~(0xFFFu << 10)) | (wrongImmediate << 10);
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, add, wrongAddressAdd));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerRelocatedAddWithWrongOpcodeRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var adrp = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("adrp", StringComparison.OrdinalIgnoreCase));
+        var add = FindObserverInstruction(source, instruction =>
+            instruction.Address == adrp.Address + sizeof(uint)
+            && instruction.Mnemonic.Equals("add", StringComparison.OrdinalIgnoreCase));
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, add, 0xD503201F));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void AdditionalOwnerAddWithDifferentInputRegisterRemainsAmbiguousAndUsesReadOnlyClone()
+    {
+        var source = ReadSource();
+        var adrp = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("adrp", StringComparison.OrdinalIgnoreCase));
+        var add = FindObserverInstruction(source, instruction =>
+            instruction.Address == adrp.Address + sizeof(uint)
+            && instruction.Mnemonic.Equals("add", StringComparison.OrdinalIgnoreCase));
+        var originalInputRegister = (add.Encoding >> 5) & 0x1F;
+        Assert.Equal(1u, originalInputRegister);
+        var wrongInputRegister = (add.Encoding & ~(0x1Fu << 5)) | (9u << 5);
+
+        AssertUnselectedObserverDoesNotProveShared(WriteObserverInstruction(source, add, wrongInputRegister));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationRejectsReencodedSharedUpgradeWithoutSourceTableRead()
+    {
+        var source = ReadSource();
+        var ldrsw = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var mutatedSource = WriteObserverInstruction(source, ldrsw, 0xD503201F);
+        var scenario = CreateScenario(mutatedSource);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var original = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        var forgedTable = CopyTable(
+            original,
+            original.OwnerReferences,
+            ownership: SemanticJumpTableOwnership.Shared);
+        var forgedArtifact = EncodeWithTable(scenario, image, snapshot, forgedTable);
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            forgedArtifact,
+            scenario.RehydrationOptions);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanSnapshotMalformed
+            && diagnostic.Message.Contains("rederived jump-table ownership or selected source reference differs", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationRejectsReencodedAmbiguousDowngradeWhenSourceTableReadIsProven()
+    {
+        var scenario = CreateScenario();
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var original = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        var forgedTable = CopyTable(
+            original,
+            original.OwnerReferences,
+            ownership: SemanticJumpTableOwnership.Ambiguous);
+        var forgedArtifact = EncodeWithTable(scenario, image, snapshot, forgedTable);
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            forgedArtifact,
+            scenario.RehydrationOptions);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanSnapshotMalformed
+            && diagnostic.Message.Contains("rederived jump-table ownership or selected source reference differs", StringComparison.Ordinal));
+    }
+
+    [Fact]
     [Trait("Category", "Protect")]
     public void PriorV4SharedOrdinalIsRejectedRatherThanReinterpreted()
     {
@@ -136,6 +512,83 @@ public sealed class SharedJumpTableOwnerWorkflowTests
 
         Assert.False(rejected.IsSuccess);
         Assert.Null(rejected.Snapshot);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void AdditionalOwnerWithoutUniqueExecutableFileMappingRemainsAmbiguous()
+    {
+        var source = ReadSource();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var observer = Assert.Single(file.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_observer");
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(observer.Value),
+            observer.Size,
+            out var observerFileOffset));
+
+        WriteExecutableLoadMapping(source, file, observer.Value, observerFileOffset.Value, observer.Size);
+
+        var duplicateParse = ElfParser.Parse(source);
+        Assert.True(duplicateParse.IsSuccess, string.Join(Environment.NewLine, duplicateParse.Diagnostics));
+        Assert.Equal(2, duplicateParse.File!.LoadMap.Segments.Count(segment => segment.IsExecutable
+            && segment.ContainsVirtualAddress(observer.Value, observer.Size)));
+        var selected = Assert.Single(duplicateParse.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_entry");
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.Equal(4, table.OwnerReferences.Count);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void AdditionalOwnerWithExecutableMappingOnlyAtLoadSiteRemainsAmbiguous()
+    {
+        var source = ReadSource();
+        var load = FindObserverInstruction(source, instruction =>
+            instruction.Mnemonic.Equals("ldrsw", StringComparison.OrdinalIgnoreCase));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var alternateFileOffset = checked(load.FileOffset + sizeof(uint));
+        Assert.True(alternateFileOffset <= (ulong)source.Length);
+        Assert.True(sizeof(uint) <= (ulong)source.Length - alternateFileOffset);
+        WriteExecutableLoadMapping(
+            source,
+            file,
+            load.Address,
+            alternateFileOffset,
+            sizeof(uint));
+
+        var duplicateParse = ElfParser.Parse(source);
+        Assert.True(duplicateParse.IsSuccess, string.Join(Environment.NewLine, duplicateParse.Diagnostics));
+        Assert.Equal(2, duplicateParse.File!.LoadMap.Segments.Count(segment => segment.IsExecutable
+            && segment.ContainsVirtualAddress(load.Address, sizeof(uint))));
+        var selected = Assert.Single(duplicateParse.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_entry");
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.Equal(4, table.OwnerReferences.Count);
     }
 
     [Fact]
@@ -510,6 +963,24 @@ public sealed class SharedJumpTableOwnerWorkflowTests
         Assert.Equal(scenario.Source.AsSpan(checked((int)observerOffset.Value), checked((int)observer.Size)).ToArray(),
             native.Bytes.AsSpan(checked((int)observerOffset.Value), checked((int)observer.Size)).ToArray());
 
+        var observersTwo = source.FunctionSymbols
+            .Where(function => function.Name == "urp_observer_two")
+            .DistinctBy(function => (function.Name, function.Value, function.Size, function.SectionIndex))
+            .ToArray();
+        foreach (var observerTwo in observersTwo)
+        {
+            Assert.True(source.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(observerTwo.Value),
+                observerTwo.Size,
+                out var observerTwoOffset));
+            Assert.Equal(scenario.Source.AsSpan(
+                    checked((int)observerTwoOffset.Value),
+                    checked((int)observerTwo.Size)).ToArray(),
+                native.Bytes.AsSpan(
+                    checked((int)observerTwoOffset.Value),
+                    checked((int)observerTwo.Size)).ToArray());
+        }
+
         var selected = Assert.Single(source.FunctionSymbols, function =>
             function.IsDynamic && function.Name == "urp_entry");
         var region = Assert.Single(image.Operations.OfType<ProtectedImageEmitRegion>(), candidate =>
@@ -598,7 +1069,8 @@ public sealed class SharedJumpTableOwnerWorkflowTests
     private static SemanticJumpTableExtension CopyTable(
         SemanticJumpTableExtension table,
         IEnumerable<Aarch64JumpTableOwnerReference> owners,
-        IEnumerable<Aarch64JumpTableReferenceProducer>? producers = null) =>
+        IEnumerable<Aarch64JumpTableReferenceProducer>? producers = null,
+        SemanticJumpTableOwnership? ownership = null) =>
         new(
             table.TableIdentity,
             table.TableRange,
@@ -614,7 +1086,7 @@ public sealed class SharedJumpTableOwnerWorkflowTests
             table.LowerBound,
             table.UpperBound,
             table.DefaultTarget,
-            table.Ownership,
+            ownership ?? table.Ownership,
             table.RewritePolicy,
             table.OutputRange,
             table.Entries,
@@ -623,8 +1095,190 @@ public sealed class SharedJumpTableOwnerWorkflowTests
             owners,
             table.OwnerInventoryComplete);
 
+    private static void AssertUnselectedObserverDoesNotProveShared(byte[] source)
+    {
+        var scenario = CreateScenario(source);
+        var (image, snapshot) = DecodeSnapshot(scenario);
+        var table = Assert.Single(snapshot.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.Equal(4, table.OwnerReferences.Count);
+        Assert.Equal(2, table.OwnerReferences.Count(owner => owner.IsSelectedFunction));
+        Assert.Equal(2, table.OwnerReferences.Count(owner => !owner.IsSelectedFunction));
+
+        AssertClonePreservesSourceAndRetargetsSelectedReference(scenario, image, snapshot);
+    }
+
+    private static ObservedInstruction FindObserverInstruction(
+        byte[] source,
+        Func<Aarch64Instruction, bool> predicate)
+    {
+        ArgumentNullException.ThrowIfNull(predicate);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var observer = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_observer");
+        Assert.True(observer.Size > 0);
+        Assert.Equal(0UL, observer.Size % sizeof(uint));
+        var executableSegments = parsed.File.LoadMap.Segments
+            .Where(segment => segment.IsExecutable
+                && segment.ContainsVirtualAddress(observer.Value, observer.Size))
+            .ToArray();
+        var segment = Assert.Single(executableSegments);
+        var functionDelta = observer.Value - segment.VirtualAddress;
+        Assert.True(segment.FileOffset <= ulong.MaxValue - functionDelta);
+        var functionFileOffset = segment.FileOffset + functionDelta;
+        Assert.True(functionFileOffset <= (ulong)source.Length);
+        Assert.True(observer.Size <= (ulong)source.Length - functionFileOffset);
+
+        var decoder = new AsmStoneAdapter();
+        var matches = new List<ObservedInstruction>();
+        for (ulong offset = 0; offset < observer.Size; offset += sizeof(uint))
+        {
+            var fileOffset = checked(functionFileOffset + offset);
+            var address = checked(observer.Value + offset);
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                source.AsSpan(checked((int)fileOffset), sizeof(uint)));
+            var decoded = decoder.Decode(encoding, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            if (predicate(decoded.Instruction!))
+            {
+                matches.Add(new ObservedInstruction(address, fileOffset, encoding, decoded.Instruction!));
+            }
+        }
+
+        return Assert.Single(matches);
+    }
+
+    private static void WriteExecutableLoadMapping(
+        byte[] source,
+        ElfFile file,
+        ulong virtualAddress,
+        ulong fileOffset,
+        ulong size)
+    {
+        var headerOffset = checked(file.Header.ProgramHeaderOffset
+            + ((ulong)file.Header.ProgramHeaderCount - 1) * file.Header.ProgramHeaderEntrySize);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.Type), sizeof(uint)),
+            ElfConstants.PtLoad);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.Flags), sizeof(uint)),
+            ElfConstants.PfR | ElfConstants.PfX);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.FileOffset), sizeof(ulong)),
+            fileOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.VirtualAddress), sizeof(ulong)),
+            virtualAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.PhysicalAddress), sizeof(ulong)),
+            virtualAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.FileSize), sizeof(ulong)),
+            size);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.MemorySize), sizeof(ulong)),
+            size);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)headerOffset + ElfProgramHeaderOffsets.Alignment), sizeof(ulong)),
+            sizeof(uint));
+    }
+
+    private static byte[] WriteObserverInstruction(
+        byte[] source,
+        ObservedInstruction instruction,
+        uint encoding)
+    {
+        var result = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            result.AsSpan(checked((int)instruction.FileOffset), sizeof(uint)),
+            encoding);
+        return result;
+    }
+
+    private static byte[] WriteFunctionInstruction(
+        byte[] source,
+        string functionName,
+        ulong functionOffset,
+        uint encoding)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var function = Assert.Single(file.FunctionSymbols
+            .Where(candidate => candidate.Name == functionName)
+            .DistinctBy(candidate => (
+                candidate.Name,
+                candidate.Value,
+                candidate.Size,
+                candidate.SectionIndex)));
+        Assert.True(functionOffset <= function.Size);
+        Assert.True(sizeof(uint) <= function.Size - functionOffset);
+        var instructionAddress = checked(function.Value + functionOffset);
+        var executableSegments = file.LoadMap.Segments.Where(segment =>
+            segment.IsExecutable && segment.ContainsVirtualAddress(instructionAddress, sizeof(uint))).ToArray();
+        var segment = Assert.Single(executableSegments);
+        var delta = instructionAddress - segment.VirtualAddress;
+        Assert.True(segment.FileOffset <= ulong.MaxValue - delta);
+        var fileOffset = segment.FileOffset + delta;
+        Assert.True(fileOffset <= (ulong)source.Length);
+        Assert.True(sizeof(uint) <= (ulong)source.Length - fileOffset);
+
+        var result = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            result.AsSpan(checked((int)fileOffset), sizeof(uint)),
+            encoding);
+        return result;
+    }
+
+    private static byte[] WithOwnerReferenceOverflow(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.NotEmpty(file.SectionRelocations);
+        var relocation = file.SectionRelocations[0];
+        var section = file.SectionHeaders[relocation.RelocationSectionIndex];
+        Assert.Equal(8UL, section.Size / ElfConstants.RelaEntrySize64);
+        const int rows = SemanticPlanSnapshotLimits.MaximumJumpTableOwnerReferences + 1;
+        var relocationBytes = checked(rows * (int)ElfConstants.RelaEntrySize64);
+        var output = new byte[checked(source.Length + relocationBytes)];
+        source.CopyTo(output, 0);
+
+        var originalOffset = checked((int)section.Offset);
+        var originalSize = checked((int)section.Size);
+        var relocationOffset = source.Length;
+        source.AsSpan(originalOffset, originalSize).CopyTo(output.AsSpan(relocationOffset));
+        var lastRow = source.AsSpan(originalOffset + originalSize - (int)ElfConstants.RelaEntrySize64,
+            (int)ElfConstants.RelaEntrySize64).ToArray();
+        for (var index = checked((int)(section.Size / ElfConstants.RelaEntrySize64)); index < rows; index++)
+        {
+            lastRow.CopyTo(output.AsSpan(relocationOffset + index * (int)ElfConstants.RelaEntrySize64));
+        }
+
+        var sectionHeaderOffset = checked((int)file.Header.SectionHeaderOffset
+            + relocation.RelocationSectionIndex * file.Header.SectionHeaderEntrySize);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            output.AsSpan(sectionHeaderOffset + 24, sizeof(ulong)),
+            checked((ulong)relocationOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            output.AsSpan(sectionHeaderOffset + 32, sizeof(ulong)),
+            checked((ulong)relocationBytes));
+        return output;
+    }
+
+    private readonly record struct ObservedInstruction(
+        ulong Address,
+        ulong FileOffset,
+        uint Encoding,
+        Aarch64Instruction Instruction);
+
     private static byte[] ReadSource() =>
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+
+    private static byte[] ReadMultiConsumerSource() =>
+        File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, MultiConsumerFixturePath));
 
     private static Scenario CreateScenario(byte[]? sourceOverride = null)
     {

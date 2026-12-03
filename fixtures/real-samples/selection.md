@@ -13,9 +13,9 @@ Artifacts are public, versioned, and SHA-256 locked in `manifest.json` and `cand
 | New Alpine APK projects | 20 | Alpine v3.22 AArch64 APK/musl |
 | **Total** | **100** | **78 glibc / 21 musl / 1 bionic** |
 
-The Debian index lock is `2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`; the current signed Alpine AArch64 APKINDEX lock is `e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb`. It was retrieved from `https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`; the same index digest and repository root are used for musl runtime closure resolution. The 20 APK rows remain distinct upstream project identities and are not Alpine variants of an existing project.
+The Debian index lock is `2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`; the current signed Alpine AArch64 APKINDEX lock is `1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`. It was retrieved from `https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`; the same index digest and repository root are used for musl runtime closure resolution. The 20 APK rows remain distinct upstream project identities and are not Alpine variants of an existing project.
 
-The `alpine-libarchive` source row now uses the signed index's `libarchive-tools 3.8.10-r0` record (`C=Q1h09YexAZ0bqSAwneLYDp3lj46tQ=`; `S=693632`) and its SHA-256-locked APK. Its extracted `usr/bin/bsdtar` is 657,448 bytes with SHA-256 `265f3e0964973feb1dca883a109616b22a37f4745baf3b6ada4fda7be6bc3289` and build ID `36c1152ca47ef606893a2ac6d44306b8cb820df8`. The metadata refresh keeps the existing `accepted-and-runs` baseline and outer-wrapper policies; local inspection and closure assembly did not execute this target.
+The `alpine-libarchive` source row now uses the signed index's `libarchive-tools 3.8.11-r0` record (`C=Q1OpqtjdteXJX/8vfh7QMo/7e6dA8=`; `S=694095`) and its SHA-256-locked APK. Its extracted `usr/bin/bsdtar` is 657,448 bytes with SHA-256 `39a96688e55b8269dd19214343a8abf76286314e6f4ff6cf741b2d60ed0f324b` and build ID `1bfeaf6084ae0260b54e167b082034a804ab423a`. The metadata refresh keeps the existing `accepted-and-runs` baseline and outer-wrapper policies; local inspection and closure assembly did not execute this target.
 
 ## Runtime, source, and producer mix
 
@@ -128,7 +128,7 @@ The `alpine-libarchive` source row now uses the signed index's `libarchive-tools
 | `whois` | whois | debian bookworm arm64 package<br>`whois_5.5.17_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/whois` | `validated` |
 | `zip` | Info-ZIP Zip | debian bookworm arm64 package<br>`zip_3.0-13_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/zip` | `validated` |
 | `alpine-7zip` | 7-Zip | alpine v3.22 main aarch64 apk<br>`7zip-24.09-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/7z` | `validated` |
-| `alpine-apk-tools` | apk-tools | alpine v3.22 main aarch64 apk<br>`apk-tools-2.14.12-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `sbin/apk` | `validated` |
+| `alpine-apk-tools` | apk-tools | alpine v3.22 main aarch64 apk<br>`apk-tools-2.14.13-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `sbin/apk` | `validated` |
 | `alpine-bc` | GNU bc | alpine v3.22 main aarch64 apk<br>`bc-1.08.2-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/bc` | `validated` |
 | `alpine-diffutils` | GNU diffutils | alpine v3.22 main aarch64 apk<br>`diffutils-3.12-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/diff` | `validated` |
 | `alpine-dosfstools` | dosfstools | alpine v3.22 main aarch64 apk<br>`dosfstools-4.2-r2.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `sbin/fsck.fat` | `validated` |
@@ -136,16 +136,16 @@ The `alpine-libarchive` source row now uses the signed index's `libarchive-tools
 | `alpine-fish` | fish | alpine v3.22 main aarch64 apk<br>`fish-4.0.2-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/fish` | `validated` |
 | `alpine-fping` | fping | alpine v3.22 main aarch64 apk<br>`fping-5.3-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/sbin/fping` | `validated` |
 | `alpine-fsarchiver` | fsarchiver | alpine v3.22 main aarch64 apk<br>`fsarchiver-0.8.8-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/sbin/fsarchiver` | `validated` |
-| `alpine-libarchive` | libarchive | alpine v3.22 main aarch64 apk<br>`libarchive-tools-3.8.10-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/bsdtar` | `validated` |
+| `alpine-libarchive` | libarchive | alpine v3.22 main aarch64 apk<br>`libarchive-tools-3.8.11-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/bsdtar` | `validated` |
 | `alpine-mandoc` | mandoc | alpine v3.22 main aarch64 apk<br>`mandoc-1.14.6-r13.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/mandoc` | `validated` |
 | `alpine-mc` | Midnight Commander | alpine v3.22 main aarch64 apk<br>`mc-4.8.33-r2.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/mc` | `validated` |
 | `alpine-memcached` | memcached | alpine v3.22 main aarch64 apk<br>`memcached-1.6.32-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/memcached` | `validated` |
-| `alpine-openssh` | OpenSSH | alpine v3.22 main aarch64 apk<br>`openssh-client-default-10.0_p1-r10.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/ssh` | `validated` |
+| `alpine-openssh` | OpenSSH | alpine v3.22 main aarch64 apk<br>`openssh-client-default-10.0_p1-r11.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/ssh` | `validated` |
 | `alpine-parted` | GNU Parted | alpine v3.22 main aarch64 apk<br>`parted-3.6-r2.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/sbin/parted` | `validated` |
 | `alpine-patch` | GNU patch | alpine v3.22 main aarch64 apk<br>`patch-2.8-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/patch` | `validated` |
 | `alpine-patchelf` | patchelf | alpine v3.22 main aarch64 apk<br>`patchelf-0.18.0-r3.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/patchelf` | `validated` |
 | `alpine-dropbear` | Dropbear | alpine v3.22 main aarch64 apk<br>`dropbear-2025.88-r1.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/sbin/dropbear` | `validated` |
-| `alpine-zstd` | Zstandard | alpine v3.22 main aarch64 apk<br>`zstd-1.5.7-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/zstd` | `validated` |
+| `alpine-zstd` | Zstandard | alpine v3.22 main aarch64 apk<br>`zstd-1.6.0-r1.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/zstd` | `validated` |
 | `alpine-bluez` | BlueZ | alpine v3.22 main aarch64 apk<br>`bluez-deprecated-5.82-r0.apk` | `musl`<br>`/lib/ld-musl-aarch64.so.1` | `usr/bin/hciconfig` | `validated` |
 
 ## Review and isolation boundaries
