@@ -475,7 +475,7 @@ public sealed record ProtectedImageStageRecord(
                     || pass.AttemptedFunctionCount != Functions.Count(function =>
                         function.AttemptedPasses.Contains(pass.Pass, StringComparer.Ordinal))
                     || pass.AppliedFunctionCount != Functions.Count(function =>
-                        function.AppliedPasses.Contains(pass.Pass, StringComparer.Ordinal))))
+                        function.AppliedPasses.Contains(pass.Pass, StringComparer.Ordinal)))))
         {
             diagnostics.Error(DiagnosticCode.ProtectedImageMalformed, "Protected Image stage coverage does not match its function records.");
             valid = false;
