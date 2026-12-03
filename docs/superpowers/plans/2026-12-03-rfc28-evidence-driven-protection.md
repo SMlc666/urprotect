@@ -89,10 +89,10 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 - Consumes: `FunctionProtectionFunctionResult.Outcome` from Task 1.
 - Produces: an explicit per-function attempted/protected/skipped state and reason sufficient to distinguish transformed, retained-original, and failed functions; no default inference from `Selected` or overall success.
 
-- [ ] **Step 1: Add failing mixed-selection tests.** Use one selected function that can be transformed and one function in the single chosen rejection class. Assert the allowed function is transformed, the skipped function remains byte-identical, the report names its outcome/reason and applied passes, and all other rejection classes still fail transactionally.
+- [x] **Step 1: Add failing mixed-selection tests.** Use one selected function that can be transformed and one function in the single chosen rejection class. Assert the allowed function is transformed, the skipped function remains byte-identical, the report names its outcome/reason and applied passes, and all other rejection classes still fail transactionally. Pin the lead as an insufficient resource plan after complete analysis, including the exact resource reason; pin the same-code invalid-range case as `InvalidInput` with no resource plan.
 - [ ] **Step 2: Verify RED.** Run the focused protection workflow and CLI ownership tests. Expected: current all-or-nothing behavior rejects the mixed request or lacks explicit skipped-function reporting.
-- [ ] **Step 3: Implement the narrow fallback policy.** Add an explicit, opt-in policy for the chosen class. Preserve the affected function unchanged or use a separately validated bridge only if the proof and tests establish its mapping; do not transform unknown code under a production success path.
-- [ ] **Step 4: Report actual coverage.** Include attempted functions, transformed functions, explicitly skipped functions, pass attempts, and reasons in the result/report. Make a partial result visibly partial and do not claim the requested coverage was achieved when no selected function was transformed.
+- [x] **Step 3: Implement the narrow fallback policy.** Add an explicit, opt-in policy for the chosen class. Preserve the affected function unchanged or use a separately validated bridge only if the proof and tests establish its mapping; do not transform unknown code under a production success path. Implemented skip-only; no bridge or alternate transformation path was added.
+- [x] **Step 4: Report actual coverage.** Include attempted functions, transformed functions, explicitly skipped functions, pass attempts, and reasons in the result/report. Make a partial result visibly partial and do not claim the requested coverage was achieved when no selected function was transformed.
 - [ ] **Step 5: Verify GREEN and hard stops.** Run focused protection tests plus `dotnet test UrProtect.sln`. Confirm malformed ELF, invalid ranges, branch/relocation failures, ABI violations, and unapproved diagnostic categories still stop publication.
 
 **Acceptance:** Only the explicitly selected limitation can be skipped or handled; every skip is reported; unaffected functions may proceed only under the declared policy; no silent protection claim or weakened hard stop is introduced.
@@ -134,7 +134,7 @@ The first and third mappings intentionally share `FunctionResourceUnavailable`; 
 ## Current Progress
 
 - Task 1: implementation and regression assertions are present; the pre-implementation focused test attempt and post-implementation verification are blocked because this sandbox has no .NET SDK (`dotnet: command not found`). Steps 2 and 6 remain open pending director-side .NET verification.
-- Task 2: not started; blocked on Task 1 interfaces and acceptance.
+- Task 2: steps 1, 3, and 4 implemented. Steps 2 and 5 remain open because `dotnet` is unavailable in this sandbox; director-side focused and full .NET verification is required. Python Protected Image, rehydration, dynamic-import, and external-provider evidence tests passed locally. Exact-class decision: only the insufficient resource plan after complete analysis; the same-code `InvalidInput` range case remains a hard stop. Mixed `protect`/`protect-image` results publish with partial coverage and exit success; all-skipped requests publish no artifact and exit validation failure.
 - Task 3: not started; blocked on Task 2 reporting and candidate policy.
 
 ## Whole-RFC Acceptance

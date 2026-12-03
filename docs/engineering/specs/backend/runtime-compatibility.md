@@ -731,6 +731,7 @@ urprotect protect INPUT --output OUTPUT
   (--function NAME | --function-id symtab:INDEX|dynsym:INDEX
                     | --function-address 0xADDRESS)+
   (--pass control-flow-flattening | --pass register-permutation)+
+  [--skip-insufficient-register-resources]
   [--json PATH|-]
 ```
 
@@ -752,8 +753,8 @@ request with both passes is normalized to
   reserved-register conflicts are explicit per-function outcomes.
 - A per-function `outcome` classifies the reason for a planning result; it is
   independent of plan success, diagnostics, and output publication. The
-  diagnostic remains an error for a rejected function, and classification does
-  not permit a partial or failed plan to publish protected output:
+  diagnostic remains on the function record, and classification does not
+  permit partial publication by itself:
   - `InvalidInput` means the selected input or function range does not satisfy
     the protection request's structural preconditions; it is a hard stop.
   - `ProvenUnsafe` means a specific verified invariant fails, such as a
@@ -761,8 +762,8 @@ request with both passes is normalized to
     stop.
   - `PassUnsupported` means the requested pass cannot safely handle the
     function with its current implementation. It is not a claim that the ELF
-    itself is unsafe; until an explicit fallback policy exists, it remains a
-    hard failure for the current request.
+    itself is unsafe. It remains a hard failure unless the caller explicitly
+    opts into the narrow register-resource skip policy below.
   - `CandidateNeedsValidation` means analysis lacks evidence for a safe
     transformation, such as an unresolved indirect target. It is not a
     successful candidate or a production-safety claim.
@@ -782,14 +783,34 @@ request with both passes is normalized to
   records used/available registers and pressure, and fails before emission
   when the plan is insufficient. It never selects an arbitrary last-minute
   scratch register.
-- The operation is transactional. Any selected-function failure, layout
-  failure, structural reparse failure, post-write decode failure, or output IO
-  failure publishes no protected output. The writer changes only selected
-  function ranges and its reserved program-header slot; all other source bytes
-  remain byte-identical.
+- The default operation is transactional. Any selected-function failure,
+  layout failure, structural reparse failure, post-write decode failure, or
+  output IO failure publishes no protected output. The explicit
+  `--skip-insufficient-register-resources` policy admits only an insufficient
+  resource plan after complete function analysis. The earlier selected-range
+  validator can emit the same `FunctionResourceUnavailable` code, but its
+  `InvalidInput` result remains a hard stop. Unresolved analysis, verified
+  unsafe mappings, ABI violations, and every other unapproved diagnosis remain
+  atomic failures under the opt-in policy.
+- A skipped function is retained byte-for-byte and excluded from generated
+  regions and transformations. A mixed request publishes a validated output
+  for its transformed functions, reports coverage as `partial`, and returns
+  the normal success exit code because the caller explicitly requested this
+  policy. An all-skipped request has `none` coverage, returns validation
+  failure, and publishes no output or successful Protected Image artifact.
+- Each function result records attempted passes, applied passes, disposition
+  (`Transformed`, `RetainedOriginal`, or `Failed`), outcome, and diagnostics.
+  Aggregate coverage binds requested and attempted function counts, transformed
+  and skipped counts, and requested/attempted/applied function counts for each
+  pass. Direct `protect` JSON retains the established fields and adds this
+  coverage projection.
+- The writer changes only transformed function ranges and its reserved
+  program-header slot; skipped functions and all other source bytes remain
+  byte-identical.
 - The report contains the original input hash, exact selector strings, pass
   order, each selected function identity/range, resource plan, diagnostics,
-  transformed status, output hash, and publication status.
+  attempted/applied passes, disposition, coverage status, transformed status,
+  output hash, and publication status.
 - The PR smoke executes standalone register permutation, standalone control-
   flow flattening (including an NZCV branch fixture), and the combined order
   in glibc, musl, and locked Termux/bionic cells. Baseline and protected
@@ -802,9 +823,11 @@ request with both passes is normalized to
 | --- | --- |
 | Missing selector or pass | usage/`InvalidArgument`; no output |
 | Missing or ambiguous exact symbol | `FunctionNotFound`/`FunctionSelectorAmbiguous`; no output |
-| Zero-sized, misaligned, overlapping, or out-of-range selected range | `FunctionResourceUnavailable`; no output |
+| Zero-sized, misaligned, overlapping, or out-of-range selected range | `FunctionResourceUnavailable`, `InvalidInput`; no output under either policy |
 | AsmStone decode/encode/round-trip failure | explicit analysis/protection diagnostic; no output |
-| Reserved register or insufficient resource plan | `FunctionResourceUnavailable` with resource reason; no output |
+| Reserved register or insufficient resource plan without opt-in | `FunctionResourceUnavailable` with resource reason; no output |
+| Insufficient resource plan after complete analysis with opt-in | Retain that function unchanged; transform other supported selections; report partial coverage |
+| Opt-in request where every selected function is skipped | `ProtectionPassFailed`; zero transformations and no output/artifact |
 | No legal executable placement | `ProtectionLayoutUnavailable`; no output |
 | Output parse/decode or byte-invariant failure | `WrapperMalformed`; no output |
 | Protected process status/streams differ from baseline | runtime E2E failure; evidence gate fails |
@@ -1563,6 +1586,7 @@ urprotect protect-image INPUT --artifact PATH --role PATH --manifest PATH --stag
   (--function NAME | --function-id symtab:INDEX|dynsym:INDEX
                     | --function-address 0xADDRESS)+
   (--pass control-flow-flattening | --pass register-permutation)+
+  [--skip-insufficient-register-resources]
   [--producer-id ID] [--producer-build-sha256 SHA256]
   [--rehydrator ID] [--source-sha256 SHA256] [--request-sha256 SHA256]
   [--provider-file PATH --provider-soname SONAME
@@ -1574,7 +1598,9 @@ The provider group is host-only and all-or-none; it is not persisted in the
 artifact. See [external consumer publication](./external-consumer-proof.md)
 for the exact pins and admission boundary.
 
-The producer emits `protected-image.bin`, `protected-image.json`, `stage.json`, and a closed `SHA256SUMS` file. The stage record is schema v1 with `status`, command/environment/producer/source/request/artifact bindings, bounded diagnostics, transformation identity, and `publicationComplete`.
+The producer emits `protected-image.bin`, `protected-image.json`, `stage.json`, and a closed `SHA256SUMS` file. New producer runs write stage schema v2, retaining the v1 command/environment/producer/source/request/artifact bindings and adding the explicit fallback policy, per-function attempted/applied passes, disposition and diagnostic, plus aggregate requested/actual coverage. Stage function names are bounded display values; table, index, address and size carry the function identity. The checker continues to accept retained schema-v1 producer stages. Protected Image artifact and role remain ABI v1.
+
+With `--skip-insufficient-register-resources`, a mixed producer request may publish a passed stage with `transformationStatus=partial`; its stage coverage must identify every skipped function and bind only actually applied pass coverage. A request with no transformed functions fails with `coverage.status=none` and publishes no Protected Image or role. The command digest binds the exact opt-in invocation.
 
 
 ### TLS runtime projection (additive evidence only)
