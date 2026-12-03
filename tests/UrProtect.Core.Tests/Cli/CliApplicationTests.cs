@@ -200,6 +200,79 @@ public sealed class CliApplicationTests
     }
 
     [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectJsonReportsCandidateNeedsValidationAndPublishesNoOutputForUnresolvedIndirectTarget()
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var outputPath = directory.Path("protected.elf");
+        File.WriteAllBytes(inputPath, ElfFixture.ExactIndirectBranchFunctionPie(useIndirectCall: true));
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect", inputPath,
+                "--output", outputPath,
+                "--function-address", "0x1200",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Validation, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.False(File.Exists(outputPath));
+        using var document = JsonDocument.Parse(stdout.ToString());
+        var root = document.RootElement;
+        Assert.False(root.GetProperty("success").GetBoolean());
+        var function = Assert.Single(root.GetProperty("functions").EnumerateArray());
+        Assert.True(function.TryGetProperty("outcome", out var outcome));
+        Assert.Equal("CandidateNeedsValidation", outcome.GetString());
+        var diagnostic = Assert.Single(root.GetProperty("diagnostics").EnumerateArray(), candidate =>
+            candidate.GetProperty("code").GetString() == "IndirectTargetUnresolved");
+        Assert.Equal("Error", diagnostic.GetProperty("severity").GetString());
+        Assert.Equal(
+            "BLR target is not loaded from a guarded HostContext callback field or a uniquely owned dynamic import GOT slot.",
+            diagnostic.GetProperty("message").GetString());
+        Assert.False(root.GetProperty("output").GetProperty("published").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectJsonOmitsOutcomeForSuccessfulFunction()
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var outputPath = directory.Path("protected.elf");
+        File.WriteAllBytes(inputPath, ElfFixture.ExactIndirectBranchFunctionPie());
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect", inputPath,
+                "--output", outputPath,
+                "--function-address", "0x1200",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Success, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.True(File.Exists(outputPath));
+        using var document = JsonDocument.Parse(stdout.ToString());
+        Assert.True(document.RootElement.GetProperty("success").GetBoolean());
+        var function = Assert.Single(document.RootElement.GetProperty("functions").EnumerateArray());
+        Assert.False(function.TryGetProperty("outcome", out _));
+    }
+
+    [Fact]
     [Trait("Category", "ProtectedImageCli")]
     public void ProtectImagePublishesFocusedRoleStageAndChecksumEvidence()
     {

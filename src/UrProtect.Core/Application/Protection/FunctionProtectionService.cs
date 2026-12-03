@@ -14,6 +14,16 @@ public enum ProtectionPass
     RegisterPermutation,
 }
 
+public enum FunctionProtectionOutcome
+{
+    InvalidInput,
+    ProvenUnsafe,
+    PassUnsupported,
+    CandidateNeedsValidation,
+    ValidationFailed,
+    ValidatedWithinScope,
+}
+
 public static class ProtectionPassOrdering
 {
     public static IReadOnlyList<ProtectionPass> Normalize(IReadOnlyList<ProtectionPass> passes)
@@ -53,6 +63,8 @@ public sealed record FunctionProtectionFunctionResult(
     IReadOnlyList<Diagnostic> Diagnostics)
 {
     public Aarch64RegisterResourcePlan? ResourcePlan { get; init; }
+
+    public FunctionProtectionOutcome? Outcome { get; init; }
 }
 
 public sealed record FunctionProtectionResult(

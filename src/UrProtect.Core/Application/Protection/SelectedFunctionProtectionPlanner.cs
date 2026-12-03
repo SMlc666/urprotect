@@ -64,9 +64,33 @@ internal sealed class SelectedFunctionProtectionPlanner
                 diagnostics.ToArray());
         }
 
-        FunctionProtectionSelectionValidator.ValidateSelectedRanges(parsed.File, selection.Functions, diagnostics);
-        if (diagnostics.HasErrors)
+        var rangeDiagnostics = new DiagnosticBag();
+        FunctionProtectionSelectionValidator.ValidateSelectedRanges(parsed.File, selection.Functions, rangeDiagnostics);
+        if (rangeDiagnostics.HasErrors)
         {
+            var selectedRangeErrors = rangeDiagnostics.ToArray();
+            diagnostics.AddRange(selectedRangeErrors);
+            foreach (var function in selection.Functions)
+            {
+                var functionErrors = selectedRangeErrors
+                    .Where(diagnostic => diagnostic.Offset == function.Value)
+                    .ToArray();
+                if (functionErrors.Length == 0)
+                {
+                    continue;
+                }
+
+                functions.Add(new FunctionProtectionFunctionResult(
+                    function,
+                    true,
+                    false,
+                    Array.Empty<ProtectionPass>(),
+                    functionErrors)
+                {
+                    Outcome = FunctionProtectionOutcome.InvalidInput,
+                });
+            }
+
             return new SelectedFunctionProtectionPlan(
                 parsed.File,
                 selection.Functions,
@@ -94,15 +118,19 @@ internal sealed class SelectedFunctionProtectionPlanner
                 var analysisErrors = analysis.Diagnostics
                     .Where(diagnostic => diagnostic.IsError)
                     .ToArray();
+                Diagnostic classificationDiagnostic;
                 if (analysisErrors.Length == 0)
                 {
-                    diagnostics.Error(
+                    classificationDiagnostic = new Diagnostic(
+                        DiagnosticSeverity.Error,
                         DiagnosticCode.FunctionAnalysisIncomplete,
                         $"Function '{function.Name}' cannot be transformed because analysis is incomplete.",
                         function.Value);
+                    diagnostics.Add(classificationDiagnostic);
                 }
                 else
                 {
+                    classificationDiagnostic = analysisErrors[0];
                     diagnostics.AddRange(analysisErrors);
                 }
 
@@ -111,7 +139,10 @@ internal sealed class SelectedFunctionProtectionPlanner
                     true,
                     false,
                     Array.Empty<ProtectionPass>(),
-                    analysis.Diagnostics));
+                    analysis.Diagnostics)
+                {
+                    Outcome = FunctionProtectionOutcomeClassifier.ForDiagnostic(classificationDiagnostic),
+                });
                 continue;
             }
 
@@ -142,6 +173,7 @@ internal sealed class SelectedFunctionProtectionPlanner
                     })
                 {
                     ResourcePlan = resourcePlan,
+                    Outcome = FunctionProtectionOutcome.PassUnsupported,
                 });
             }
         }
@@ -152,5 +184,63 @@ internal sealed class SelectedFunctionProtectionPlanner
             analyses,
             functions,
             diagnostics.ToArray());
+    }
+}
+
+internal static class FunctionProtectionOutcomeClassifier
+{
+    internal static FunctionProtectionOutcome? ForDiagnostic(Diagnostic diagnostic)
+    {
+        if (diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved)
+        {
+            return diagnostic.Message switch
+            {
+                "A signed relative jump-table entry resolves outside an executable PT_LOAD range."
+                    => FunctionProtectionOutcome.ProvenUnsafe,
+                "A signed relative jump-table entry resolves outside the selected function closure."
+                    => FunctionProtectionOutcome.PassUnsupported,
+                _ => FunctionProtectionOutcome.CandidateNeedsValidation,
+            };
+        }
+
+        return diagnostic.Code switch
+        {
+            DiagnosticCode.AddressUnmapped when diagnostic.Message.Contains(
+                "branch target outside its symbol range",
+                StringComparison.Ordinal) => FunctionProtectionOutcome.PassUnsupported,
+            DiagnosticCode.AddressUnmapped when diagnostic.Message.Contains(
+                "basic-block boundary that is not an instruction",
+                StringComparison.Ordinal) => FunctionProtectionOutcome.ProvenUnsafe,
+            DiagnosticCode.AddressUnmapped when diagnostic.Message.Contains(
+                "does not occupy",
+                StringComparison.Ordinal) => FunctionProtectionOutcome.InvalidInput,
+            DiagnosticCode.FunctionResourceUnavailable
+                or DiagnosticCode.IndirectTargetUnsupported
+                or DiagnosticCode.ProtectionUnsupportedInstruction
+                or DiagnosticCode.UnknownInstruction
+                => FunctionProtectionOutcome.PassUnsupported,
+            DiagnosticCode.FunctionAnalysisIncomplete => FunctionProtectionOutcome.CandidateNeedsValidation,
+            _ => null,
+        };
+    }
+
+    internal static FunctionProtectionOutcome? ForDiagnostics(IEnumerable<Diagnostic> diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        foreach (var diagnostic in diagnostics)
+        {
+            if (!diagnostic.IsError)
+            {
+                continue;
+            }
+
+            var outcome = ForDiagnostic(diagnostic);
+            if (outcome is not null)
+            {
+                return outcome;
+            }
+        }
+
+        return null;
     }
 }
