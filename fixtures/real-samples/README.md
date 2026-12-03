@@ -22,14 +22,14 @@ projects.
 The Debian package-index SHA-256 is
 `2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`; the
 current signed Alpine v3.22/aarch64 APKINDEX SHA-256 is
-`e1b4f22b6a3486ae42790d660899c954cc18d120d40ae4cf710fe6b5aafc70bb`, retrieved from
+`1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`, retrieved from
 `https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`. This
 same Alpine index now anchors the selected APK source records and musl runtime
 resolver. The `alpine-libarchive` sample is locked to `libarchive-tools
-3.8.10-r0` (APK SHA-256
-`8d02a3e2d9bbd9d6718bfa1a9c7773cecaf8f46a1b54cedae8ac433cd84478ee`);
+3.8.11-r0` (APK SHA-256
+`30205685c656aedd914dd4fb2c4397c12b3cc7b6010a2a0142b064ca76adf270`);
 its extracted `usr/bin/bsdtar` identity is SHA-256
-`265f3e0964973feb1dca883a109616b22a37f4745baf3b6ada4fda7be6bc3289`,
+`39a96688e55b8269dd19214343a8abf76286314e6f4ff6cf741b2d60ed0f324b`,
 657,448 bytes. This source/static metadata refresh leaves the existing baseline
 and outer-wrapper expected results unchanged and is not runtime evidence.
 
