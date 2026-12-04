@@ -540,6 +540,49 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
             if digest(path) != expected_digest:
                 fail(f"{side} isolation helper diagnostic hash mismatch: {path.name}")
 
+        if side == "baseline":
+            baseline = read_json(require_file(root, "baseline-isolation.json"))
+            expected_effective_status = helper_status if type(helper_status) is int else 125
+            if (
+                baseline.get("helperStatus") != helper_status
+                or baseline.get("targetStatus") is not None
+                or baseline.get("effectiveStatus") != expected_effective_status
+            ):
+                fail("baseline isolation status differs from its retained helper diagnostic")
+            if (
+                baseline.get("stdoutSha256") != record.get("isolationStdoutSha256")
+                or baseline.get("stderrSha256") != record.get("isolationStderrSha256")
+            ):
+                fail("baseline isolation streams differ from their retained helper diagnostic")
+        else:
+            expected_return = {
+                "helper-environment": 125,
+                "helper-timeout": 124,
+                "helper-protocol": 2,
+            }[record["outcome"]]
+            command = read_json(require_file(root, "handoff-command.json"))
+            if (
+                command.get("exitStatus") != expected_return
+                or command.get("stdoutSha256") != record.get("helperStdoutSha256")
+                or command.get("stderrSha256") != record.get("helperStderrSha256")
+            ):
+                fail("handoff command differs from its retained isolation helper diagnostic")
+            handoff = read_json(require_file(root, "handoff.json"))
+            expected_message = (
+                f"run-isolated-real-sample reported {record['outcome']} before target execution "
+                f"(helper status {helper_status}); handoff target was not invoked"
+            )
+            if (
+                handoff.get("stage") != "native-handoff"
+                or handoff.get("status") != "failed"
+                or handoff.get("firstFailureStage") != "native-handoff"
+                or handoff.get("helperStatus") != "not-run"
+                or handoff.get("execveatInvoked") is not False
+                or handoff.get("targetStatus") is not None
+                or handoff.get("diagnostic") != expected_message
+            ):
+                fail("handoff stage diagnostic differs from its retained isolation helper result")
+
 
 def require_digest(value: Any, label: str, *, optional: bool = False) -> None:
     if optional and value is None:

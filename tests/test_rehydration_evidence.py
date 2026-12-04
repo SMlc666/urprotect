@@ -935,6 +935,13 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn("check_isolation_helper_diagnostics", checker)
 
     def test_prelaunch_isolation_failure_retains_protocol_and_bwrap_streams(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
         with tempfile.TemporaryDirectory(prefix="rehydration-isolation-diagnostic-") as directory:
             root = Path(directory) / "real-sample.unit"
             root.mkdir()
@@ -978,7 +985,23 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 b"bwrap: Creating new namespace failed: Operation not permitted\n",
                 (root / "handoff-isolation.stderr").read_bytes(),
             )
-            self.assertIn("handoff target was not invoked", ISOLATION_DIAGNOSTICS_MODULE.describe_helper_failure(record))
+            expected_message = ISOLATION_DIAGNOSTICS_MODULE.describe_helper_failure(record)
+            self.assertIn("handoff target was not invoked", expected_message)
+            _write_json(root / "handoff-command.json", {
+                "exitStatus": record["helperStatus"],
+                "stdoutSha256": record["helperStdoutSha256"],
+                "stderrSha256": record["helperStderrSha256"],
+            })
+            _write_json(root / "handoff.json", {
+                "schemaVersion": 1,
+                "stage": "native-handoff",
+                "status": "failed",
+                "diagnostic": expected_message,
+                "helperStatus": "not-run",
+                "firstFailureStage": "native-handoff",
+                "execveatInvoked": False,
+                "targetStatus": None,
+            })
             def close_manifest() -> None:
                 entries = []
                 for path in sorted(root.iterdir()):
@@ -991,10 +1014,90 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
             REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
 
+            stage_path = root / "handoff.json"
+            stage = json.loads(stage_path.read_text(encoding="utf-8"))
+            stage["diagnostic"] = "native handoff helper returned status 125"
+            _write_json(stage_path, stage)
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "handoff stage diagnostic differs"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            stage["diagnostic"] = expected_message
+            _write_json(stage_path, stage)
             (root / "handoff-isolation.stderr").write_bytes(b"changed\n")
             close_manifest()
             REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
             with self.assertRaisesRegex(SystemExit, "helper diagnostic hash mismatch"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+    def test_baseline_isolation_diagnostic_binds_recorded_baseline_status_and_streams(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 1,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+            })
+            helper_stdout = inputs / "helper.stdout"
+            helper_stdout.write_bytes(b"")
+            helper_stderr = inputs / "helper.stderr"
+            helper_stderr.write_bytes(b"environment-unavailable: setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed\n")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root,
+                "baseline",
+                result_path,
+                helper_stdout,
+                helper_stderr,
+                isolation_stdout,
+                isolation_stderr,
+            )
+            assert record is not None
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "effectiveStatus": 125,
+                "stdoutSha256": record["isolationStdoutSha256"],
+                "stderrSha256": record["isolationStderrSha256"],
+            })
+            entries = []
+            for path in sorted(root.iterdir()):
+                entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+            (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            baseline = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
+            baseline["effectiveStatus"] = 0
+            _write_json(root / "baseline-isolation.json", baseline)
+            entries = []
+            for path in sorted(root.iterdir()):
+                if path.name != "SHA256SUMS":
+                    entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+            (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "baseline isolation status differs"):
                 REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
 
     def test_isolation_helper_diagnostics_never_retain_attempted_target_output(self) -> None:
