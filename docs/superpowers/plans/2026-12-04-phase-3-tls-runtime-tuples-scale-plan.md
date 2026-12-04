@@ -136,24 +136,36 @@ The earlier proposal was to mark 13 HostContext worker rows out of scope after c
 
 #### Task 1: Add the HostContext local-exec current-thread row
 
-- [ ] Add managed and Python regressions first for the local-exec fixture, exact selector, and accepted-but-unpromoted row classification; run them red.
-- [ ] Add and execute `local-exec.host-context-entry.glibc.current-thread` through its HostContext profile while retaining its own model fixture and exact selector. Keep the four `promotedRows` unchanged.
-- [ ] Verify the managed TLS tests, Python TLS matrix/oracle tests, and the row's Protected Image and rehydration child checkers. Expected: this row has executed source/target evidence with exact glibc identity; the four known promoted row IDs and their evidence remain unchanged.
-- [ ] Checkpoint-commit this task after its focused verification.
+- [x] Add managed and Python regressions first for the local-exec fixture, exact selector, and accepted-but-unpromoted row classification; the focused contract test was run red before the runner-capture fix and passes now.
+- [x] Execute `local-exec.host-context-entry.glibc.current-thread` through its HostContext profile with its own `host-context-tlsle-fixture.so` and `dynsym:2` selector. The row retained source and transformed observations; both failed the expected entry status 43. Keep the four `promotedRows` unchanged.
+- [x] Verify the managed TLS tests, Python TLS matrix/oracle tests, and the row's Protected Image and rehydration child checkers. The Protected Image checker passed; rehydration independently failed on the baseline/transformed status mismatch. The matrix checker validates this as `runtime-failure`, not `accepted-and-runs`.
+- [x] Checkpoint-commit the verified attempt and checker behavior in `612bef9`.
 
 #### Task 2: Add the five outer-execveat current-thread rows
 
-- [ ] Add managed and Python regressions first for model-specific executable fixtures, profile-specific outer evidence, the path-preserving native launcher, and rejection of HostContext evidence as an outer result; run them red.
-- [ ] Add and execute all five `.outer-execveat.glibc.current-thread` rows through the actual `outer-execveat` profile and native launcher, with source/target behavior oracles. Do not use HostContext handoff evidence as an outer-row result.
-- [ ] Verify all five independent Protected Image/rehydration child roots, exact selector/source ownership, nearest negative witnesses, and the matrix checker. Expected: six new S1 row IDs are accepted-and-runs with exact runtime identity; the four existing promoted HostContext row IDs are unchanged.
-- [ ] Checkpoint-commit this task after its focused verification.
+- [x] Add Python regressions for model-specific executable fixtures, profile-specific outer evidence, the path-preserving native launcher, rejection of HostContext evidence as an outer result, and exact selector retention. The selector mutation test was run red, then passes with the invocation record.
+- [ ] Execute all five `.outer-execveat.glibc.current-thread` rows through the actual `outer-execveat` profile and native launcher, with source/target behavior oracles. The runner reached the outer isolation preflight for each exact tuple but bubblewrap namespace creation was denied; no HostContext evidence was substituted.
+- [ ] Verify all five independent Protected Image/rehydration child roots, baseline/target behavior, and nearest negative witnesses. Exact selectors and source ownership are retained and checked, but child roots and behavioral oracles were not reached. All five remain `environment-unavailable` and open.
+- [x] Checkpoint-commit the verified outer fixture, invocation, and unavailable-stage evidence path in `612bef9`; outer runtime execution remains open.
 
 #### Task 3: Wire CI and record S1 evidence
 
-- [ ] Update CI to build and run the path-preserving native launcher with the TLS matrix producer, then invoke the independent matrix checker on the retained root.
-- [ ] Run focused managed and Python tests, the full producer, and a separate checker invocation on the AArch64 glibc oracle. Record the actual identity, commands, row counts, root/checker results, and any unavailable stage without relabeling partial evidence.
-- [ ] Update this S1 record from observed results. Expected after S1: ten accepted rows (four promoted controls plus six S1 rows), 15 profile-inapplicable outer workers, and 35 open rows; the full-scale target remains 45 validated / 15 profile-inapplicable / 0 remaining.
-- [ ] Checkpoint-commit this task after its focused verification.
+- [x] Update CI to prebuild the path-preserving native launcher for the TLS matrix; verified on AArch64 in checkpoint `72c50b3`. The CI workflow itself was not run from this unpushed branch.
+- [x] Run focused managed and Python tests, the full producer, and a separate checker invocation on the AArch64 glibc oracle. Record the actual identity, commands, row counts, root/checker results, and unavailable stages below.
+- [x] Update this S1 record from observed results. The ten-accepted-row target was not met; the full-scale target remains 45 validated / 15 profile-inapplicable / 0 remaining.
+- [x] Checkpoint-commit this plan update after focused documentation verification.
+
+#### S1 execution record — 2026-12-04 (partial; acceptance remains open)
+
+The fresh CNB oracle was based on `main` and ran AArch64, .NET SDK 8.0.424, GCC 12.2.0, glibc 2.36, and 65536-byte pages. Runtime identity SHA-256: `039f69d9ca819a4c31ce888f45a13c540430d4fb0fceda52c2bdc76ccefc3b50`; libc SHA-256: `e4ac8ae1d81e4865e3aadedb962879cf9415903b3f2ba81ec75e9962b86ab8b0`; loader SHA-256: `17538b8f9889a470c061f69a8fea8124da89627311cd16546c133a89f09056df`.
+
+Evidence root: `.artifacts/tls-runtime/attempt7-final` (portable archive SHA-256 `a8ba47e59d84d545af990fa92d579bf8a3b23cfdf1882a43270ce84c032271d0`). The producer command was `python3 scripts/run-tls-runtime-matrix.py --tier pr --artifact-root .artifacts/tls-runtime/attempt7-final`; both its integrated checker and a separate `python3 scripts/check-tls-runtime-matrix-evidence.py .artifacts/tls-runtime/attempt7-final` invocation validated the closed 60-row matrix. Current counts are 4 accepted, 15 profile-inapplicable, and 41 open. The four accepted rows are still exactly the promoted HostContext rows listed above; no promoted row ID or result changed.
+
+The HostContext local-exec row used `native/urprotect-runtime/build/host-context-tlsle-fixture.so`, exact selector `dynsym:2`, source SHA-256 `3d664d3242d6040b947e30d1dad46bfae28a16f7942c3c48992a716046e04cfa`, and retained protected/native artifacts and closed row roots. In the final run, baseline entry status was `-1901980688` and transformed entry status was `-486272016` (expected 43); both process statuses were 1, and both streams were empty and equal. The nearest `dynsym:0` negative exited 2 without publication. The Protected Image checker returned 0; the rehydration checker returned 1 with the expected-entry-status mismatch. The row is recorded as `runtime-failure`, so it is not accepted.
+
+Each outer row retained its model-specific executable, path provider, closed row root, exact runtime identity, exact selector, and a tuple-bound profile-invocation record. Selectors were local-exec `dynsym:11`, initial-exec `dynsym:11`, local-dynamic `dynsym:12`, general-dynamic `dynsym:12`, and tlsdesc `dynsym:11`. Each stopped at `outer-process-isolation-preflight` with `bwrap: Creating new namespace failed: Operation not permitted` (`namespace-creation-denied`). No protected/rehydration child, baseline/target oracle, nearest negative, or child-checker result was produced; these rows remain `environment-unavailable` and open for hosted CI. This partial evidence is not relabeled as transformed execution.
+
+Focused verification: AArch64 managed TLS workflow tests passed 81/81; the AArch64 Python TLS matrix tests passed 23/23; the local Python suite passed 24 tests with 3 architecture-dependent skips; shell syntax and Python compilation checks passed. The full producer and separate matrix checker both reported `60 rows; accepted=4; profile-inapplicable=15; open=41`.
 
 ### S2 — Lead with initial-exec in musl and Bionic
 
