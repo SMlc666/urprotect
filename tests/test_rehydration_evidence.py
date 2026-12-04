@@ -2753,7 +2753,18 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             identity_path = positive / "runtime-identity" / role / "identity.json"
             identity = json.loads(identity_path.read_text(encoding="utf-8"))
             maps_path = positive / identity["maps"]["retainedPath"]
-            maps = maps_path.read_bytes().replace(b"0000000000101000", b"0000000000102000", 1)
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            lines = maps_path.read_text(encoding="ascii").splitlines()
+            for index, line in enumerate(lines):
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[5] == "/evidence/host-context-image-handoff":
+                    start = int(fields[0].split("-", 1)[0], 16)
+                    fields[0] = f"{start:016x}-{start + 2 * page_size:016x}"
+                    lines[index] = " ".join(fields)
+                    break
+            else:
+                raise AssertionError("synthetic helper maps row was not found")
+            maps = ("\n".join(lines) + "\n").encode("ascii")
             maps_path.write_bytes(maps)
             identity["maps"]["sha256"] = _sha(maps)
             _write_json(identity_path, identity)
@@ -2841,13 +2852,19 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             identity_path = positive / "runtime-identity" / role / "identity.json"
             identity = json.loads(identity_path.read_text(encoding="utf-8"))
             maps_path = positive / identity["maps"]["retainedPath"]
-            maps = maps_path.read_bytes().replace(
-                b"0000000000201000 r-xp 00000000 08:01 1002",
-                b"0000000000202000 r-xp 00000000 08:01 1002",
-                1,
-            )
-            if maps == maps_path.read_bytes():
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            mapped_path = identity["libc"]["mappedPath"]
+            lines = maps_path.read_text(encoding="ascii").splitlines()
+            for index, line in enumerate(lines):
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[5] == mapped_path:
+                    start = int(fields[0].split("-", 1)[0], 16)
+                    fields[0] = f"{start:016x}-{start + 2 * page_size:016x}"
+                    lines[index] = " ".join(fields)
+                    break
+            else:
                 raise AssertionError("synthetic libc maps row was not found")
+            maps = ("\n".join(lines) + "\n").encode("ascii")
             maps_path.write_bytes(maps)
             identity["maps"]["sha256"] = _sha(maps)
             _write_json(identity_path, identity)
