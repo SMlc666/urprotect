@@ -428,6 +428,13 @@ jobs:
           python3 scripts/check-tls-prerequisite-evidence.py \
             ".artifacts/tls-prerequisites/${tier}"
 
+      - name: Build native launcher for path-preserving TLS outer rows
+        run: |
+          make -C native/urprotect-launcher \
+            CC=cc \
+            BUILD_DIR="${RUNNER_TEMP}/urprotect-tls-outer-launcher" \
+            launcher check-elf
+
       - name: Run independent transformed TLS runtime matrix
         run: |
           case "${GITHUB_EVENT_NAME}" in
@@ -436,6 +443,7 @@ jobs:
             *) tier=pr ;;
           esac
           NATIVE_LAUNCHER_CC=cc \
+            TLS_OUTER_NATIVE_LAUNCHER_PATH="${RUNNER_TEMP}/urprotect-tls-outer-launcher/urprotect-launcher" \
             python3 scripts/run-tls-runtime-matrix.py \
             --tier "${tier}" \
             --artifact-root ".artifacts/tls-runtime/${tier}"
