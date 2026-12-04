@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Add the bounded DT_TLSDESC_PLT/GOT pair to the native TLSDESC fixture.
+"""Ensure the native TLSDESC fixture has the exact dynamic loader tag pair.
 
-GNU ld omits these optional dynamic tags for the BIND_NOW link shape used by
-the HostContext fixture. The fixture already reserves bounded zero dynamic
-entries, so this script fills that declared space without changing any load
-segment or section payload.
+GNU ld versions differ on whether a BIND_NOW link emits DT_TLSDESC_PLT/GOT
+itself. This script verifies an emitted pair or fills three explicitly
+reserved dynamic entries (the pair and a new terminator), without changing
+any load segment or section payload.
 """
 
 from __future__ import annotations
@@ -37,6 +37,7 @@ ELF64_PHDR_SIZE = 56
 ELF64_SHDR_SIZE = 64
 DYNAMIC_ENTRY_SIZE = 16
 RELA_ENTRY_SIZE = 24
+MAX_PLT_RELOCATION_COUNT = 4096
 
 
 class FixtureError(Exception):
@@ -150,23 +151,8 @@ def patch(path: Path) -> None:
         if tag == DT_NULL:
             null_index = index
             break
-    if null_index < 0 or null_index + 2 >= dynamic_count:
-        raise FixtureError("PT_DYNAMIC has no three-slot insertion point")
-    if any(tag in (DT_TLSDESC_PLT, DT_TLSDESC_GOT) for tag, _ in entries):
-        raise FixtureError("fixture already contains a TLSDESC dynamic tag")
-
-    # Capacity is defined by physical bytes in PT_DYNAMIC, not by the parsed
-    # prefix ending at DT_NULL. Require the terminator and both following slots
-    # to be explicitly reserved zero entries before writing any of them.
-    reserved_offset = dynamic_offset + null_index * DYNAMIC_ENTRY_SIZE
-    reserved_size = 3 * DYNAMIC_ENTRY_SIZE
-    checked_range(original, reserved_offset, reserved_size, "TLSDESC reserved dynamic entries")
-    reserved_entries = [
-        struct.unpack_from("<QQ", original, reserved_offset + index * DYNAMIC_ENTRY_SIZE)
-        for index in range(3)
-    ]
-    if any(tag != DT_NULL or value != 0 for tag, value in reserved_entries):
-        raise FixtureError("DT_NULL and the following two TLSDESC slots must be fully zero-filled")
+    if null_index < 0:
+        raise FixtureError("PT_DYNAMIC has no bounded DT_NULL terminator")
 
     dynamic_map = {tag: value for tag, value in entries[:null_index]}
     if dynamic_map.get(DT_PLTREL) != DT_RELA:
@@ -183,14 +169,25 @@ def patch(path: Path) -> None:
 
     jmprel = dynamic_map.get(DT_JMPREL)
     pltrelsz = dynamic_map.get(DT_PLTRELSZ)
-    if jmprel is None or pltrelsz != RELA_ENTRY_SIZE:
-        raise FixtureError("fixture must contain exactly one PLT RELA entry")
-    rela_offset = vaddr_to_offset(original, program_headers, jmprel, RELA_ENTRY_SIZE)
-    rela_info = u64(original, rela_offset + 8)
-    rela_type = rela_info & 0xFFFFFFFF
-    descriptor_address = u64(original, rela_offset)
-    if rela_type != R_AARCH64_TLSDESC or descriptor_address % 8:
-        raise FixtureError("fixture PLT RELA entry is not one aligned TLSDESC owner")
+    if (
+        jmprel is None
+        or pltrelsz is None
+        or pltrelsz < RELA_ENTRY_SIZE
+        or pltrelsz % RELA_ENTRY_SIZE
+        or pltrelsz // RELA_ENTRY_SIZE > MAX_PLT_RELOCATION_COUNT
+    ):
+        raise FixtureError("fixture PLT RELA table is not a bounded complete entry table")
+    rela_offset = vaddr_to_offset(original, program_headers, jmprel, pltrelsz)
+    descriptor_owners = [
+        u64(original, rela_offset + index * RELA_ENTRY_SIZE)
+        for index in range(pltrelsz // RELA_ENTRY_SIZE)
+        if u64(original, rela_offset + index * RELA_ENTRY_SIZE + 8) & 0xFFFFFFFF == R_AARCH64_TLSDESC
+    ]
+    if len(descriptor_owners) != 1:
+        raise FixtureError("fixture must contain exactly one PLT R_AARCH64_TLSDESC owner")
+    descriptor_address = descriptor_owners[0]
+    if descriptor_address % 8:
+        raise FixtureError("fixture PLT TLSDESC owner is not aligned")
     resolver_got = descriptor_address - 8
     if resolver_got < descriptor_address - 0x1000:
         raise FixtureError("resolver GOT subtraction overflowed")
@@ -206,6 +203,34 @@ def patch(path: Path) -> None:
 
     if not writable(resolver_got, 8):
         raise FixtureError("derived DT_TLSDESC_GOT is not in one writable PT_LOAD")
+
+    expected_tags = {
+        DT_TLSDESC_PLT: plt_address,
+        DT_TLSDESC_GOT: resolver_got,
+    }
+    observed_tags = {
+        tag: [value for observed_tag, value in entries[:null_index] if observed_tag == tag]
+        for tag in expected_tags
+    }
+    if any(observed_tags.values()):
+        if all(observed_tags[tag] == [value] for tag, value in expected_tags.items()):
+            return
+        raise FixtureError("linker-emitted TLSDESC dynamic tags are partial, duplicated, or inconsistent")
+
+    # Capacity is defined by physical bytes in PT_DYNAMIC, not by the parsed
+    # prefix ending at DT_NULL. Require the terminator and both following slots
+    # to be explicitly reserved zero entries before writing any of them.
+    if null_index + 2 >= dynamic_count:
+        raise FixtureError("PT_DYNAMIC has no three-slot insertion point")
+    reserved_offset = dynamic_offset + null_index * DYNAMIC_ENTRY_SIZE
+    reserved_size = 3 * DYNAMIC_ENTRY_SIZE
+    checked_range(original, reserved_offset, reserved_size, "TLSDESC reserved dynamic entries")
+    reserved_entries = [
+        struct.unpack_from("<QQ", original, reserved_offset + index * DYNAMIC_ENTRY_SIZE)
+        for index in range(3)
+    ]
+    if any(tag != DT_NULL or value != 0 for tag, value in reserved_entries):
+        raise FixtureError("DT_NULL and the following two TLSDESC slots must be fully zero-filled")
 
     patched = bytearray(original)
     values = (

@@ -188,6 +188,49 @@ class TlsdescDynamicTagPatcherTests(unittest.TestCase):
         self.assertEqual(len(actual), len(original))
         self.assertEqual(actual, bytes(expected))
 
+    def test_success_finds_tlsdesc_owner_inside_a_multi_entry_plt_table(self) -> None:
+        original = bytearray(make_elf())
+        struct.pack_into("<Q", original, DYNAMIC_OFFSET + 3 * DYNAMIC_ENTRY_SIZE + 8, 3 * PATCHER.RELA_ENTRY_SIZE)
+        struct.pack_into("<QQq", original, RELA_OFFSET, 0x400480, (2 << 32) | 1026, 0)
+        struct.pack_into("<QQq", original, RELA_OFFSET + PATCHER.RELA_ENTRY_SIZE, 0x400488, (3 << 32) | 1026, 0)
+        struct.pack_into(
+            "<QQq",
+            original,
+            RELA_OFFSET + 2 * PATCHER.RELA_ENTRY_SIZE,
+            DESCRIPTOR_ADDRESS,
+            (1 << 32) | PATCHER.R_AARCH64_TLSDESC,
+            0,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="tlsdesc-patcher-multi-plt-") as directory:
+            fixture = Path(directory) / "fixture.so"
+            fixture.write_bytes(original)
+            PATCHER.patch(fixture)
+            actual = fixture.read_bytes()
+
+        self.assertEqual(len(actual), len(original))
+        self.assertEqual(
+            struct.unpack_from("<QQ", actual, DYNAMIC_OFFSET + 5 * DYNAMIC_ENTRY_SIZE),
+            (PATCHER.DT_TLSDESC_PLT, PLT_ADDRESS),
+        )
+        self.assertEqual(
+            struct.unpack_from("<QQ", actual, DYNAMIC_OFFSET + 6 * DYNAMIC_ENTRY_SIZE),
+            (PATCHER.DT_TLSDESC_GOT, DESCRIPTOR_ADDRESS - 8),
+        )
+
+    def test_multiple_tlsdesc_plt_owners_are_rejected(self) -> None:
+        original = bytearray(make_elf())
+        struct.pack_into("<Q", original, DYNAMIC_OFFSET + 3 * DYNAMIC_ENTRY_SIZE + 8, 2 * PATCHER.RELA_ENTRY_SIZE)
+        struct.pack_into(
+            "<QQq",
+            original,
+            RELA_OFFSET + PATCHER.RELA_ENTRY_SIZE,
+            DESCRIPTOR_ADDRESS + 16,
+            (2 << 32) | PATCHER.R_AARCH64_TLSDESC,
+            0,
+        )
+        self.assert_rejected_unchanged(bytes(original))
+
     def test_nonzero_tag_or_value_in_either_post_null_slot_is_rejected(self) -> None:
         for slot in (6, 7):
             for tag, value in ((DT_DEBUG, 0), (PATCHER.DT_NULL, 1)):
@@ -215,11 +258,33 @@ class TlsdescDynamicTagPatcherTests(unittest.TestCase):
         entries[5:] = [(DT_DEBUG, 0), (DT_DEBUG, 0), (DT_DEBUG, 0)]
         self.assert_rejected_unchanged(make_elf(entries))
 
-    def test_already_tagged_dynamic_prefix_is_rejected(self) -> None:
-        for tag in (PATCHER.DT_TLSDESC_PLT, PATCHER.DT_TLSDESC_GOT):
-            with self.subTest(tag=tag):
+    def test_linker_emitted_expected_tag_pair_is_verified_without_rewrite(self) -> None:
+        entries = valid_dynamic_entries()
+        entries[5:] = [
+            (PATCHER.DT_TLSDESC_PLT, PLT_ADDRESS),
+            (PATCHER.DT_TLSDESC_GOT, DESCRIPTOR_ADDRESS - 8),
+            (PATCHER.DT_NULL, 0),
+        ]
+        original = make_elf(entries)
+        with tempfile.TemporaryDirectory(prefix="tlsdesc-patcher-linker-tags-") as directory:
+            fixture = Path(directory) / "fixture.so"
+            fixture.write_bytes(original)
+            PATCHER.patch(fixture)
+            self.assertEqual(fixture.read_bytes(), original)
+
+    def test_partial_or_mismatched_linker_tag_pair_is_rejected(self) -> None:
+        cases = (
+            [(PATCHER.DT_TLSDESC_PLT, PLT_ADDRESS)],
+            [(PATCHER.DT_TLSDESC_GOT, DESCRIPTOR_ADDRESS - 8)],
+            [
+                (PATCHER.DT_TLSDESC_PLT, PLT_ADDRESS + 4),
+                (PATCHER.DT_TLSDESC_GOT, DESCRIPTOR_ADDRESS - 8),
+            ],
+        )
+        for tags in cases:
+            with self.subTest(tags=tags):
                 entries = valid_dynamic_entries()
-                entries[0] = (tag, PLT_ADDRESS)
+                entries[5:] = [*tags, *((PATCHER.DT_NULL, 0),) * (3 - len(tags))]
                 self.assert_rejected_unchanged(make_elf(entries))
 
     def test_failed_atomic_replace_preserves_input_and_removes_temp_output(self) -> None:
