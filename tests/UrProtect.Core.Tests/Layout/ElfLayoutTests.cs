@@ -173,9 +173,37 @@ public sealed class ElfLayoutTests
         var outputPhdr = materialized.ParsedOutput!.ProgramHeaders.Single(header => header.Type == ElfConstants.PtPhdr);
         Assert.Equal(planning.Plan!.NewProgramHeaderTable.FileOffset.Value, outputPhdr.Offset);
         Assert.Equal(planning.Plan.NewProgramHeaderTable.VirtualAddress.Value, outputPhdr.VirtualAddress);
+        Assert.Equal(materialized.ParsedOutput.Header.ProgramHeaderOffset, outputPhdr.Offset);
+        var firstLoad = materialized.ParsedOutput.ProgramHeaders.First(header => header.Type == ElfConstants.PtLoad);
+        var kernelAtPhdr = checked(
+            (Int128)materialized.ParsedOutput.Header.ProgramHeaderOffset
+            + firstLoad.VirtualAddress
+            - firstLoad.Offset);
+        Assert.Equal((ulong)kernelAtPhdr, outputPhdr.VirtualAddress);
         var outputLoad = materialized.ParsedOutput.ProgramHeaders[^1];
         Assert.Equal(0x200UL, outputLoad.Alignment);
         Assert.Equal(outputLoad.Offset % outputLoad.Alignment, outputLoad.VirtualAddress % outputLoad.Alignment);
+    }
+
+    [Fact]
+    [Trait("Category", "ElfLayout")]
+    public void RelocatedTableFailsWhenKernelAtPhdrRequiresUnboundedPadding()
+    {
+        var source = CreateFarBranchSource();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var requests = Requests(new VirtualAddress(0x130), includeLongBranch: true);
+
+        var planning = ElfLayoutPlanner.Plan(
+            source,
+            parsed.File!,
+            requests.Regions,
+            requests.Branches,
+            new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable));
+
+        Assert.False(planning.IsSuccess);
+        Assert.Null(planning.Plan);
+        Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ElfLayoutOutputLimitExceeded);
     }
 
     [Fact]
@@ -611,10 +639,11 @@ public sealed class ElfLayoutTests
     public void TypedLongBranchPlacementRemainsDeterministic()
     {
         var source = CreateFarBranchSource();
+        source.AsSpan(ElfFixture.InterpreterProgramHeaderOffset, ElfConstants.ProgramHeaderSize64).Clear();
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var requests = Requests(new VirtualAddress(0x130), includeLongBranch: true);
-        var options = new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable);
+        var options = new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.AvailableProgramHeaderSlot);
 
         var firstPlan = ElfLayoutPlanner.Plan(source, parsed.File!, requests.Regions, requests.Branches, options);
         var secondPlan = ElfLayoutPlanner.Plan(source, parsed.File!, requests.Regions, requests.Branches, options);
