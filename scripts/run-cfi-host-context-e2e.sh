@@ -42,7 +42,8 @@ if [[ -e "$artifact_root" || -L "$artifact_root" ]]; then
   exit 2
 fi
 mkdir -p -- "$artifact_base"
-mkdir -p -- "$artifact_root" || { echo "could not create fresh CFI artifact root" >&2; exit 2; }
+mkdir -p -- "$(dirname -- "$artifact_root")" || { echo "could not create fresh CFI artifact root parent" >&2; exit 2; }
+mkdir -- "$artifact_root" || { echo "could not create fresh CFI artifact root" >&2; exit 2; }
 
 cc_command="${CC:-cc}"
 cxx_command="${CXX:-g++}"

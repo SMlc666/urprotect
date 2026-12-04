@@ -621,6 +621,85 @@ class CfiRunnerArtifactRootTests(unittest.TestCase):
             self.assertTrue((artifact_root / "native-build.stdout").is_file())
             self.assertTrue((artifact_root / "native-build.stderr").is_file())
 
+    def test_runner_refuses_concurrent_use_of_the_same_artifact_root(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-race-", dir=artifact_base) as directory:
+            temporary_root = Path(directory)
+            artifact_root = temporary_root / "pr" / "glibc" / "host-context-entry"
+            fake_bin = temporary_root / "fake-bin"
+            barrier = temporary_root / "mkdir-barrier"
+            fake_bin.mkdir()
+            barrier.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+                "mkdir": (
+                    "#!/usr/bin/python3\n"
+                    "import os,pathlib,subprocess,sys,time\n"
+                    "target=os.environ['CFI_TEST_ARTIFACT_ROOT']\n"
+                    "barrier=pathlib.Path(os.environ['CFI_TEST_MKDIR_BARRIER'])\n"
+                    "args=sys.argv[1:]\n"
+                    "paths=[arg for arg in args if arg != '--' and not arg.startswith('-')]\n"
+                    "if paths and os.path.abspath(paths[-1]) == target:\n"
+                    " marker=barrier / ('arrival-' + str(os.getpid()))\n"
+                    " marker.touch()\n"
+                    " deadline=time.monotonic()+3\n"
+                    " while time.monotonic() < deadline and len(list(barrier.glob('arrival-*'))) < 2:\n"
+                    "  time.sleep(0.01)\n"
+                    "result=subprocess.run(['/usr/bin/mkdir', *args])\n"
+                    "raise SystemExit(result.returncode)\n"
+                ),
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            environment["CFI_TEST_ARTIFACT_ROOT"] = str(artifact_root)
+            environment["CFI_TEST_MKDIR_BARRIER"] = str(barrier)
+            command = [
+                "bash",
+                str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                "--tier",
+                "pr",
+                "--artifact-root",
+                str(artifact_root),
+            ]
+            processes = [
+                subprocess.Popen(
+                    command,
+                    cwd=ROOT,
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for _ in range(2)
+            ]
+            results = []
+            try:
+                for process in processes:
+                    stdout, stderr = process.communicate(timeout=8)
+                    results.append((process.returncode, stdout, stderr))
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+
+            statuses = sorted(result[0] for result in results)
+            diagnostics = "\n".join(stdout + stderr for _, stdout, stderr in results)
+            self.assertEqual(statuses, [1, 2], diagnostics)
+            self.assertTrue(artifact_root.is_dir())
+
 
 if __name__ == "__main__":
     unittest.main()
