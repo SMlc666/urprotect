@@ -1575,14 +1575,6 @@ PYOUTER
   printf 'raw-inputs-removed=true\n' > "${sample_root}/raw-inputs-removed.txt"
   rm -rf -- "${sample_tmp}"
   local result_status=0
-  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
-    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
-        --sample-root "${sample_root}" \
-        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.${id}" \
-        --tier "${requested_tier}" --project-id "${id}"; then
-      result_status=1
-    fi
-  fi
   [[ "${protection_e2e_status}" -eq 0 ]] || result_status=1
   [[ "${actual_static}" == "${expected_static}" ]] || result_status=1
   [[ "${actual_baseline}" == "${expected_baseline}" ]] || result_status=1
@@ -1898,6 +1890,16 @@ done
 
 if ! sanitize_evidence; then
   overall_status=1
+else
+  gnu_bash_sample_root="${artifact_root}/gnu-bash"
+  if [[ -d "${gnu_bash_sample_root}" || -L "${gnu_bash_sample_root}" ]]; then
+    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
+        --sample-root "${gnu_bash_sample_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.gnu-bash" \
+        --tier "${requested_tier}" --project-id "gnu-bash"; then
+      overall_status=1
+    fi
+  fi
 fi
 python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \

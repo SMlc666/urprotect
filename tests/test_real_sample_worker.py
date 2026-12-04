@@ -86,15 +86,16 @@ class RealSampleWorkerTests(unittest.TestCase):
         self.assertIn("run-real-sample-protection-e2e.py", source)
         self.assertIn("e2e-row-start-ns.txt", source)
 
-    def test_slice2_measurement_runs_after_cleanup_and_uploads_both_evidence_roots(self) -> None:
+    def test_slice2_measurement_runs_after_sanitization_and_uploads_both_evidence_roots(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
-        start = source.index("process_project() {")
-        finalizer = source.index("finalize-real-sample-measurements.py", start)
-        remove_temporary_input = source.rfind('rm -rf -- "${sample_tmp}"', start, finalizer)
-        write_result = source.rfind("write_result \"${sample_root}\"", start, finalizer)
-        self.assertGreater(remove_temporary_input, start)
-        self.assertLess(write_result, remove_temporary_input)
-        self.assertGreater(finalizer, remove_temporary_input)
+        sanitize = source.rindex("if ! sanitize_evidence; then")
+        finalizer = source.index("finalize-real-sample-measurements.py")
+        aggregate = source.index("render-real-sample-report.py", sanitize)
+        evidence_gate = source.index("check-real-sample-evidence.py", aggregate)
+        self.assertLess(sanitize, finalizer)
+        self.assertLess(finalizer, aggregate)
+        self.assertLess(aggregate, evidence_gate)
+        self.assertEqual(source.count("finalize-real-sample-measurements.py"), 1)
 
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         upload_start = workflow.index("- name: Upload real-sample evidence (never raw inputs)")
