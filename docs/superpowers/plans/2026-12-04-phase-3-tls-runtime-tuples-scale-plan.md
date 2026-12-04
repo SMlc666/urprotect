@@ -22,7 +22,7 @@
 
 The fixture registry dimensions are 5 models (local-exec, initial-exec, local-dynamic, general-dynamic, TLSDESC) × 2 profiles (outer-execveat, host-context-entry) × 3 runtimes (glibc, musl, bionic) × 2 lifecycles (current-thread, registered-worker): 60 rows.
 
-Current evidence has exactly four promoted rows: initial-exec, local-dynamic, general-dynamic, and TLSDESC under glibc / host-context-entry / current-thread. The matrix producer marks all 15 outer-execveat registered-worker tuples not-applicable because that profile has no registered HostContext worker lifecycle. This is a profile decision, not evidence for any current-thread or HostContext worker row. The remaining 41 rows have no transformed matrix oracle; generated not-applicable or environment-unavailable placeholders do not close them.
+At the post-S0 baseline, evidence has exactly four promoted rows: initial-exec, local-dynamic, general-dynamic, and TLSDESC under glibc / host-context-entry / current-thread. The matrix producer marks all 15 outer-execveat registered-worker tuples not-applicable because that profile has no registered HostContext worker lifecycle. This is a profile decision, not evidence for any current-thread or HostContext worker row. The remaining 41 rows have no transformed matrix oracle; generated not-applicable or environment-unavailable placeholders do not close them.
 
 | Row ID | Current state | Slice | Full-scale terminal target | User scope proposal |
 | --- | --- | --- | --- | --- |
@@ -33,11 +33,11 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | local-exec.outer-execveat.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
 | local-exec.outer-execveat.bionic.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | local-exec.host-context-entry.glibc.current-thread | open: fallback disposition is not transformed evidence | S1 | accepted-and-runs |  |
-| local-exec.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix |  |
+| local-exec.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | DECIDED: in scope |
 | local-exec.host-context-entry.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
-| local-exec.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| local-exec.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | local-exec.host-context-entry.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
-| local-exec.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| local-exec.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | initial-exec.outer-execveat.glibc.current-thread | open: fallback disposition is not transformed evidence | S1 | accepted-and-runs |  |
 | initial-exec.outer-execveat.glibc.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | initial-exec.outer-execveat.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
@@ -45,11 +45,11 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | initial-exec.outer-execveat.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
 | initial-exec.outer-execveat.bionic.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | initial-exec.host-context-entry.glibc.current-thread | accepted-and-runs (promoted row) | S0 | accepted-and-runs |  |
-| initial-exec.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix |  |
+| initial-exec.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | DECIDED: in scope |
 | initial-exec.host-context-entry.musl.current-thread | open: no transformed runtime oracle | S2 | accepted-and-runs |  |
-| initial-exec.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| initial-exec.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | initial-exec.host-context-entry.bionic.current-thread | open: no transformed runtime oracle | S2 | accepted-and-runs |  |
-| initial-exec.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| initial-exec.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | local-dynamic.outer-execveat.glibc.current-thread | open: fallback disposition is not transformed evidence | S1 | accepted-and-runs |  |
 | local-dynamic.outer-execveat.glibc.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | local-dynamic.outer-execveat.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
@@ -57,11 +57,11 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | local-dynamic.outer-execveat.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
 | local-dynamic.outer-execveat.bionic.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | local-dynamic.host-context-entry.glibc.current-thread | accepted-and-runs (promoted row) | S0 | accepted-and-runs |  |
-| local-dynamic.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| local-dynamic.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | DECIDED: in scope |
 | local-dynamic.host-context-entry.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
-| local-dynamic.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| local-dynamic.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | local-dynamic.host-context-entry.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
-| local-dynamic.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| local-dynamic.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | general-dynamic.outer-execveat.glibc.current-thread | open: fallback disposition is not transformed evidence | S1 | accepted-and-runs |  |
 | general-dynamic.outer-execveat.glibc.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | general-dynamic.outer-execveat.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
@@ -69,11 +69,11 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | general-dynamic.outer-execveat.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
 | general-dynamic.outer-execveat.bionic.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | general-dynamic.host-context-entry.glibc.current-thread | accepted-and-runs (promoted row) | S0 | accepted-and-runs |  |
-| general-dynamic.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| general-dynamic.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | DECIDED: in scope |
 | general-dynamic.host-context-entry.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
-| general-dynamic.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| general-dynamic.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | general-dynamic.host-context-entry.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
-| general-dynamic.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| general-dynamic.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | tlsdesc.outer-execveat.glibc.current-thread | open: fallback disposition is not transformed evidence | S1 | accepted-and-runs |  |
 | tlsdesc.outer-execveat.glibc.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | tlsdesc.outer-execveat.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
@@ -81,14 +81,14 @@ Current evidence has exactly four promoted rows: initial-exec, local-dynamic, ge
 | tlsdesc.outer-execveat.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
 | tlsdesc.outer-execveat.bionic.registered-worker | not-applicable placeholder; close in S0 with profile evidence | S0 | not-applicable: outer profile has no registered-worker contract |  |
 | tlsdesc.host-context-entry.glibc.current-thread | accepted-and-runs (promoted row) | S0 | accepted-and-runs |  |
-| tlsdesc.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| tlsdesc.host-context-entry.glibc.registered-worker | open: no transformed worker oracle | S5a | accepted-and-runs under full declared matrix | DECIDED: in scope |
 | tlsdesc.host-context-entry.musl.current-thread | open: no transformed runtime oracle | S3 | accepted-and-runs |  |
-| tlsdesc.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| tlsdesc.host-context-entry.musl.registered-worker | open: no transformed worker oracle | S5b | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 | tlsdesc.host-context-entry.bionic.current-thread | open: no transformed runtime oracle | S4 | accepted-and-runs |  |
-| tlsdesc.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | PROPOSED OOS alternative |
+| tlsdesc.host-context-entry.bionic.registered-worker | open: no transformed worker oracle | S5c | accepted-and-runs under full declared matrix | REJECTED: OOS alternative; in scope |
 The full declared end state is 45 accepted-and-runs rows (all 30 current-thread tuples plus all 15 HostContext registered-worker tuples), 15 not-applicable outer registered-worker rows, and 0 rows remaining. Current evidence counts are 4 accepted-and-runs, 15 profile-inapplicable outer-worker rows, and 41 rows still open.
 
-The 45 non-outer rows are validation targets, not a current support claim. An `accepted-and-runs` row proves only its exact tuple; it does not broaden the runtime compatibility contract or waive parent acceptance. HostContext worker rows therefore remain open targets while the runtime contract excludes dynamic TLS worker claims. Closing those rows as out of scope requires the deciding contract evidence and an explicit ratified scope decision.
+The 45 non-outer rows are validation targets, not a current support claim. An `accepted-and-runs` row proves only its exact tuple; it does not broaden the runtime compatibility contract or waive parent acceptance.
 
 ## Family Execution Path and Pinned Cells
 
@@ -103,11 +103,13 @@ The 45 non-outer rows are validation targets, not a current support claim. An `a
 
 The four model-specific glibc current-thread controls keep their own model/fixture pairs. For every newly accepted row, the nearest malformed or ownership-negative case must retain its stable diagnostic and atomic no-publication result. A loader or managed preflight failure must include its actual first-failure stage; it cannot be relabeled environment-unavailable after transformation was attempted.
 
-## PROPOSED Worker Scope Reduction
+## Worker Scope Decision — DECIDED 2026-12-04
 
-The current runtime compatibility specification says dynamic TLS worker lifecycle is outside the present contract, and musl/Bionic threaded claims remain outside scope. The 60-row matrix nevertheless declares those tuples. Therefore the plan's default scale remains full validation of all 45 non-outer-worker rows.
+**Decision:** FULL 45 validated / 15 profile-inapplicable / 0 remaining. The 32 validated / 13 out of scope / 15 profile-inapplicable carve-out is REJECTED. All 15 HostContext registered-worker rows remain in scope and require real tuple-specific evidence. This decision was recorded on [issue #28, comment 7394559563](https://github.com/urprotect-2026/urprotect/issues/28#issuecomment-7394559563).
 
-**PROPOSED — user ratification required:** If the user chooses to preserve the existing worker contract instead of validating every declared worker tuple, mark only these 13 HostContext worker rows out of scope after collecting the deciding contract/toolchain evidence: all five musl worker models, all five Bionic worker models, and glibc local-dynamic, general-dynamic, and TLSDESC worker models. Keep glibc local-exec and initial-exec worker rows in the in-scope target. With this proposal ratified, the alternative terminal counts are 32 validated, 13 out of scope, 15 outer-worker not applicable, and 0 remaining. Until ratification, all 13 stay open and the full 45-row validation target applies. A missing runtime lane alone is not deciding evidence.
+### Historical proposal (rejected)
+
+The earlier proposal was to mark 13 HostContext worker rows out of scope after collecting deciding contract/toolchain evidence: all five musl models, all five Bionic models, and glibc local-dynamic, general-dynamic, and TLSDESC. The proposal would have produced 32 validated / 13 out of scope / 15 profile-inapplicable / 0 remaining. It was not ratified and is superseded by the full-scope decision above; no worker row is closed by it.
 
 ## PR-Sized Slices
 
@@ -132,9 +134,26 @@ The current runtime compatibility specification says dynamic TLS worker lifecycl
 
 **Files:** native/urprotect-runtime/Makefile and TLS fixtures; scripts/run-tls-runtime-matrix.py; scripts/check-tls-runtime-matrix-evidence.py; TLS managed and Python tests; .github/workflows/ci.yml.
 
-- [ ] Add and execute glibc host-context local-exec current-thread evidence, preserving its own model fixture and exact selector.
-- [ ] Add all five glibc outer-execveat current-thread rows using the profile-matched launcher and baseline/target oracle.
-- [ ] Acceptance: six new glibc tuples have exact runtime identity, baseline and transformed behavior, closed roots, nearest negatives, and independent checker results. The known four promoted HostContext rows remain unchanged.
+#### Task 1: Add the HostContext local-exec current-thread row
+
+- [ ] Add managed and Python regressions first for the local-exec fixture, exact selector, and accepted-but-unpromoted row classification; run them red.
+- [ ] Add and execute `local-exec.host-context-entry.glibc.current-thread` through its HostContext profile while retaining its own model fixture and exact selector. Keep the four `promotedRows` unchanged.
+- [ ] Verify the managed TLS tests, Python TLS matrix/oracle tests, and the row's Protected Image and rehydration child checkers. Expected: this row has executed source/target evidence with exact glibc identity; the four known promoted row IDs and their evidence remain unchanged.
+- [ ] Checkpoint-commit this task after its focused verification.
+
+#### Task 2: Add the five outer-execveat current-thread rows
+
+- [ ] Add managed and Python regressions first for model-specific executable fixtures, profile-specific outer evidence, the path-preserving native launcher, and rejection of HostContext evidence as an outer result; run them red.
+- [ ] Add and execute all five `.outer-execveat.glibc.current-thread` rows through the actual `outer-execveat` profile and native launcher, with source/target behavior oracles. Do not use HostContext handoff evidence as an outer-row result.
+- [ ] Verify all five independent Protected Image/rehydration child roots, exact selector/source ownership, nearest negative witnesses, and the matrix checker. Expected: six new S1 row IDs are accepted-and-runs with exact runtime identity; the four existing promoted HostContext row IDs are unchanged.
+- [ ] Checkpoint-commit this task after its focused verification.
+
+#### Task 3: Wire CI and record S1 evidence
+
+- [ ] Update CI to build and run the path-preserving native launcher with the TLS matrix producer, then invoke the independent matrix checker on the retained root.
+- [ ] Run focused managed and Python tests, the full producer, and a separate checker invocation on the AArch64 glibc oracle. Record the actual identity, commands, row counts, root/checker results, and any unavailable stage without relabeling partial evidence.
+- [ ] Update this S1 record from observed results. Expected after S1: ten accepted rows (four promoted controls plus six S1 rows), 15 profile-inapplicable outer workers, and 35 open rows; the full-scale target remains 45 validated / 15 profile-inapplicable / 0 remaining.
+- [ ] Checkpoint-commit this task after its focused verification.
 
 ### S2 — Lead with initial-exec in musl and Bionic
 
@@ -166,26 +185,25 @@ S5 is split into independently mergeable runtime tranches; each owns only its fi
 **Files:** native/urprotect-runtime worker/TLS fixtures and adapter; TLS matrix producer/checker; runtime compatibility and TLS evidence contracts; managed and Python TLS tests; glibc workflow.
 
 - [ ] Extend worker evidence to transformed targets for all five models on glibc; prove the glibc initial-exec control first.
-- [ ] Acceptance under the full plan: all five glibc rows are accepted-and-runs with the per-thread and release-order observations above. If the user ratifies the existing 13-row PROPOSED reduction, validate glibc local-exec and initial-exec and close the other three rows as out of scope only with row-specific deciding evidence.
+- [ ] Acceptance: all five glibc rows are accepted-and-runs with the per-thread and release-order observations above.
 
 ### S5b — Resolve the five musl HostContext worker tuples
 
 **Files:** native/urprotect-runtime worker/TLS fixtures and adapter; TLS matrix producer/checker; runtime compatibility and TLS evidence contracts; managed and Python TLS tests; musl workflow.
 
 - [ ] Extend worker evidence to transformed targets for all five models on musl with exact model and runtime evidence.
-- [ ] Acceptance under the full plan: all five musl rows are accepted-and-runs with the per-thread and release-order observations above. If the user ratifies the existing 13-row PROPOSED reduction, close these five rows as out of scope only with row-specific deciding evidence.
+- [ ] Acceptance: all five musl rows are accepted-and-runs with the per-thread and release-order observations above.
 
 ### S5c — Resolve the five Bionic HostContext worker tuples
 
 **Files:** native/urprotect-runtime worker/TLS fixtures and adapter; TLS matrix producer/checker; runtime compatibility and TLS evidence contracts; managed and Python TLS tests; Bionic workflow.
 
 - [ ] Extend worker evidence to transformed targets for all five models on Bionic with exact model and runtime evidence.
-- [ ] Acceptance under the full plan: all five Bionic rows are accepted-and-runs with the per-thread and release-order observations above. If the user ratifies the existing 13-row PROPOSED reduction, close these five rows as out of scope only with row-specific deciding evidence.
+- [ ] Acceptance: all five Bionic rows are accepted-and-runs with the per-thread and release-order observations above.
 
 ## Plan Acceptance
 
 - [ ] The independent checker derives and verifies all 60 exact row identities, terminal classifications, and root hashes.
 - [ ] Full scale: 45 transformed rows independently validated, 15 outer-worker rows explicitly not-applicable, 0 remaining.
-- [ ] If and only if the user ratifies the PROPOSED worker reduction: 32 validated, 13 explicitly out of scope, 15 not applicable, 0 remaining.
-- [ ] Keep parent.tls-runtime-tuples open until one of those complete, checker-verified states is reached. Environment-unavailable, runtime-failure, and placeholder not-applicable rows remain open.
+- [ ] Keep parent.tls-runtime-tuples open until the full, checker-verified state is reached. Environment-unavailable, runtime-failure, and placeholder not-applicable rows remain open.
 
