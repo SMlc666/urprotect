@@ -136,6 +136,14 @@ class OuterProbeFailure(RuntimeError):
         self.exit_status = exit_status
 
 
+class OuterLauncherFailure(RuntimeError):
+    """The outer TLS launcher returned a nonzero status after its probe passed."""
+
+    def __init__(self, message: str, exit_status: int) -> None:
+        super().__init__(message)
+        self.exit_status = exit_status
+
+
 def enumerate_registry_products(registry: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
     """Return each registered tuple once, with its identity derived from dimensions."""
     for dimension, expected_values in REGISTRY_DIMENSIONS.items():
@@ -536,6 +544,8 @@ def record_unexpected_outer_row_failure(
         stage = "outer-process-isolation-probe-record"
     elif isinstance(error, OuterProbeFailure):
         stage = "outer-process-isolation-preflight"
+    elif isinstance(error, OuterLauncherFailure):
+        stage = "outer-execveat-launcher"
     probe_path = row_root / "outer-isolation-probe.json"
     row["firstFailureStage"] = stage
     retained_names = (
@@ -560,7 +570,7 @@ def record_unexpected_outer_row_failure(
         if evidence_path.is_symlink() or not evidence_path.is_file():
             fail(f"cannot retain terminal TLS row failure evidence: {relative}")
         retained_evidence.append({"path": relative, "sha256": sha256(evidence_path)})
-    if isinstance(error, OuterProbeFailure):
+    if isinstance(error, (OuterProbeFailure, OuterLauncherFailure)):
         exit_status = error.exit_status
     else:
         exit_status = error.code if isinstance(error, SystemExit) and type(error.code) is int else None
@@ -601,10 +611,49 @@ def classify_outer_probe_result(
     probe: dict[str, Any],
     stdout: bytes,
     stderr: bytes,
+    *,
+    row_id: str,
+    model: str,
 ) -> str:
     expected_denial = b"bwrap: Creating new namespace failed: Operation not permitted\n"
     if not isinstance(probe, dict):
         raise OuterProbeRecordError("outer process isolation probe record is not an object")
+    expected_fields = {
+        "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
+        "stage", "status", "failureCode", "commandId", "command", "exitStatus",
+        "stdoutPath", "stderrPath", "stdoutSha256", "stderrSha256", "diagnostic",
+    }
+    if (
+        set(probe) != expected_fields
+        or type(probe.get("schemaVersion")) is not int
+        or probe.get("schemaVersion") != 1
+        or probe.get("kind") != "tls-outer-execveat-environment-probe"
+        or probe.get("rowId") != row_id
+        or probe.get("model") != model
+        or probe.get("profile") != "outer-execveat"
+        or probe.get("runtime") != "glibc"
+        or probe.get("lifecycle") != "current-thread"
+        or probe.get("stage") != "outer-process-isolation-preflight"
+        or probe.get("commandId") != "bubblewrap.namespace-probe.v1"
+        or probe.get("stdoutPath") != f"{row_id}/outer-isolation-probe.stdout"
+        or probe.get("stderrPath") != f"{row_id}/outer-isolation-probe.stderr"
+    ):
+        raise OuterProbeRecordError("outer process isolation probe record does not bind the exact tuple and schema")
+    command = probe.get("command")
+    required_command_parts = (
+        "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--ro-bind", "/", "--", "/bin/true",
+    )
+    if (
+        not isinstance(command, list)
+        or not command
+        or len(command) > 64
+        or any(not isinstance(value, str) or len(value.encode("utf-8")) > 512 for value in command)
+        or Path(command[0]).name != "bwrap"
+        or any(part not in command for part in required_command_parts)
+        or type(probe.get("exitStatus")) is not int
+    ):
+        raise OuterProbeRecordError("outer process isolation probe record does not bind the exact invocation")
     streams_bound = (
         probe.get("stdoutSha256") == hashlib.sha256(stdout).hexdigest()
         and probe.get("stderrSha256") == hashlib.sha256(stderr).hexdigest()
@@ -723,6 +772,8 @@ def run_outer_evidence(
         probe,
         probe_stdout_path.read_bytes(),
         probe_stderr_path.read_bytes(),
+        row_id=row_id,
+        model=model,
     )
     if probe_disposition == "runtime-failure":
         raise OuterProbeFailure(
@@ -758,10 +809,11 @@ def run_outer_evidence(
         finalize_outer_row(row_root, row_id)
         return row
     if completed.returncode != 0:
-        fail(
+        raise OuterLauncherFailure(
             f"native glibc outer TLS row {row_id} failed after its isolation probe passed "
             f"(exit {completed.returncode}); retained diagnostics: {row_root}; "
-            + completed.stdout[-2048:] + completed.stderr[-2048:]
+            + completed.stdout[-2048:] + completed.stderr[-2048:],
+            completed.returncode,
         )
     for artifact_name in ("protected-image.bin", "native-image.bin", "pt-tls-template.bin"):
         if artifact_name == "pt-tls-template.bin":

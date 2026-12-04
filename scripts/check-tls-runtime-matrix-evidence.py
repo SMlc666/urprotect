@@ -800,6 +800,13 @@ def check_outer_runtime_failure(
             and failure.get("exitStatus") != probe.get("exitStatus")
         ):
             fail(f"{row_id}: terminal preflight status differs from its retained probe invocation")
+        if stage == "outer-execveat-launcher":
+            if (
+                type(failure.get("exitStatus")) is not int
+                or failure.get("exitStatus") == 0
+                or not {"outer-runner.stdout", "outer-runner.stderr"} <= set(by_name)
+            ):
+                fail(f"{row_id}: outer launcher failure lost its nonzero status or retained streams")
     elif failure.get("firstFailureStage") in {
         "outer-process-isolation-preflight",
         "outer-process-isolation-probe-record",

@@ -65,14 +65,30 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
     def test_outer_probe_classification_separates_denial_from_availability(self) -> None:
         producer = load_matrix_producer()
+        row_id = "local-exec.outer-execveat.glibc.current-thread"
         denied_stderr = b"bwrap: Creating new namespace failed: Operation not permitted\n"
         empty_stdout = b""
 
         def probe(status: str, failure: str | None, exit_status: int, stderr: bytes) -> dict[str, object]:
             return {
+                "schemaVersion": 1,
+                "kind": "tls-outer-execveat-environment-probe",
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "stage": "outer-process-isolation-preflight",
                 "status": status,
                 "failureCode": failure,
+                "commandId": "bubblewrap.namespace-probe.v1",
+                "command": [
+                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
+                ],
                 "exitStatus": exit_status,
+                "stdoutPath": f"{row_id}/outer-isolation-probe.stdout",
+                "stderrPath": f"{row_id}/outer-isolation-probe.stderr",
                 "stdoutSha256": hashlib.sha256(empty_stdout).hexdigest(),
                 "stderrSha256": hashlib.sha256(stderr).hexdigest(),
                 "diagnostic": stderr.decode("utf-8"),
@@ -80,21 +96,40 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
         classify = producer.classify_outer_probe_result
         denied = probe("environment-unavailable", "namespace-creation-denied", 1, denied_stderr)
-        self.assertEqual(classify(denied, empty_stdout, denied_stderr), "environment-unavailable")
+        self.assertEqual(
+            classify(denied, empty_stdout, denied_stderr, row_id=row_id, model="local-exec"),
+            "environment-unavailable",
+        )
 
         available = probe("passed", None, 0, b"")
-        self.assertEqual(classify(available, empty_stdout, b""), "available")
+        self.assertEqual(classify(available, empty_stdout, b"", row_id=row_id, model="local-exec"), "available")
 
         missing = probe("failed", "bubblewrap-missing", 127, b"bubblewrap is missing\n")
-        self.assertEqual(classify(missing, empty_stdout, b"bubblewrap is missing\n"), "runtime-failure")
+        self.assertEqual(
+            classify(missing, empty_stdout, b"bubblewrap is missing\n", row_id=row_id, model="local-exec"),
+            "runtime-failure",
+        )
 
         loopback_denied = b"bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
         unexpected = probe("failed", "unexpected-probe-failure", 1, loopback_denied)
-        self.assertEqual(classify(unexpected, empty_stdout, loopback_denied), "runtime-failure")
+        self.assertEqual(
+            classify(unexpected, empty_stdout, loopback_denied, row_id=row_id, model="local-exec"),
+            "runtime-failure",
+        )
         inconsistent = dict(available)
         inconsistent["stderrSha256"] = "0" * 64
         with self.assertRaisesRegex(producer.OuterProbeRecordError, "retained streams"):
-            classify(inconsistent, empty_stdout, b"")
+            classify(inconsistent, empty_stdout, b"", row_id=row_id, model="local-exec")
+        wrong_tuple = dict(available)
+        wrong_tuple["rowId"] = "initial-exec.outer-execveat.glibc.current-thread"
+        try:
+            classify(wrong_tuple, empty_stdout, b"", row_id=row_id, model="local-exec")
+        except TypeError as error:
+            self.fail(f"outer probe classifier must bind its exact tuple: {error}")
+        except producer.OuterProbeRecordError as error:
+            self.assertIn("tuple", str(error))
+        else:
+            self.fail("outer probe classifier accepted a probe record for another row")
 
     def test_outer_child_failure_uses_the_retained_passing_probe(self) -> None:
         producer = load_matrix_producer()
@@ -105,18 +140,108 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         facts = {"template": b"tls", "fileSize": 3, "memorySize": 3, "zeroFillSize": 0, "alignment": 1, "owningLoad": 1}
         invocations: list[list[str]] = []
 
+        def fake_base_row(
+            artifact_root: Path,
+            row: str,
+            model: str,
+            source_fixture: Path,
+            source_fixture_id: str,
+            profile: str,
+            runtime: str,
+            lifecycle: str,
+            result: str,
+            reason: str,
+            row_facts: dict[str, object],
+            managed_gate_path: Path,
+            identity: dict[str, object],
+            **kwargs: object,
+        ) -> dict[str, object]:
+            row_root = artifact_root / row
+            row_root.mkdir(parents=True, exist_ok=True)
+            source_path = row_root / "source-image.bin"
+            source_path.write_bytes(b"synthetic outer fixture")
+            (row_root / "pt-tls-template.bin").write_bytes(bytes(row_facts["template"]))
+            (row_root / "native-preflight.json").write_text("{}\n")
+            managed_gate_path.write_text("managed gate passed\n")
+            (row_root / "managed-semantic-gate.txt").write_bytes(managed_gate_path.read_bytes())
+            source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            return {
+                "rowId": row,
+                "model": model,
+                "profile": profile,
+                "runtime": runtime,
+                "lifecycle": lifecycle,
+                "result": result,
+                "reason": reason,
+                "sourceFixture": source_fixture_id,
+                "sourceSha256": source_sha,
+                "runtimeIdentitySha256": identity["identitySha256"],
+                "expectedEntryStatus": kwargs.get("expected_entry_status"),
+                "protectedSha256": None,
+                "nativeSha256": None,
+                "perThread": "not-run",
+                "zeroFill": "not-run",
+                "publicationResult": "not-published",
+                "rollbackResult": "not-applicable",
+                "evidencePaths": [
+                    f"{row}/source-image.bin",
+                    f"{row}/pt-tls-template.bin",
+                    f"{row}/native-preflight.json",
+                    f"{row}/managed-semantic-gate.txt",
+                ],
+            }
+
         def outer_runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
             invocations.append(command)
             row_root = Path(kwargs["env"]["TLS_EVIDENCE_ARTIFACT_ROOT"]) / row_id
             row_root.mkdir(parents=True, exist_ok=True)
+            source_path = row_root / "source-image.bin"
+            path_provider_path = row_root / "path-provider.so"
+            source_sha = hashlib.sha256(source_path.read_bytes()).hexdigest()
+            path_provider_path.write_bytes(b"synthetic outer path provider")
+            path_provider_sha = hashlib.sha256(path_provider_path.read_bytes()).hexdigest()
+            (row_root / "outer-profile-invocation.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "kind": "tls-outer-execveat-profile-invocation",
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "sourcePath": f"{row_id}/source-image.bin",
+                "sourceFixture": source_fixture_id,
+                "sourceSha256": source_sha,
+                "functionSymbol": "urp_entry",
+                "functionSelector": "dynsym:11",
+                "expectedEntryStatus": 43,
+                "producerId": configuration["producer_id"],
+                "pathProviderFixture": producer.OUTER_PATH_FIXTURE,
+                "pathProviderPath": f"{row_id}/path-provider.so",
+                "pathProviderSha256": path_provider_sha,
+            }))
             stdout = b""
             stderr = b""
             (row_root / "outer-isolation-probe.stdout").write_bytes(stdout)
             (row_root / "outer-isolation-probe.stderr").write_bytes(stderr)
             (row_root / "outer-isolation-probe.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "kind": "tls-outer-execveat-environment-probe",
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "stage": "outer-process-isolation-preflight",
                 "status": "passed",
                 "failureCode": None,
+                "commandId": "bubblewrap.namespace-probe.v1",
+                "command": [
+                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
+                ],
                 "exitStatus": 0,
+                "stdoutPath": f"{row_id}/outer-isolation-probe.stdout",
+                "stderrPath": f"{row_id}/outer-isolation-probe.stderr",
                 "stdoutSha256": hashlib.sha256(stdout).hexdigest(),
                 "stderrSha256": hashlib.sha256(stderr).hexdigest(),
                 "diagnostic": "",
@@ -125,12 +250,12 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as temporary:
             with (
-                mock.patch.object(producer, "base_row", return_value={"rowId": row_id}),
+                mock.patch.object(producer, "base_row", side_effect=fake_base_row),
                 mock.patch.object(producer, "tls_facts", return_value=facts),
                 mock.patch.object(producer, "find_symbol_selector", return_value=("dynsym", 11)),
                 mock.patch.object(producer.subprocess, "run", side_effect=outer_runner),
             ):
-                with self.assertRaisesRegex(SystemExit, "after its isolation probe passed"):
+                with self.assertRaisesRegex(producer.OuterLauncherFailure, "after its isolation probe passed") as failure:
                     producer.run_outer_evidence(
                         artifact_root=Path(temporary),
                         managed_gate_path=Path(temporary) / "managed-gate.txt",
@@ -141,6 +266,67 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                         runtime_identity=runtime_identity,
                         configuration=configuration,
                     )
+                terminal = producer.record_unexpected_outer_row_failure(
+                    artifact_root=Path(temporary),
+                    managed_gate_path=Path(temporary) / "managed-gate.txt",
+                    model="local-exec",
+                    row_id=row_id,
+                    source_fixture_id=source_fixture_id,
+                    runtime_identity=runtime_identity,
+                    configuration=configuration,
+                    error=failure.exception,
+                )
+            failure_record = json.loads((Path(temporary) / row_id / "row-failure.json").read_text())
+            self.assertEqual(terminal["firstFailureStage"], "outer-execveat-launcher")
+            self.assertEqual(failure_record["exitStatus"], 1)
+            self.assertEqual(
+                failure_record["probeRecord"],
+                {
+                    "path": f"{row_id}/outer-isolation-probe.json",
+                    "sha256": hashlib.sha256((Path(temporary) / row_id / "outer-isolation-probe.json").read_bytes()).hexdigest(),
+                },
+            )
+            checker = load_matrix_checker()
+            with mock.patch.object(
+                checker.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["readelf"],
+                    0,
+                    "  11: 0000000000000000 0 FUNC GLOBAL DEFAULT 1 urp_entry\n",
+                    "",
+                ),
+            ):
+                checker.check_outer_runtime_failure(
+                    Path(temporary),
+                    terminal,
+                    {Path(path).name: Path(temporary) / path for path in terminal["evidencePaths"]},
+                    runtime_identity,
+                )
+            failure_record["exitStatus"] = None
+            (Path(temporary) / row_id / "row-failure.json").write_text(json.dumps(failure_record))
+            producer.finalize_outer_row(Path(temporary) / row_id, row_id)
+            with mock.patch.object(
+                checker.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess(
+                    ["readelf"],
+                    0,
+                    "  11: 0000000000000000 0 FUNC GLOBAL DEFAULT 1 urp_entry\n",
+                    "",
+                ),
+            ):
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    f"{row_id}: outer launcher failure lost its nonzero status",
+                ):
+                    checker.check_outer_runtime_failure(
+                        Path(temporary),
+                        terminal,
+                        {Path(path).name: Path(temporary) / path for path in terminal["evidencePaths"]},
+                        runtime_identity,
+                    )
+        self.assertEqual(getattr(failure.exception, "exit_status", None), 1)
         self.assertEqual(len(invocations), 1)
 
     def test_outer_probe_record_mismatch_emits_all_rows_before_checker_verdict(self) -> None:
@@ -277,7 +463,13 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     "outer TLS probe record differs from its retained output\n",
                     encoding="utf-8",
                 )
-                producer.classify_outer_probe_result(probe_record, probe_stdout, probe_stderr)
+                producer.classify_outer_probe_result(
+                    probe_record,
+                    probe_stdout,
+                    probe_stderr,
+                    row_id=failed_id,
+                    model="local-exec",
+                )
                 raise AssertionError("a mismatched probe record must fail classification")
             return simple_row(
                 kwargs["row_id"], kwargs["model"], "outer-execveat", "glibc", "current-thread", "accepted-and-runs",
