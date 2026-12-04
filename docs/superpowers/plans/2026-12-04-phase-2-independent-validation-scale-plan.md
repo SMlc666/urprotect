@@ -112,6 +112,8 @@ Verification record: the oracle workspace passed the focused contract module at 
 - [ ] Record per-row end-to-end elapsed time and the byte total of the sanitized retained evidence for this pilot row; preserve tier and project identity in the measurements.
 - [ ] Acceptance: at least one unmodified glibc sample has an independently validated transformed function; any pilot rejection is still reported and does not become a false success.
 
+Progress record: the local focused contracts pass (Protected Image workflow 10/10, rehydration evidence 88/88, real-sample E2E outcomes 8/8, measurement contracts 7/7, real-sample evidence 27/27 and 41/41, and worker contracts 15/15). Shell syntax, Python compilation, workflow YAML parsing, and `git diff --check` pass. The AArch64 oracle row has not run: both SSH attempts timed out during the banner exchange through `198.19.0.1:3128`; the verified branch bundle is local at `/tmp/phase2-slice2.bundle` and `/workspace` remains untouched. No end-to-end stage result or per-row elapsed/byte measurement is claimed yet.
+
 ### Slice 3 — Musl and Bionic pilot rows
 
 **Files:** scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; scripts/check-rehydration-evidence.py; tests/test_real_sample_evidence.py; .github/workflows/ci.yml.
