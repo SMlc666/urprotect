@@ -105,7 +105,8 @@ Verification record: the oracle workspace passed the focused contract module at 
 
 **Files:** scripts/run-real-sample-matrix.sh; scripts/run-isolated-real-sample.py; scripts/run-protected-image-e2e.sh or a narrowly scoped real-sample caller; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; tests/test_real_sample_evidence.py; tests/test_protected_image_evidence.py; .github/workflows/ci.yml.
 
-- [ ] Select the first uniquely selectable glibc candidate among the locked gnu-bash/caddy pilot rows only after Slice 1's exact symbol record exists.
+- [x] Select the first uniquely selectable glibc candidate among the locked gnu-bash/caddy pilot rows only after Slice 1's exact symbol record exists.
+  - Selected gnu-bash `bin/bash`, locked `dynsym:2385` → `main`, address `0x32b80`, size 6268, source SHA-256 `f5918390c5b15392ad8835e8368a79c1ee9937fbb19f2349cccf5d4524183299`; Slice 1 marks this selector selected and exact.
 - [ ] Produce and independently check the original input, candidate, Protected Image, rehydrated Native Image, baseline/target behavior, and byte-dependent source checks before cleanup.
 - [ ] Retain successful and rejected candidate outcomes with first-failure stage and replayable sanitized diagnostics.
 - [ ] Record per-row end-to-end elapsed time and the byte total of the sanitized retained evidence for this pilot row; preserve tier and project identity in the measurements.
