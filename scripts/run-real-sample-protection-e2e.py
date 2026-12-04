@@ -1123,7 +1123,21 @@ def main() -> int:
         print(f"real-sample protection E2E failed safely: {safe_failure_message(error)}", file=sys.stderr)
         return 1
     print(f"real-sample protection E2E {result['status']}: {result['projectId']} ({result['tier']})")
-    return 0 if result["status"] == "passed" else 1
+    terminal_statuses = {"passed", "rejected", "environment-unavailable"}
+    end_to_end = result.get("endToEnd")
+    if (
+        result.get("status") not in terminal_statuses
+        or not isinstance(end_to_end, dict)
+        or end_to_end.get("status") != result.get("status")
+    ):
+        print(
+            "real-sample protection E2E failed safely: row did not produce a matching terminal outcome",
+            file=sys.stderr,
+        )
+        return 1
+    # The row disposition is evidence, not the process result. The independent
+    # real-sample evidence gate decides whether a recorded rejection is allowed.
+    return 0
 
 
 if __name__ == "__main__":

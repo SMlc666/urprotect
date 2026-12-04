@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import importlib.util
 from pathlib import Path
@@ -9,6 +10,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,6 +32,28 @@ CANDIDATE_SHA256 = "b" * 64
 
 
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_terminal_rejection_is_successful_row_evidence_production(self) -> None:
+        result = {
+            "projectId": "gnu-bash",
+            "tier": "pr",
+            "status": "rejected",
+            "endToEnd": {
+                "status": "rejected",
+                "firstFailure": {"stage": "candidate", "diagnostic": {"code": "PassUnsupported"}},
+            },
+        }
+
+        with patch.object(E2E, "parse_args", return_value=argparse.Namespace()), patch.object(
+            E2E, "run_row", return_value=result
+        ):
+            self.assertEqual(0, E2E.main())
+
+    def test_row_without_terminal_record_remains_a_process_failure(self) -> None:
+        with patch.object(E2E, "parse_args", return_value=argparse.Namespace()), patch.object(
+            E2E, "run_row", side_effect=E2E.RowError("row did not produce a terminal report")
+        ):
+            self.assertEqual(1, E2E.main())
+
     @staticmethod
     def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
         if len(function_bytes) != 4:
