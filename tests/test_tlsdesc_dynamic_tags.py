@@ -188,6 +188,49 @@ class TlsdescDynamicTagPatcherTests(unittest.TestCase):
         self.assertEqual(len(actual), len(original))
         self.assertEqual(actual, bytes(expected))
 
+    def test_success_finds_one_tlsdesc_owner_inside_a_multi_entry_plt_table(self) -> None:
+        original = bytearray(make_elf())
+        struct.pack_into("<Q", original, DYNAMIC_OFFSET + 3 * DYNAMIC_ENTRY_SIZE + 8, 3 * PATCHER.RELA_ENTRY_SIZE)
+        struct.pack_into("<QQq", original, RELA_OFFSET, 0x400480, (2 << 32) | 1026, 0)
+        struct.pack_into("<QQq", original, RELA_OFFSET + PATCHER.RELA_ENTRY_SIZE, 0x400488, (3 << 32) | 1026, 0)
+        struct.pack_into(
+            "<QQq",
+            original,
+            RELA_OFFSET + 2 * PATCHER.RELA_ENTRY_SIZE,
+            DESCRIPTOR_ADDRESS,
+            (1 << 32) | PATCHER.R_AARCH64_TLSDESC,
+            0,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="tlsdesc-patcher-multi-plt-") as directory:
+            fixture = Path(directory) / "fixture.so"
+            fixture.write_bytes(original)
+            PATCHER.patch(fixture)
+            actual = fixture.read_bytes()
+
+        self.assertEqual(len(actual), len(original))
+        self.assertEqual(
+            struct.unpack_from("<QQ", actual, DYNAMIC_OFFSET + 5 * DYNAMIC_ENTRY_SIZE),
+            (PATCHER.DT_TLSDESC_PLT, PLT_ADDRESS),
+        )
+        self.assertEqual(
+            struct.unpack_from("<QQ", actual, DYNAMIC_OFFSET + 6 * DYNAMIC_ENTRY_SIZE),
+            (PATCHER.DT_TLSDESC_GOT, DESCRIPTOR_ADDRESS - 8),
+        )
+
+    def test_multiple_tlsdesc_plt_owners_are_rejected(self) -> None:
+        original = bytearray(make_elf())
+        struct.pack_into("<Q", original, DYNAMIC_OFFSET + 3 * DYNAMIC_ENTRY_SIZE + 8, 2 * PATCHER.RELA_ENTRY_SIZE)
+        struct.pack_into(
+            "<QQq",
+            original,
+            RELA_OFFSET + PATCHER.RELA_ENTRY_SIZE,
+            DESCRIPTOR_ADDRESS + 16,
+            (2 << 32) | PATCHER.R_AARCH64_TLSDESC,
+            0,
+        )
+        self.assert_rejected_unchanged(bytes(original))
+
     def test_nonzero_tag_or_value_in_either_post_null_slot_is_rejected(self) -> None:
         for slot in (6, 7):
             for tag, value in ((DT_DEBUG, 0), (PATCHER.DT_NULL, 1)):
