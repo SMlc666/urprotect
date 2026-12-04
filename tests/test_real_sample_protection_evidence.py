@@ -150,6 +150,15 @@ def end_to_end_record(case: str) -> dict:
         },
         "firstFailure": first_failure,
         "stages": stages,
+        **({
+            "producerOutcome": {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            }
+        } if first_failure is not None and first_failure.get("stage") == "candidate" else {}),
     }
 
 
@@ -591,6 +600,57 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             policy_selectors=["dynsym:17"],
         )
         self.assertTrue(any("replay" in message and "sanitized" in message for message in errors), errors)
+
+    def test_candidate_rejection_requires_preserved_producer_cause(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"].pop("producerOutcome")
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertTrue(any("producer outcome" in error for error in errors), errors)
+
+    def test_candidate_rejection_cannot_relabel_the_generic_stage_failure_as_producer_cause(self) -> None:
+        errors, report, root = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        report["endToEnd"]["producerOutcome"]["diagnostic"] = {
+            "code": "CandidateUnavailable",
+            "message": "Selected function producer did not publish a candidate.",
+        }
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertTrue(any("product-specific" in error for error in errors), errors)
 
     def test_end_to_end_first_failure_diagnostic_matches_function_outcome(self) -> None:
         errors, report, root = self.check_case("candidate-rejected")

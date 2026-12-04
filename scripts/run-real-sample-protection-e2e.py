@@ -46,6 +46,14 @@ REPLAY_COMMANDS = frozenset({
 DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+PRODUCER_CLASSIFICATIONS = frozenset({
+    "InvalidInput",
+    "ProvenUnsafe",
+    "PassUnsupported",
+    "CandidateNeedsValidation",
+    "ValidationFailed",
+    "ValidatedWithinScope",
+})
 MAX_ELF_BYTES = 128 * 1024 * 1024
 MAX_SECTION_COUNT = 65536
 MAX_SECTION_BYTES = 64 * 1024 * 1024
@@ -499,6 +507,39 @@ def _first_failure(
     }
 
 
+def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
+    if not isinstance(function, dict):
+        return None
+    classification = function.get("outcome")
+    diagnostics = function.get("diagnostics")
+    if (
+        not isinstance(classification, str)
+        or classification not in PRODUCER_CLASSIFICATIONS
+        or not isinstance(diagnostics, list)
+    ):
+        return None
+    error_diagnostics = [
+        diagnostic for diagnostic in diagnostics
+        if isinstance(diagnostic, dict) and diagnostic.get("severity") == "Error"
+    ]
+    if not error_diagnostics:
+        return None
+    diagnostic = error_diagnostics[0]
+    code = diagnostic.get("code")
+    message = diagnostic.get("message")
+    if (
+        not isinstance(code, str)
+        or not DIAGNOSTIC_CODE.fullmatch(code)
+        or not isinstance(message, str)
+        or not SAFE_MESSAGE.fullmatch(message)
+    ):
+        return None
+    return {
+        "classification": classification,
+        "diagnostic": {"code": code, "message": message},
+    }
+
+
 def _stage(name: str, status: str, **fields: Any) -> dict[str, Any]:
     result = {"name": name, "status": status}
     result.update(fields)
@@ -751,6 +792,12 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         if candidate_ok:
             stages.append(_stage("candidate", "passed", candidateSha256=product_sha256))
         else:
+            producer_outcome = _normalized_producer_outcome(
+                matching_functions[0] if len(matching_functions) == 1 else None
+            )
+            if producer_outcome is None:
+                raise RowError("candidate failure lacks a sanitized producer classification and diagnostic")
+            end_to_end["producerOutcome"] = producer_outcome
             if candidate_rejected:
                 candidate_code = "CandidateRejected"
                 candidate_message = "Selected function producer rejected the generated candidate."

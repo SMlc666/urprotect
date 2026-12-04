@@ -126,6 +126,14 @@ PROTECTION_COUNT_FIELDS = (
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
+    "InvalidInput",
+    "ProvenUnsafe",
+    "PassUnsupported",
+    "CandidateNeedsValidation",
+    "ValidationFailed",
+    "ValidatedWithinScope",
+})
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
     "urprotect.protect",
     "urprotect.protect-image",
@@ -343,6 +351,33 @@ def check_real_sample_protection_end_to_end(
                     or function_failure.get("diagnostic") != diagnostic
                 ):
                     errors.append(f"{label} first-failure diagnostic differs from the function outcome")
+
+    producer_outcome = value.get("producerOutcome")
+    requires_producer_outcome = status == "rejected" and first_failure_stage == "candidate"
+    if requires_producer_outcome and not isinstance(producer_outcome, dict):
+        errors.append(f"{label} candidate rejection requires a preserved producer outcome")
+    if producer_outcome is not None:
+        if not isinstance(producer_outcome, dict) or set(producer_outcome) != {"classification", "diagnostic"}:
+            errors.append(f"{label} producer outcome must contain only classification and diagnostic")
+        else:
+            classification = producer_outcome.get("classification")
+            if (
+                not isinstance(classification, str)
+                or classification not in REAL_SAMPLE_PRODUCER_CLASSIFICATIONS
+            ):
+                errors.append(f"{label} producer outcome classification is unsupported")
+            diagnostic = producer_outcome.get("diagnostic")
+            if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+                errors.append(f"{label} producer outcome diagnostic must contain only code and message")
+            else:
+                code = diagnostic.get("code")
+                message = diagnostic.get("message")
+                if not isinstance(code, str) or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(code):
+                    errors.append(f"{label} producer outcome diagnostic code is invalid")
+                elif code in {"CandidateUnavailable", "CandidateRejected"}:
+                    errors.append(f"{label} producer outcome must preserve a product-specific diagnostic")
+                if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+                    errors.append(f"{label} producer outcome diagnostic message is not sanitized")
 
     source_stage = stage_values.get("original-input", {})
     if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:

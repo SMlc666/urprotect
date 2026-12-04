@@ -54,6 +54,27 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         ):
             self.assertEqual(1, E2E.main())
 
+    def test_candidate_failure_projection_preserves_product_classification_and_diagnostic(self) -> None:
+        function = {
+            "outcome": "PassUnsupported",
+            "diagnostics": [{
+                "severity": "Error",
+                "code": "ProtectionUnsupportedInstruction",
+                "message": "The selected function has no return instruction in its bounded CFG.",
+            }],
+        }
+
+        self.assertEqual(
+            {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            },
+            E2E._normalized_producer_outcome(function),
+        )
+
     @staticmethod
     def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
         if len(function_bytes) != 4:
