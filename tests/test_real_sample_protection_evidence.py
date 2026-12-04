@@ -548,6 +548,28 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         )
         self.assertTrue(any("before cleanup" in message for message in errors), errors)
 
+    def test_rejected_row_may_record_an_unobserved_loader_identity(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["runtimeIdentity"]["loaderSha256"] = None
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertEqual([], errors)
+
     def test_rejected_end_to_end_outcome_requires_replayable_sanitized_diagnostic(self) -> None:
         errors, report, root = self.check_case("candidate-rejected")
         self.assertEqual([], errors)

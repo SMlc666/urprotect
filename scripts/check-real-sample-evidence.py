@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import Any
@@ -65,6 +66,7 @@ REQUIRED_FILES = (
     "result.json",
 )
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+MAX_ROW_EVIDENCE_ENTRIES = 100_000
 RESERVED_HELPER_STATUSES = {ISOLATION_TIMEOUT_STATUS, ISOLATION_ENVIRONMENT_STATUS}
 SANITIZATION_MARKER = "evidence-sanitized.txt"
 FORBIDDEN_SUFFIXES = {
@@ -275,8 +277,11 @@ def check_real_sample_protection_end_to_end(
     if not isinstance(loader_path, str) or not loader_path.startswith("/") or "\x00" in loader_path:
         errors.append(f"{label} runtime loader path is missing or invalid")
     loader_hash = runtime_identity.get("loaderSha256")
-    if not isinstance(loader_hash, str) or not SHA256.fullmatch(loader_hash):
-        errors.append(f"{label} runtime loader SHA-256 is missing or invalid")
+    if loader_hash is None:
+        if status == "passed":
+            errors.append(f"{label} passed without a measured runtime loader SHA-256")
+    elif not isinstance(loader_hash, str) or not SHA256.fullmatch(loader_hash):
+        errors.append(f"{label} runtime loader SHA-256 is invalid")
 
     stages = value.get("stages")
     if not isinstance(stages, list) or len(stages) != len(REAL_SAMPLE_E2E_STAGES):
@@ -2338,6 +2343,235 @@ def _sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _count_sanitized_regular_file_bytes(roots: tuple[Path, ...]) -> int:
+    total = 0
+    entries_seen = 0
+    for root in roots:
+        absolute_root = Path(os.path.abspath(root))
+        if root.is_symlink() or not root.is_dir() or Path(os.path.realpath(root)) != absolute_root:
+            raise EvidenceError("measurement evidence root is missing or unsafe")
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            try:
+                with os.scandir(directory) as stream:
+                    entries = list(stream)
+            except OSError as error:
+                raise EvidenceError("measurement evidence cannot be enumerated safely") from error
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > MAX_ROW_EVIDENCE_ENTRIES:
+                    raise EvidenceError("measurement evidence exceeds its entry-count bound")
+                try:
+                    metadata = entry.stat(follow_symlinks=False)
+                except OSError as error:
+                    raise EvidenceError("measurement evidence changed during enumeration") from error
+                if stat.S_ISLNK(metadata.st_mode):
+                    raise EvidenceError("measurement evidence contains a symlink")
+                if stat.S_ISDIR(metadata.st_mode):
+                    pending.append(Path(entry.path))
+                    continue
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size < 0:
+                    raise EvidenceError("measurement evidence contains a non-regular file")
+                total += metadata.st_size
+    return total
+
+
+def _read_measurement(path: Path) -> dict[str, Any]:
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size <= 0 or before.st_size > 1024 * 1024:
+            raise EvidenceError("e2e-measurement.json is missing, unsafe, or over-bound")
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            opened = os.fstat(descriptor)
+            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size):
+                raise EvidenceError("e2e-measurement.json changed while opening")
+            data = bytearray()
+            while len(data) <= 1024 * 1024:
+                chunk = os.read(descriptor, min(65536, 1024 * 1024 + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) > 1024 * 1024:
+                raise EvidenceError("e2e-measurement.json exceeds its read bound")
+        finally:
+            os.close(descriptor)
+        value = json.loads(data.decode("utf-8"))
+    except EvidenceError:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise EvidenceError("e2e-measurement.json is missing or malformed") from error
+    if not isinstance(value, dict):
+        raise EvidenceError("e2e-measurement.json root must be an object")
+    return value
+
+
+def check_real_sample_measurement(
+    sample_root: Path,
+    protected_root: Path,
+    *,
+    expected_project_id: str,
+    expected_tier: str,
+    expected_source_sha256: str,
+) -> list[str]:
+    label = f"{expected_project_id}: end-to-end measurement"
+    errors: list[str] = []
+    measurement_path = sample_root / "e2e-measurement.json"
+    try:
+        measurement = _read_measurement(measurement_path)
+        protected_present = protected_root.exists()
+        if protected_root.is_symlink():
+            raise EvidenceError("Protected Image evidence root is a symlink")
+        expected_unit = f"real-sample.{expected_project_id}"
+        if protected_root.name != expected_unit or protected_root.parent.name != "glibc":
+            errors.append(f"{label} Protected Image path does not match the selected row")
+        if protected_present and not protected_root.is_dir():
+            errors.append(f"{label} Protected Image root is not a directory")
+        if not protected_present and measurement.get("protectedImageRootPresent") is not False:
+            errors.append(f"{label} Protected Image root presence does not match its measurement")
+        if protected_present and measurement.get("protectedImageRootPresent") is not True:
+            errors.append(f"{label} Protected Image root presence does not match its measurement")
+        if (sample_root / "e2e-row-start-ns.txt").exists() or (sample_root / "e2e-row-start-ns.txt").is_symlink():
+            errors.append(f"{label} row start marker remains after finalization")
+        if measurement.get("schemaVersion") != 1:
+            errors.append(f"{label} schemaVersion must be 1")
+        if measurement.get("tier") != expected_tier or measurement.get("projectId") != expected_project_id:
+            errors.append(f"{label} tier/project identity does not match the locked row")
+        if measurement.get("sourceSha256") != expected_source_sha256 or not SHA256.fullmatch(expected_source_sha256):
+            errors.append(f"{label} source digest does not match the locked member ELF")
+        elapsed = measurement.get("elapsedMilliseconds")
+        if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed < 0:
+            errors.append(f"{label} elapsedMilliseconds must be a nonnegative integer")
+        byte_count = measurement.get("sanitizedEvidenceBytes")
+        if (
+            not isinstance(byte_count, int)
+            or isinstance(byte_count, bool)
+            or byte_count <= 0
+        ):
+            errors.append(f"{label} sanitizedEvidenceBytes must be a positive integer")
+        expected_roots = [f"real-samples/{expected_tier}/{expected_project_id}"]
+        roots = [sample_root]
+        if protected_present:
+            expected_roots.append(f"protected-image/{expected_tier}/glibc/{expected_unit}")
+            roots.append(protected_root)
+        if measurement.get("evidenceRoots") != expected_roots:
+            errors.append(f"{label} evidenceRoots do not match the retained evidence trees")
+        if measurement.get("includesMeasurementFile") is not True:
+            errors.append(f"{label} byte total must include e2e-measurement.json")
+        observed_bytes = _count_sanitized_regular_file_bytes(tuple(roots))
+        if byte_count != observed_bytes:
+            errors.append(f"{label} sanitized evidence byte total differs from retained regular files")
+    except EvidenceError as error:
+        errors.append(f"{label}: {error}")
+    return errors
+
+
+def check_real_sample_child_evidence(
+    sample_root: Path,
+    artifacts_root: Path,
+    *,
+    project_id: str,
+    tier: str,
+    source_sha256: str,
+    end_to_end: dict[str, Any],
+) -> list[str]:
+    if project_id != "gnu-bash":
+        return []
+    unit = f"real-sample.{project_id}"
+    child_root = artifacts_root / "protected-image" / tier / "glibc" / unit
+    stages = end_to_end.get("stages")
+    protected_stage = next(
+        (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "protected-image"),
+        None,
+    ) if isinstance(stages, list) else None
+    candidate_stage = next(
+        (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "candidate"),
+        None,
+    ) if isinstance(stages, list) else None
+    if protected_stage is None or candidate_stage is None:
+        return [f"{project_id}: end-to-end stages omit candidate or Protected Image"]
+    errors: list[str] = []
+    if child_root.is_symlink():
+        return [f"{project_id}: Protected Image root is a symlink"]
+    if not child_root.exists():
+        if end_to_end.get("status") == "passed" or protected_stage.get("status") == "passed":
+            errors.append(f"{project_id}: Protected Image root is missing for a passed row")
+        elif candidate_stage.get("status") == "passed" and protected_stage.get("status") == "not-run":
+            errors.append(f"{project_id}: Protected Image stage is not-run after candidate passed")
+        return errors
+    if not child_root.is_dir():
+        return [f"{project_id}: Protected Image root is not a directory"]
+    if candidate_stage.get("status") != "passed" and protected_stage.get("status") == "not-run":
+        return [f"{project_id}: Protected Image root exists although the candidate stage did not run"]
+
+    stage: dict[str, Any] = {}
+    try:
+        stage_value = read_json(child_root / "stage.json", f"{project_id} Protected Image stage")
+        if isinstance(stage_value, dict):
+            stage = stage_value
+    except EvidenceError:
+        errors.append(f"{project_id}: Protected Image stage record is missing or malformed")
+    protected_argv = [
+        sys.executable,
+        str(SCRIPT_DIR / "check-protected-image-evidence.py"),
+        str(child_root),
+        "--tier", tier,
+        "--runtime", "glibc",
+        "--unit", unit,
+    ]
+    if stage.get("status") != "passed":
+        protected_argv.append("--expect-failure")
+    try:
+        result = subprocess.run(
+            protected_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0:
+            errors.append(f"{project_id}: independent Protected Image checker rejected retained child evidence")
+    except (OSError, subprocess.TimeoutExpired):
+        errors.append(f"{project_id}: independent Protected Image checker could not complete")
+
+    child_statuses: list[str] = []
+    for name in ("stage.json", "rehydration.json", "handoff.json", "target-loader.json", "behavioral-oracle.json"):
+        try:
+            record = read_json(child_root / name, f"{project_id} child {name}")
+        except EvidenceError:
+            child_statuses.append("missing")
+            continue
+        child_statuses.append(record.get("status") if isinstance(record, dict) else "malformed")
+    rehydration_argv = [
+        sys.executable,
+        str(SCRIPT_DIR / "check-rehydration-evidence.py"),
+        str(child_root),
+        "--tier", tier,
+        "--runtime", "glibc",
+        "--unit", unit,
+        "--sanitized-real-sample",
+        "--source-sha256", source_sha256,
+    ]
+    if not child_statuses or any(status != "passed" for status in child_statuses):
+        rehydration_argv.append("--expect-failure")
+    try:
+        result = subprocess.run(
+            rehydration_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0:
+            errors.append(f"{project_id}: independent rehydration checker rejected retained child evidence")
+    except (OSError, subprocess.TimeoutExpired):
+        errors.append(f"{project_id}: independent rehydration checker could not complete")
+    return errors
+
+
 def check_pilot_function_protection(
     project: dict[str, Any],
     root: Path,
@@ -2797,6 +3031,33 @@ def check_sample(
             source_hash_from_file if source_hash_from_file else None,
         )
     )
+    if project_id == "gnu-bash":
+        function_report_path = sample_root / "function-protection" / "report.json"
+        try:
+            function_report = read_json(function_report_path, f"{project_id}/function-protection/report.json")
+        except EvidenceError:
+            function_report = None
+        end_to_end = function_report.get("endToEnd") if isinstance(function_report, dict) else None
+        if end_to_end is not None:
+            protected_root = root.parent.parent / "protected-image" / tier / "glibc" / "real-sample.gnu-bash"
+            errors.extend(check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id=project_id,
+                expected_tier=tier,
+                expected_source_sha256=source_hash_from_file or "",
+            ))
+            if isinstance(end_to_end, dict):
+                errors.extend(check_real_sample_child_evidence(
+                    sample_root,
+                    root.parent.parent,
+                    project_id=project_id,
+                    tier=tier,
+                    source_sha256=source_hash_from_file or "",
+                    end_to_end=end_to_end,
+                ))
+            else:
+                errors.append(f"{project_id}: end-to-end report must be an object")
     return errors
 
 

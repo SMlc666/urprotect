@@ -1,0 +1,200 @@
+"""Unit tests for normalized real-sample end-to-end outcomes."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/run-real-sample-protection-e2e.py"
+SPEC = importlib.util.spec_from_file_location("real_sample_protection_e2e", RUNNER)
+assert SPEC is not None and SPEC.loader is not None
+E2E = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(E2E)
+
+IDENTITY = {
+    "table": "dynsym",
+    "index": 2385,
+    "name": "main",
+    "address": "0x32b80",
+    "size": 6268,
+}
+SOURCE_SHA256 = "a" * 64
+CANDIDATE_SHA256 = "b" * 64
+
+
+class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    @staticmethod
+    def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
+        if len(function_bytes) != 4:
+            raise ValueError("synthetic function must have four bytes")
+        data = bytearray(512)
+        ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+        struct.pack_into(
+            "<16sHHIQQQIHHHHHH", data, 0,
+            ident, 3, 183, 1, 0, 0, 192, 0, 64, 0, 0, 64, 5, 4,
+        )
+        data[64:68] = function_bytes
+        data[68:74] = b"\0main\0"
+        struct.pack_into("<IBBHQQ", data, 104, 1, 0x12, 0, 1, 0x1000, 4)
+        names = b"\0.text\0.dynstr\0.dynsym\0.shstrtab\0"
+        data[128 : 128 + len(names)] = names
+        section_headers = [
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (1, 1, 6, 0x1000, 64, 4, 0, 0, 4, 0),
+            (7, 3, 0, 0, 68, 6, 0, 0, 1, 0),
+            (15, 11, 0, 0, 80, 48, 2, 1, 8, 24),
+            (23, 3, 0, 0, 128, len(names), 0, 0, 1, 0),
+        ]
+        for index, values in enumerate(section_headers):
+            struct.pack_into("<IIQQQQIIQQ", data, 192 + index * 64, *values)
+        path.write_bytes(data)
+
+    def test_bounded_process_allows_candidate_files_larger_than_output_limit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-bounded-process-") as directory:
+            root = Path(directory)
+            candidate = root / "candidate.elf"
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b'x' * (2 * 1024 * 1024)); print('ok')",
+                    str(candidate),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+            )
+
+            self.assertEqual(0, status)
+            self.assertEqual(2 * 1024 * 1024, candidate.stat().st_size)
+            self.assertEqual("ok\n", stdout_path.read_text(encoding="utf-8"))
+
+    def test_bounded_process_terminates_and_caps_excessive_command_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-bounded-process-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * (2 * 1024 * 1024))"],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+            )
+
+            self.assertEqual(125, status)
+            self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_COMMAND_OUTPUT_BYTES)
+            self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
+    def test_bounded_elf_symbol_reader_extracts_exact_aarch64_function_bytes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-elf-reader-") as directory:
+            original = Path(directory) / "original.elf"
+            candidate = Path(directory) / "candidate.elf"
+            self.write_minimal_aarch64_elf(original, b"\x01\x02\x03\x04")
+            self.write_minimal_aarch64_elf(candidate, b"\x05\x06\x07\x08")
+
+            identity, original_bytes = E2E.elf_function(original, "dynsym", index=1)
+            candidate_identity, candidate_bytes = E2E.elf_function(candidate, "dynsym", name="main")
+
+        self.assertEqual(
+            {"table": "dynsym", "index": 1, "name": "main", "address": "0x1000", "size": 4},
+            identity,
+        )
+        self.assertEqual(identity["name"], candidate_identity["name"])
+        self.assertNotEqual(original_bytes, candidate_bytes)
+
+    def test_successful_validation_is_credited_only_after_all_stages_pass(self) -> None:
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=True,
+            candidate_generated=True,
+            candidate_rejected=False,
+            end_to_end={"status": "passed", "firstFailure": None},
+        )
+
+        self.assertEqual("passed", outcome["validationStatus"])
+        self.assertIsNone(outcome["firstFailure"])
+
+    def test_missing_candidate_retains_candidate_generation_failure_without_credit(self) -> None:
+        failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateUnavailable", "message": "Candidate was not published."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=None,
+            phase1_transformed=False,
+            candidate_generated=False,
+            candidate_rejected=False,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("not-run", outcome["validationStatus"])
+        self.assertEqual("candidate-generation", outcome["firstFailure"]["stage"])
+        self.assertEqual(failure["diagnostic"], outcome["firstFailure"]["diagnostic"])
+
+    def test_published_but_rejected_candidate_is_not_independently_validated(self) -> None:
+        failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateRejected", "message": "Candidate was rejected."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=False,
+            candidate_generated=True,
+            candidate_rejected=True,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("not-run", outcome["validationStatus"])
+        self.assertTrue(outcome["rejected"])
+        self.assertEqual("candidate-rejection", outcome["firstFailure"]["stage"])
+
+    def test_later_chain_failure_is_retained_as_validation_failure(self) -> None:
+        failure = {
+            "stage": "baseline-target-behavior",
+            "diagnostic": {"code": "BehaviorMismatch", "message": "Baseline and target behavior differed."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=True,
+            candidate_generated=True,
+            candidate_rejected=False,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("failed", outcome["validationStatus"])
+        self.assertEqual("independent-validation", outcome["firstFailure"]["stage"])
+        self.assertEqual(failure["diagnostic"], outcome["firstFailure"]["diagnostic"])
+
+    def test_replay_record_rejects_path_leaks(self) -> None:
+        with self.assertRaisesRegex(ValueError, "sanitized"):
+            E2E.make_replay_record(
+                "urprotect.protect",
+                ["urprotect", "protect", "/tmp/private/input"],
+                1,
+                "c" * 64,
+                "d" * 64,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

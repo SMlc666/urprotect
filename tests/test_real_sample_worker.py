@@ -80,6 +80,34 @@ class RealSampleWorkerTests(unittest.TestCase):
             "launcher_path must be inherited by every generated worker",
         )
 
+    def test_first_glibc_pilot_forces_runtime_closure_and_runs_real_sample_e2e(self) -> None:
+        source = MATRIX.read_text(encoding="utf-8")
+        self.assertIn('"${id}" == "gnu-bash"', source)
+        self.assertIn("run-real-sample-protection-e2e.py", source)
+        self.assertIn("e2e-row-start-ns.txt", source)
+
+    def test_slice2_measurement_runs_after_cleanup_and_uploads_both_evidence_roots(self) -> None:
+        source = MATRIX.read_text(encoding="utf-8")
+        start = source.index("process_project() {")
+        finalizer = source.index("finalize-real-sample-measurements.py", start)
+        remove_temporary_input = source.rfind('rm -rf -- "${sample_tmp}"', start, finalizer)
+        write_result = source.rfind("write_result \"${sample_root}\"", start, finalizer)
+        self.assertGreater(remove_temporary_input, start)
+        self.assertLess(write_result, remove_temporary_input)
+        self.assertGreater(finalizer, remove_temporary_input)
+
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        upload_start = workflow.index("- name: Upload real-sample evidence (never raw inputs)")
+        upload_end = workflow.index("runtime-matrix-native-arm64:", upload_start)
+        upload = workflow[upload_start:upload_end]
+        self.assertIn(".artifacts/real-samples/", upload)
+        self.assertIn(".artifacts/protected-image/", upload)
+        contracts_start = workflow.index("- name: Run required bionic Node.js Python contracts")
+        contracts_end = workflow.index("- name: Check explicit protection policy", contracts_start)
+        contracts = workflow[contracts_start:contracts_end]
+        self.assertIn("python3 tests/test_real_sample_protection_e2e.py", contracts)
+        self.assertIn("python3 tests/test_real_sample_measurements.py", contracts)
+
     def test_embedded_evidence_sanitizer_python_parses(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         opening = source.index("<<'PYSANITIZE'; then\n") + len("<<'PYSANITIZE'; then\n")

@@ -148,6 +148,8 @@ jobs:
           python3 tests/test_bionic_node_closure.py
           python3 tests/test_real_sample_worker.py
           python3 tests/test_real_sample_protection_evidence.py
+          python3 tests/test_real_sample_protection_e2e.py
+          python3 tests/test_real_sample_measurements.py
           tests/test_real_sample_worker_cleanup.sh
       - name: Check explicit protection policy
         run: python3 scripts/validate-protection-policy.py fixtures/real-samples/protection-policy.json
@@ -1054,7 +1056,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: real-samples-${{ env.REAL_SAMPLE_TIER }}-${{ github.run_id }}
-          path: .artifacts/real-samples/
+          path: |
+            .artifacts/real-samples/
+            .artifacts/protected-image/
           if-no-files-found: error
 
   runtime-matrix-native-arm64:
