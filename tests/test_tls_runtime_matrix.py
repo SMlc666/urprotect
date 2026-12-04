@@ -314,7 +314,11 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         matrix = "Run independent transformed TLS runtime matrix"
         self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap", workflow)
         self.assertIn("bwrap --version", workflow)
+        self.assertIn("apparmor-profiles", workflow)
+        self.assertIn("bwrap-userns-restrict", workflow)
+        self.assertIn("apparmor_parser -r", workflow)
         self.assertLess(workflow.index(install), workflow.index(matrix))
+        self.assertLess(workflow.index("apparmor_parser -r"), workflow.index(matrix))
 
     def test_local_exec_host_context_current_thread_uses_its_own_fixture_and_selector(self) -> None:
         producer = load_matrix_producer()
