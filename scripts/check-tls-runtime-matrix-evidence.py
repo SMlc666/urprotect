@@ -570,6 +570,13 @@ def check_outer_process_isolation_probe(
         if record["failureCode"] is not None or record["exitStatus"] != 0 or stdout or stderr:
             fail(f"{row_id}: successful outer process isolation probe has a failure observation")
         return
+    if expected_status == "failed":
+        if (
+            record.get("failureCode") not in {"unexpected-probe-failure", "bubblewrap-missing"}
+            or record["exitStatus"] == 0
+        ):
+            fail(f"{row_id}: failed outer process isolation probe lacks a bounded failure observation")
+        return
     exact_denial = b"bwrap: Creating new namespace failed: Operation not permitted\n"
     if (
         record.get("failureCode") != "namespace-creation-denied"
@@ -696,7 +703,7 @@ def check_outer_runtime_failure(
     expected_fields = {
         "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
         "result", "firstFailureStage", "exceptionType", "exitStatus", "diagnostic",
-        "sourceSha256", "runtimeIdentitySha256", "retainedEvidence",
+        "probeRecord", "sourceSha256", "runtimeIdentitySha256", "retainedEvidence",
     }
     if (
         set(failure) != expected_fields
@@ -750,34 +757,54 @@ def check_outer_runtime_failure(
     if row_root.is_symlink() or not row_root.is_dir():
         fail(f"{row_id}: outer runtime-failure row root is missing or unsafe")
     check_closed_manifest(row_root)
-    if failure.get("firstFailureStage") == "outer-process-isolation-preflight":
+    probe_names = {
+        "outer-isolation-probe.json",
+        "outer-isolation-probe.stdout",
+        "outer-isolation-probe.stderr",
+    }
+    present_probe_names = probe_names & set(by_name)
+    probe_binding = failure.get("probeRecord")
+    probe_path = by_name.get("outer-isolation-probe.json")
+    expected_probe_binding = None
+    if probe_path is not None:
+        expected_probe_binding = {
+            "path": f"{row_id}/outer-isolation-probe.json",
+            "sha256": digest(probe_path),
+        }
+    if probe_binding != expected_probe_binding:
+        fail(f"{row_id}: terminal row record is not bound to its retained outer probe invocation")
+    if present_probe_names and present_probe_names != probe_names:
+        fail(f"{row_id}: terminal outer probe record and streams are incomplete")
+    if present_probe_names:
         if not {"outer-profile-invocation.json", "source-image.bin", "path-provider.so"} <= set(by_name):
-            fail(f"{row_id}: outer preflight failure lacks its exact profile invocation")
+            fail(f"{row_id}: terminal outer failure lacks its exact profile invocation")
         check_outer_profile_invocation(root, row, by_name)
-        probe_path = by_name.get("outer-isolation-probe.json")
-        stdout_path = by_name.get("outer-isolation-probe.stdout")
-        stderr_path = by_name.get("outer-isolation-probe.stderr")
-        if probe_path is None or stdout_path is None or stderr_path is None:
-            fail(f"{row_id}: outer preflight failure lacks its probe record and streams")
         probe = read_json_bounded(probe_path, f"{row_id}.outer-isolation-probe")
-        stdout = stdout_path.read_bytes()
-        stderr = stderr_path.read_bytes()
+        stage = failure.get("firstFailureStage")
+        if stage == "outer-process-isolation-preflight":
+            expected_probe_status = "failed"
+        elif stage == "outer-process-isolation-probe-record":
+            expected_probe_status = probe.get("status")
+            if expected_probe_status not in {"passed", "failed", "environment-unavailable"}:
+                fail(f"{row_id}: terminal row record references an invalid outer probe status")
+        else:
+            expected_probe_status = "passed"
+        check_outer_process_isolation_probe(
+            root,
+            row,
+            by_name,
+            expected_status=expected_probe_status,
+        )
         if (
-            probe.get("rowId") != row_id
-            or probe.get("model") != row["model"]
-            or probe.get("profile") != "outer-execveat"
-            or probe.get("runtime") != "glibc"
-            or probe.get("lifecycle") != "current-thread"
-            or probe.get("stage") != "outer-process-isolation-preflight"
-            or probe.get("status") != "failed"
-            or probe.get("failureCode") != "unexpected-probe-failure"
-            or type(probe.get("exitStatus")) is not int
-            or probe["exitStatus"] == 0
-            or probe.get("stdoutSha256") != hashlib.sha256(stdout).hexdigest()
-            or probe.get("stderrSha256") != hashlib.sha256(stderr).hexdigest()
-            or probe.get("diagnostic") != stderr.decode("utf-8", errors="replace")
+            stage == "outer-process-isolation-preflight"
+            and failure.get("exitStatus") != probe.get("exitStatus")
         ):
-            fail(f"{row_id}: unexpected outer preflight failure differs from its retained probe output")
+            fail(f"{row_id}: terminal preflight status differs from its retained probe invocation")
+    elif failure.get("firstFailureStage") in {
+        "outer-process-isolation-preflight",
+        "outer-process-isolation-probe-record",
+    }:
+        fail(f"{row_id}: outer probe failure stage lacks its retained invocation")
 
 
 def check_outer_native_preflight(row: dict[str, Any], native: dict[str, Any]) -> None:

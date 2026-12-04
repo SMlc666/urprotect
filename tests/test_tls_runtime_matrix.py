@@ -80,25 +80,70 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
         classify = producer.classify_outer_probe_result
         denied = probe("environment-unavailable", "namespace-creation-denied", 1, denied_stderr)
-        self.assertEqual(classify(75, denied, empty_stdout, denied_stderr), "environment-unavailable")
+        self.assertEqual(classify(denied, empty_stdout, denied_stderr), "environment-unavailable")
 
         available = probe("passed", None, 0, b"")
-        self.assertEqual(classify(0, available, empty_stdout, b""), "available")
+        self.assertEqual(classify(available, empty_stdout, b""), "available")
 
         missing = probe("failed", "bubblewrap-missing", 127, b"bubblewrap is missing\n")
-        with self.assertRaisesRegex(SystemExit, "exact namespace creation denial"):
-            classify(75, missing, empty_stdout, b"bubblewrap is missing\n")
-        with self.assertRaisesRegex(SystemExit, "successful runner lacks a passing probe"):
-            classify(0, denied, empty_stdout, denied_stderr)
-        with self.assertRaisesRegex(SystemExit, "unexpected outer runner status"):
-            classify(1, missing, empty_stdout, b"bubblewrap is missing\n")
+        self.assertEqual(classify(missing, empty_stdout, b"bubblewrap is missing\n"), "runtime-failure")
 
         loopback_denied = b"bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
         unexpected = probe("failed", "unexpected-probe-failure", 1, loopback_denied)
-        with self.assertRaisesRegex(SystemExit, "unexpected outer runner status"):
-            classify(1, unexpected, empty_stdout, loopback_denied)
+        self.assertEqual(classify(unexpected, empty_stdout, loopback_denied), "runtime-failure")
+        inconsistent = dict(available)
+        inconsistent["stderrSha256"] = "0" * 64
+        with self.assertRaisesRegex(producer.OuterProbeRecordError, "retained streams"):
+            classify(inconsistent, empty_stdout, b"")
 
-    def test_unexpected_outer_row_failure_emits_all_rows_before_checker_verdict(self) -> None:
+    def test_outer_child_failure_uses_the_retained_passing_probe(self) -> None:
+        producer = load_matrix_producer()
+        row_id = "local-exec.outer-execveat.glibc.current-thread"
+        configuration = producer.OUTER_EXECVEAT_CURRENT_THREAD_MODELS["local-exec"]
+        source_fixture_id = Path(configuration["fixture"]).resolve().relative_to(ROOT).as_posix()
+        runtime_identity = {"identitySha256": "a" * 64}
+        facts = {"template": b"tls", "fileSize": 3, "memorySize": 3, "zeroFillSize": 0, "alignment": 1, "owningLoad": 1}
+        invocations: list[list[str]] = []
+
+        def outer_runner(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+            invocations.append(command)
+            row_root = Path(kwargs["env"]["TLS_EVIDENCE_ARTIFACT_ROOT"]) / row_id
+            row_root.mkdir(parents=True, exist_ok=True)
+            stdout = b""
+            stderr = b""
+            (row_root / "outer-isolation-probe.stdout").write_bytes(stdout)
+            (row_root / "outer-isolation-probe.stderr").write_bytes(stderr)
+            (row_root / "outer-isolation-probe.json").write_text(json.dumps({
+                "status": "passed",
+                "failureCode": None,
+                "exitStatus": 0,
+                "stdoutSha256": hashlib.sha256(stdout).hexdigest(),
+                "stderrSha256": hashlib.sha256(stderr).hexdigest(),
+                "diagnostic": "",
+            }))
+            return subprocess.CompletedProcess(command, 1, "", "outer TLS protected-image child failed with status 4\n")
+
+        with tempfile.TemporaryDirectory() as temporary:
+            with (
+                mock.patch.object(producer, "base_row", return_value={"rowId": row_id}),
+                mock.patch.object(producer, "tls_facts", return_value=facts),
+                mock.patch.object(producer, "find_symbol_selector", return_value=("dynsym", 11)),
+                mock.patch.object(producer.subprocess, "run", side_effect=outer_runner),
+            ):
+                with self.assertRaisesRegex(SystemExit, "after its isolation probe passed"):
+                    producer.run_outer_evidence(
+                        artifact_root=Path(temporary),
+                        managed_gate_path=Path(temporary) / "managed-gate.txt",
+                        tier="pr",
+                        model="local-exec",
+                        row_id=row_id,
+                        source_fixture_id=source_fixture_id,
+                        runtime_identity=runtime_identity,
+                        configuration=configuration,
+                    )
+        self.assertEqual(len(invocations), 1)
+
+    def test_outer_probe_record_mismatch_emits_all_rows_before_checker_verdict(self) -> None:
         producer = load_matrix_producer()
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
         row_ids = [product[0] for product in producer.enumerate_registry_products(registry)]
@@ -200,29 +245,40 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     "pathProviderSha256": provider_sha,
                 }))
                 probe_stdout = b""
-                probe_stderr = b"bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted\n"
+                probe_stderr = b""
                 (row_root / "outer-isolation-probe.stdout").write_bytes(probe_stdout)
                 (row_root / "outer-isolation-probe.stderr").write_bytes(probe_stderr)
-                (row_root / "outer-isolation-probe.json").write_text(json.dumps({
+                probe_record = {
+                    "schemaVersion": 1,
+                    "kind": "tls-outer-execveat-environment-probe",
                     "rowId": failed_id,
                     "model": "local-exec",
                     "profile": "outer-execveat",
                     "runtime": "glibc",
                     "lifecycle": "current-thread",
                     "stage": "outer-process-isolation-preflight",
-                    "status": "failed",
-                    "failureCode": "unexpected-probe-failure",
-                    "exitStatus": 1,
+                    "status": "passed",
+                    "failureCode": None,
+                    "commandId": "bubblewrap.namespace-probe.v1",
+                    "command": [
+                        "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                        "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
+                    ],
+                    "exitStatus": 0,
+                    "stdoutPath": f"{failed_id}/outer-isolation-probe.stdout",
+                    "stderrPath": f"{failed_id}/outer-isolation-probe.stderr",
                     "stdoutSha256": hashlib.sha256(probe_stdout).hexdigest(),
-                    "stderrSha256": hashlib.sha256(probe_stderr).hexdigest(),
+                    "stderrSha256": "0" * 64,
                     "diagnostic": probe_stderr.decode(),
-                }))
+                }
+                (row_root / "outer-isolation-probe.json").write_text(json.dumps(probe_record))
                 (row_root / "outer-runner.stdout").write_bytes(b"")
                 (row_root / "outer-runner.stderr").write_text(
-                    "outer process isolation preflight failed unexpectedly (status 1)\n",
+                    "outer TLS probe record differs from its retained output\n",
                     encoding="utf-8",
                 )
-                raise SystemExit("simulated outer process isolation preflight failure")
+                producer.classify_outer_probe_result(probe_record, probe_stdout, probe_stderr)
+                raise AssertionError("a mismatched probe record must fail classification")
             return simple_row(
                 kwargs["row_id"], kwargs["model"], "outer-execveat", "glibc", "current-thread", "accepted-and-runs",
             )
@@ -297,13 +353,17 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     "",
                 ),
             ):
-                checker.check_outer_runtime_failure(
-                    artifact_root,
-                    failed_row,
-                    {Path(path).name: artifact_root / path for path in failed_row["evidencePaths"]},
-                    identity,
-                )
-            self.assertEqual(failed_row["firstFailureStage"], "outer-process-isolation-preflight")
+                with self.assertRaisesRegex(
+                    SystemExit,
+                    f"{failed_id}: outer process isolation probe status/streams are not hash-bound",
+                ):
+                    checker.check_outer_runtime_failure(
+                        artifact_root,
+                        failed_row,
+                        {Path(path).name: artifact_root / path for path in failed_row["evidencePaths"]},
+                        identity,
+                    )
+            self.assertEqual(failed_row["firstFailureStage"], "outer-process-isolation-probe-record")
             self.assertTrue(any(path.endswith("/outer-isolation-probe.stderr") for path in failed_row["evidencePaths"]))
             with self.assertRaisesRegex(SystemExit, failed_id):
                 checker.require_outer_row_dispositions(set(checker.OUTER_CURRENT_THREAD_ROWS) - {failed_id}, set())
@@ -489,7 +549,8 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn('environment["URPROTECT_PREBUILT_CLI"] = "1"', producer_source)
         self.assertIn("classify_outer_probe_result(", producer_source)
         self.assertIn('if probe_disposition == "environment-unavailable":', producer_source)
-        self.assertIn("if completed.returncode not in {0, 75}:", producer_source)
+        self.assertIn("after its isolation probe passed", producer_source)
+        self.assertIn('"probeRecord": probe_binding', producer_source)
         self.assertIn('"outer-behavioral-oracle.json"', producer_source)
         self.assertIn("children/nearest-negative/real-sample.", producer_source)
         self.assertIn("check_outer_behavioral_oracle", checker_source)

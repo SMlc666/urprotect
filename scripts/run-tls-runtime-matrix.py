@@ -124,6 +124,18 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
+class OuterProbeRecordError(RuntimeError):
+    """A retained outer isolation probe record does not match its own streams."""
+
+
+class OuterProbeFailure(RuntimeError):
+    """The retained outer isolation probe observed an unexpected failure."""
+
+    def __init__(self, message: str, exit_status: int) -> None:
+        super().__init__(message)
+        self.exit_status = exit_status
+
+
 def enumerate_registry_products(registry: dict[str, Any]) -> list[tuple[str, str, str, str, str]]:
     """Return each registered tuple once, with its identity derived from dimensions."""
     for dimension, expected_values in REGISTRY_DIMENSIONS.items():
@@ -520,14 +532,11 @@ def record_unexpected_outer_row_failure(
     )
     row_root = artifact_root / row_id
     stage = "outer-row-execution"
+    if isinstance(error, OuterProbeRecordError):
+        stage = "outer-process-isolation-probe-record"
+    elif isinstance(error, OuterProbeFailure):
+        stage = "outer-process-isolation-preflight"
     probe_path = row_root / "outer-isolation-probe.json"
-    if probe_path.is_file() and not probe_path.is_symlink():
-        try:
-            probe = json.loads(probe_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            probe = None
-        if isinstance(probe, dict) and probe.get("stage") == "outer-process-isolation-preflight":
-            stage = "outer-process-isolation-preflight"
     row["firstFailureStage"] = stage
     retained_names = (
         "path-provider.so",
@@ -551,7 +560,16 @@ def record_unexpected_outer_row_failure(
         if evidence_path.is_symlink() or not evidence_path.is_file():
             fail(f"cannot retain terminal TLS row failure evidence: {relative}")
         retained_evidence.append({"path": relative, "sha256": sha256(evidence_path)})
-    exit_status = error.code if isinstance(error, SystemExit) and type(error.code) is int else None
+    if isinstance(error, OuterProbeFailure):
+        exit_status = error.exit_status
+    else:
+        exit_status = error.code if isinstance(error, SystemExit) and type(error.code) is int else None
+    probe_binding = None
+    if probe_path.is_file() and not probe_path.is_symlink():
+        probe_binding = {
+            "path": f"{row_id}/outer-isolation-probe.json",
+            "sha256": sha256(probe_path),
+        }
     failure = {
         "schemaVersion": 1,
         "kind": "tls-runtime-row-failure",
@@ -565,6 +583,7 @@ def record_unexpected_outer_row_failure(
         "exceptionType": type(error).__name__,
         "exitStatus": exit_status,
         "diagnostic": diagnostic,
+        "probeRecord": probe_binding,
         "sourceSha256": row["sourceSha256"],
         "runtimeIdentitySha256": runtime_identity["identitySha256"],
         "retainedEvidence": retained_evidence,
@@ -579,44 +598,46 @@ def record_unexpected_outer_row_failure(
 
 
 def classify_outer_probe_result(
-    runner_status: int,
     probe: dict[str, Any],
     stdout: bytes,
     stderr: bytes,
 ) -> str:
     expected_denial = b"bwrap: Creating new namespace failed: Operation not permitted\n"
+    if not isinstance(probe, dict):
+        raise OuterProbeRecordError("outer process isolation probe record is not an object")
     streams_bound = (
         probe.get("stdoutSha256") == hashlib.sha256(stdout).hexdigest()
         and probe.get("stderrSha256") == hashlib.sha256(stderr).hexdigest()
         and probe.get("diagnostic") == stderr.decode("utf-8", errors="replace")
     )
+    if not streams_bound:
+        raise OuterProbeRecordError("outer process isolation probe record differs from its retained streams")
     if (
-        runner_status == 75
-        and probe.get("status") == "environment-unavailable"
+        probe.get("status") == "environment-unavailable"
         and probe.get("failureCode") == "namespace-creation-denied"
         and type(probe.get("exitStatus")) is int
         and probe.get("exitStatus") == 1
-        and streams_bound
         and stdout == b""
         and stderr == expected_denial
     ):
         return "environment-unavailable"
     if (
-        runner_status == 0
-        and probe.get("status") == "passed"
+        probe.get("status") == "passed"
         and probe.get("failureCode") is None
         and type(probe.get("exitStatus")) is int
         and probe.get("exitStatus") == 0
-        and streams_bound
         and stdout == b""
         and stderr == b""
     ):
         return "available"
-    if runner_status == 75:
-        fail("outer TLS unavailable sentinel lacks an exact namespace creation denial")
-    if runner_status == 0:
-        fail("outer TLS successful runner lacks a passing probe")
-    fail(f"outer TLS runner returned unexpected outer runner status {runner_status}")
+    if (
+        probe.get("status") == "failed"
+        and probe.get("failureCode") in {"unexpected-probe-failure", "bubblewrap-missing"}
+        and type(probe.get("exitStatus")) is int
+        and probe.get("exitStatus") != 0
+    ):
+        return "runtime-failure"
+    raise OuterProbeRecordError("outer process isolation probe classification differs from its retained invocation")
 
 
 def run_outer_evidence(
@@ -687,25 +708,28 @@ def run_outer_evidence(
     row_root = artifact_root / row_id
     (row_root / "outer-runner.stdout").write_text(completed.stdout, encoding="utf-8")
     (row_root / "outer-runner.stderr").write_text(completed.stderr, encoding="utf-8")
-    if completed.returncode not in {0, 75}:
-        fail(
-            f"native glibc outer TLS row {row_id} failed (exit {completed.returncode}); "
-            f"retained diagnostics: {row_root}; " + completed.stdout[-2048:] + completed.stderr[-2048:]
-        )
     probe_path = row_root / "outer-isolation-probe.json"
     if not probe_path.is_file():
-        fail(f"outer TLS row {row_id} completed without its isolation probe record")
-    probe = json.loads(probe_path.read_text(encoding="utf-8"))
+        raise OuterProbeRecordError(f"outer TLS row {row_id} completed without its isolation probe record")
+    try:
+        probe = json.loads(probe_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        raise OuterProbeRecordError(f"outer TLS row {row_id} retained an invalid isolation probe record") from error
     probe_stdout_path = row_root / "outer-isolation-probe.stdout"
     probe_stderr_path = row_root / "outer-isolation-probe.stderr"
     if not probe_stdout_path.is_file() or not probe_stderr_path.is_file():
-        fail(f"outer TLS row {row_id} completed without its isolation probe streams")
+        raise OuterProbeRecordError(f"outer TLS row {row_id} completed without its isolation probe streams")
     probe_disposition = classify_outer_probe_result(
-        completed.returncode,
         probe,
         probe_stdout_path.read_bytes(),
         probe_stderr_path.read_bytes(),
     )
+    if probe_disposition == "runtime-failure":
+        raise OuterProbeFailure(
+            f"outer process isolation preflight failed unexpectedly "
+            f"(status {probe['exitStatus']}): {probe['diagnostic']}",
+            probe["exitStatus"],
+        )
     if probe_disposition == "environment-unavailable":
         row.update({
             "result": "environment-unavailable",
@@ -733,6 +757,12 @@ def run_outer_evidence(
         })
         finalize_outer_row(row_root, row_id)
         return row
+    if completed.returncode != 0:
+        fail(
+            f"native glibc outer TLS row {row_id} failed after its isolation probe passed "
+            f"(exit {completed.returncode}); retained diagnostics: {row_root}; "
+            + completed.stdout[-2048:] + completed.stderr[-2048:]
+        )
     for artifact_name in ("protected-image.bin", "native-image.bin", "pt-tls-template.bin"):
         if artifact_name == "pt-tls-template.bin":
             continue
