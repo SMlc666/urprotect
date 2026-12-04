@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import struct
@@ -573,6 +574,365 @@ class CfiEvidenceTests(unittest.TestCase):
 
     def test_normal_target_return_is_rejected_after_manifest_refresh(self) -> None:
         self.assert_semantic_mutation_rejected("cppTargetNormalReturned", 1, "normal-return")
+
+
+class CfiRunnerArtifactRootTests(unittest.TestCase):
+    def test_runner_rejects_nested_root_beneath_existing_evidence_root_without_mutation(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-ancestor-", dir=artifact_base) as directory:
+            temporary_root = Path(directory)
+            evidence_root = temporary_root / "closed-evidence"
+            evidence_root.mkdir()
+            payload = evidence_root / "payload.json"
+            payload.write_text('{"preserve":true}\n', encoding="utf-8")
+            refresh_manifest(evidence_root)
+            manifest_before = (evidence_root / "SHA256SUMS").read_bytes()
+
+            def snapshot_tree(root: Path) -> dict[str, tuple[str, bytes | None]]:
+                snapshot = {}
+                for path in sorted(root.rglob("*")):
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_symlink():
+                        snapshot[relative] = ("symlink", os.readlink(path).encode())
+                    elif path.is_dir():
+                        snapshot[relative] = ("directory", None)
+                    else:
+                        snapshot[relative] = ("file", path.read_bytes())
+                return snapshot
+
+            tree_before = snapshot_tree(evidence_root)
+            requested_root = evidence_root / "nested" / "fresh"
+            fake_bin = temporary_root / "fake-bin"
+            fake_bin.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                    "--tier",
+                    "pr",
+                    "--artifact-root",
+                    str(requested_root),
+                ],
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(snapshot_tree(evidence_root), tree_before)
+            self.assertEqual((evidence_root / "SHA256SUMS").read_bytes(), manifest_before)
+            self.assertFalse(requested_root.exists())
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(
+                result.stderr,
+                f"CFI artifact root is nested under existing evidence root: {evidence_root}\n",
+            )
+
+    def test_runner_serializes_parent_and_child_roots_through_manifest_close(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-parent-child-race-", dir=artifact_base) as directory:
+            temporary_root = Path(directory)
+            parent_root = temporary_root / "foo"
+            child_root = parent_root / "bar"
+            barrier = temporary_root / "barrier"
+            fake_bin = temporary_root / "fake-bin"
+            barrier.mkdir()
+            fake_bin.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "flock": (
+                    "#!/usr/bin/python3\n"
+                    "import os,pathlib,subprocess,sys,time\n"
+                    "barrier=pathlib.Path(os.environ['CFI_TEST_BARRIER'])\n"
+                    "role=os.environ['CFI_TEST_ROLE']\n"
+                    "(barrier / ('flock-arrival-' + role)).touch()\n"
+                    "expected=os.environ['CFI_TEST_FLOCK_ROLES'].split(',')\n"
+                    "deadline=time.monotonic()+5\n"
+                    "while not all((barrier / ('flock-arrival-' + name)).exists() for name in expected):\n"
+                    " if time.monotonic() >= deadline: raise SystemExit(98)\n"
+                    " time.sleep(0.01)\n"
+                    "if role == 'child':\n"
+                    " deadline=time.monotonic()+5\n"
+                    " while not (barrier / 'parent-lock-held').exists():\n"
+                    "  if time.monotonic() >= deadline: raise SystemExit(97)\n"
+                    "  time.sleep(0.01)\n"
+                    "result=subprocess.run(['/usr/bin/flock', *sys.argv[1:]], pass_fds=(9,))\n"
+                    "if role == 'parent' and result.returncode == 0:\n"
+                    " (barrier / 'parent-lock-held').touch()\n"
+                    " (barrier / 'lock-mode').touch()\n"
+                    "raise SystemExit(result.returncode)\n"
+                ),
+                "mkdir": (
+                    "#!/usr/bin/python3\n"
+                    "import os,pathlib,subprocess,sys,time\n"
+                    "barrier=pathlib.Path(os.environ['CFI_TEST_BARRIER'])\n"
+                    "role=os.environ['CFI_TEST_ROLE']\n"
+                    "args=sys.argv[1:]\n"
+                    "paths=[arg for arg in args if arg != '--' and not arg.startswith('-')]\n"
+                    "target=os.path.abspath(paths[-1]) if paths else ''\n"
+                    "parent=os.environ['CFI_TEST_PARENT_ROOT']\n"
+                    "artifact_base=os.environ['CFI_TEST_ARTIFACT_BASE']\n"
+                    "if target != artifact_base and not (barrier / 'lock-mode').exists():\n"
+                    " (barrier / ('mkdir-arrival-' + role)).touch()\n"
+                    " expected=os.environ['CFI_TEST_FLOCK_ROLES'].split(',')\n"
+                    " deadline=time.monotonic()+5\n"
+                    " while not all((barrier / ('mkdir-arrival-' + name)).exists() for name in expected):\n"
+                    "  if time.monotonic() >= deadline: raise SystemExit(96)\n"
+                    "  time.sleep(0.01)\n"
+                    " if role == 'child':\n"
+                    "  deadline=time.monotonic()+5\n"
+                    "  while not (barrier / 'parent-root-created').exists():\n"
+                    "   if time.monotonic() >= deadline: raise SystemExit(95)\n"
+                    "   time.sleep(0.01)\n"
+                    "result=subprocess.run(['/usr/bin/mkdir', *args])\n"
+                    "if role == 'parent' and target == parent and result.returncode == 0:\n"
+                    " (barrier / 'parent-root-created').touch()\n"
+                    "raise SystemExit(result.returncode)\n"
+                ),
+                "make": (
+                    "#!/usr/bin/python3\n"
+                    "import hashlib,os,pathlib,sys,time\n"
+                    "barrier=pathlib.Path(os.environ['CFI_TEST_BARRIER'])\n"
+                    "role=os.environ['CFI_TEST_ROLE']\n"
+                    "if role == 'parent':\n"
+                    " root=pathlib.Path(os.environ['CFI_TEST_PARENT_ROOT'])\n"
+                    " rows=[]\n"
+                    " for path in sorted(root.rglob('*')):\n"
+                    "  if path.is_file() and path.name != 'SHA256SUMS':\n"
+                    "   rows.append(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(root).as_posix()}')\n"
+                    " (root / 'SHA256SUMS').write_text('\\n'.join(rows) + '\\n', encoding='utf-8')\n"
+                    " (barrier / 'parent-manifest-closed').touch()\n"
+                    " deadline=time.monotonic()+1.5\n"
+                    " while not (barrier / 'child-wrote-after-close').exists() and time.monotonic() < deadline: time.sleep(0.01)\n"
+                    "else:\n"
+                    " deadline=time.monotonic()+5\n"
+                    " while not (barrier / 'parent-manifest-closed').exists():\n"
+                    "  if time.monotonic() >= deadline: raise SystemExit(94)\n"
+                    "  time.sleep(0.01)\n"
+                    " sys.stdout.write('child write after parent manifest\\n')\n"
+                    " sys.stdout.flush()\n"
+                    " (barrier / 'child-wrote-after-close').touch()\n"
+                    "raise SystemExit(91)\n"
+                ),
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            command = [
+                "bash",
+                str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                "--tier",
+                "pr",
+                "--artifact-root",
+            ]
+            processes = {}
+            for role, artifact_root in (("parent", parent_root), ("child", child_root)):
+                environment = os.environ.copy()
+                environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+                environment["CC"] = "cfi-fake-cc"
+                environment["CXX"] = "cfi-fake-cxx"
+                environment["CFI_TEST_ROLE"] = role
+                environment["CFI_TEST_BARRIER"] = str(barrier)
+                environment["CFI_TEST_PARENT_ROOT"] = str(parent_root)
+                environment["CFI_TEST_ARTIFACT_BASE"] = str(artifact_base)
+                environment["CFI_TEST_FLOCK_ROLES"] = "parent,child"
+                processes[role] = subprocess.Popen(
+                    [*command, str(artifact_root)],
+                    cwd=ROOT,
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+
+            results = {}
+            try:
+                for role, process in processes.items():
+                    stdout, stderr = process.communicate(timeout=8)
+                    results[role] = (process.returncode, stdout, stderr)
+            finally:
+                for process in processes.values():
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+
+            self.assertTrue(parent_root.is_dir())
+            self.assertTrue((barrier / "flock-arrival-parent").is_file())
+            self.assertTrue((barrier / "flock-arrival-child").is_file())
+            self.assertTrue((barrier / "parent-manifest-closed").is_file())
+            manifest = parent_root / "SHA256SUMS"
+            self.assertTrue(manifest.is_file(), "parent must close its manifest before releasing the root lock")
+            expected = {}
+            for line in manifest.read_text(encoding="utf-8").splitlines():
+                digest, relative = line.split("  ", 1)
+                expected[relative] = digest
+            actual = {
+                path.relative_to(parent_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in parent_root.rglob("*")
+                if path.is_file() and path.name != "SHA256SUMS"
+            }
+            self.assertEqual(actual, expected, "parent evidence root changed after its manifest closed")
+            self.assertEqual(results["parent"][0], 1, results["parent"][1] + results["parent"][2])
+            self.assertEqual(results["child"][0], 2, results["child"][1] + results["child"][2])
+            self.assertEqual(
+                results["child"][2],
+                f"CFI artifact root is nested under existing evidence root: {parent_root}\n",
+            )
+            self.assertFalse(child_root.exists())
+            self.assertFalse((barrier / "child-wrote-after-close").exists())
+
+    def test_runner_creates_nested_fresh_artifact_root(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-root-", dir=artifact_base) as directory:
+            artifact_root = Path(directory) / "pr" / "glibc" / "host-context-entry"
+            fake_bin = Path(directory) / "fake-bin"
+            fake_bin.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                    "--tier",
+                    "pr",
+                    "--artifact-root",
+                    str(artifact_root),
+                ],
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertTrue(artifact_root.is_dir(), result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertTrue((artifact_root / "native-build.stdout").is_file())
+            self.assertTrue((artifact_root / "native-build.stderr").is_file())
+
+    def test_runner_refuses_concurrent_use_of_the_same_artifact_root(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-race-", dir=artifact_base) as directory:
+            temporary_root = Path(directory)
+            artifact_root = temporary_root / "pr" / "glibc" / "host-context-entry"
+            fake_bin = temporary_root / "fake-bin"
+            barrier = temporary_root / "mkdir-barrier"
+            fake_bin.mkdir()
+            barrier.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+                "flock": (
+                    "#!/usr/bin/python3\n"
+                    "import os,pathlib,subprocess,sys,time\n"
+                    "barrier=pathlib.Path(os.environ['CFI_TEST_BARRIER'])\n"
+                    "(barrier / ('arrival-' + str(os.getpid()))).touch()\n"
+                    "deadline=time.monotonic()+5\n"
+                    "while time.monotonic() < deadline and len(list(barrier.glob('arrival-*'))) < 2:\n"
+                    " time.sleep(0.01)\n"
+                    "result=subprocess.run(['/usr/bin/flock', *sys.argv[1:]], pass_fds=(9,))\n"
+                    "raise SystemExit(result.returncode)\n"
+                ),
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            environment["CFI_TEST_BARRIER"] = str(barrier)
+            command = [
+                "bash",
+                str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                "--tier",
+                "pr",
+                "--artifact-root",
+                str(artifact_root),
+            ]
+            processes = [
+                subprocess.Popen(
+                    command,
+                    cwd=ROOT,
+                    env=environment,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                for _ in range(2)
+            ]
+            results = []
+            try:
+                for process in processes:
+                    stdout, stderr = process.communicate(timeout=8)
+                    results.append((process.returncode, stdout, stderr))
+            finally:
+                for process in processes:
+                    if process.poll() is None:
+                        process.kill()
+                        process.communicate()
+
+            statuses = sorted(result[0] for result in results)
+            diagnostics = "\n".join(stdout + stderr for _, stdout, stderr in results)
+            self.assertEqual(statuses, [1, 2], diagnostics)
+            self.assertTrue(artifact_root.is_dir())
+            manifest = artifact_root / "SHA256SUMS"
+            self.assertTrue(manifest.is_file(), diagnostics)
+            expected = {}
+            for line in manifest.read_text(encoding="utf-8").splitlines():
+                digest, relative = line.split("  ", 1)
+                expected[relative] = digest
+            actual = {
+                path.relative_to(artifact_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+                for path in artifact_root.rglob("*")
+                if path.is_file() and path.name != "SHA256SUMS"
+            }
+            self.assertEqual(actual, expected, diagnostics)
 
 
 if __name__ == "__main__":
