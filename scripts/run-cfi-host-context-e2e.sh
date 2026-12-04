@@ -37,6 +37,15 @@ case "$artifact_root" in
   "$artifact_base"/*) ;;
   *) echo "CFI artifact root must remain under $artifact_base" >&2; exit 2 ;;
 esac
+ancestor="$(dirname -- "$artifact_root")"
+while [[ "$ancestor" == "$artifact_base" || "$ancestor" == "$artifact_base/"* ]]; do
+  if [[ -f "$ancestor/SHA256SUMS" || -L "$ancestor/SHA256SUMS" ]]; then
+    echo "CFI artifact root is nested under existing evidence root: $ancestor" >&2
+    exit 2
+  fi
+  [[ "$ancestor" != "$artifact_base" ]] || break
+  ancestor="$(dirname -- "$ancestor")"
+done
 if [[ -e "$artifact_root" || -L "$artifact_root" ]]; then
   echo "CFI artifact root already exists; refusing to overwrite: $artifact_root" >&2
   exit 2

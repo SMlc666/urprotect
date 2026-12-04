@@ -577,6 +577,75 @@ class CfiEvidenceTests(unittest.TestCase):
 
 
 class CfiRunnerArtifactRootTests(unittest.TestCase):
+    def test_runner_rejects_nested_root_beneath_existing_evidence_root_without_mutation(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-ancestor-", dir=artifact_base) as directory:
+            temporary_root = Path(directory)
+            evidence_root = temporary_root / "closed-evidence"
+            evidence_root.mkdir()
+            payload = evidence_root / "payload.json"
+            payload.write_text('{"preserve":true}\n', encoding="utf-8")
+            refresh_manifest(evidence_root)
+            manifest_before = (evidence_root / "SHA256SUMS").read_bytes()
+
+            def snapshot_tree(root: Path) -> dict[str, tuple[str, bytes | None]]:
+                snapshot = {}
+                for path in sorted(root.rglob("*")):
+                    relative = path.relative_to(root).as_posix()
+                    if path.is_symlink():
+                        snapshot[relative] = ("symlink", os.readlink(path).encode())
+                    elif path.is_dir():
+                        snapshot[relative] = ("directory", None)
+                    else:
+                        snapshot[relative] = ("file", path.read_bytes())
+                return snapshot
+
+            tree_before = snapshot_tree(evidence_root)
+            requested_root = evidence_root / "nested" / "fresh"
+            fake_bin = temporary_root / "fake-bin"
+            fake_bin.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                    "--tier",
+                    "pr",
+                    "--artifact-root",
+                    str(requested_root),
+                ],
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(snapshot_tree(evidence_root), tree_before)
+            self.assertEqual((evidence_root / "SHA256SUMS").read_bytes(), manifest_before)
+            self.assertFalse(requested_root.exists())
+            self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+            self.assertEqual(
+                result.stderr,
+                f"CFI artifact root is nested under existing evidence root: {evidence_root}\n",
+            )
+
     def test_runner_creates_nested_fresh_artifact_root(self) -> None:
         artifact_base = ROOT / ".artifacts" / "cfi"
         artifact_base.mkdir(parents=True, exist_ok=True)
