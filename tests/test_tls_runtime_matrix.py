@@ -72,7 +72,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertEqual(configuration["fixture"], producer.TLSLE_FIXTURE)
         self.assertEqual(configuration["selector"], ("dynsym", "urp_entry"))
         self.assertNotIn(row_id, producer.REQUIRED_ACCEPTED_ROWS)
-        self.assertNotIn(row_id, checker.ACCEPTED_ROWS)
+        self.assertIn(row_id, checker.ACCEPTED_ROWS)
         self.assertNotIn(row_id, producer.REQUIRED_PROMOTED_ROWS)
         self.assertNotIn(row_id, checker.PROMOTED_ROWS)
 
@@ -81,6 +81,46 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             "local-exec) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsle-fixture ;;",
             wrapper,
         )
+
+    def test_local_exec_host_context_row_is_executed_instead_of_left_as_fallback(self) -> None:
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+        row_id = "local-exec.host-context-entry.glibc.current-thread"
+
+        self.assertIn(row_id, producer.REQUIRED_HOST_CONTEXT_ATTEMPT_ROWS)
+        self.assertNotIn(row_id, producer.REQUIRED_PROMOTED_ROWS)
+        self.assertIn(row_id, checker.HOST_CONTEXT_RUNTIME_FAILURE_ROWS)
+        self.assertIn("run_host_context_local_exec_evidence(", MATRIX_RUNNER.read_text(encoding="utf-8"))
+        host_context_runner = (ROOT / "scripts/run-host-context-rehydration-e2e.sh").read_text(encoding="utf-8")
+        self.assertIn('[[ -s "$handoff_path" ]]', host_context_runner)
+        self.assertNotIn('[[ "$handoff_status" -eq "$expected_entry_status" && -s "$handoff_path" ]]', host_context_runner)
+        tls_runner = (ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh").read_text(encoding="utf-8")
+        self.assertIn('runner_capture="$(mktemp -d', tls_runner)
+        self.assertIn('>"$runner_capture/stdout"', tls_runner)
+
+    def test_host_context_behavior_oracle_requires_the_expected_entry_value(self) -> None:
+        runner = (ROOT / "scripts/run-host-context-rehydration-e2e.sh").read_text(encoding="utf-8")
+        self.assertIn("and source_entry_status == expected_entry_status", runner)
+        self.assertIn("and target_entry_status == expected_entry_status", runner)
+
+    def test_host_context_runtime_failure_requires_successful_protected_image_checker(self) -> None:
+        checker = load_matrix_checker()
+        row_id = "local-exec.host-context-entry.glibc.current-thread"
+        results = {
+            "schemaVersion": 1,
+            "runnerStatus": 1,
+            "protectedImageCheckerStatus": 0,
+            "rehydrationCheckerStatus": 1,
+            "protectedImageCheckerStdout": "PASS protected-image evidence\n",
+            "protectedImageCheckerStderr": "",
+            "rehydrationCheckerStdout": "",
+            "rehydrationCheckerStderr": "HostContext baseline and transformed entry statuses do not match the explicit expected status\n",
+        }
+
+        checker.check_host_context_independent_checker_results(row_id, results)
+        results["protectedImageCheckerStatus"] = 1
+        with self.assertRaisesRegex(SystemExit, "Protected Image checker did not pass"):
+            checker.check_host_context_independent_checker_results(row_id, results)
 
     def test_local_exec_host_context_wrong_selector_fails_before_publication(self) -> None:
         wrapper = ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh"
@@ -157,6 +197,8 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn('environment["URPROTECT_PREBUILT_CLI"] = "1"', producer_source)
         self.assertIn("if completed.returncode == 75:", producer_source)
         self.assertIn("check_outer_behavioral_oracle", checker_source)
+        self.assertIn("outer-profile-invocation.json", runner)
+        self.assertIn("check_outer_profile_invocation", checker_source)
 
     @unittest.skipUnless(platform.machine() in {"aarch64", "arm64"}, "outer TLS fixture execution requires native AArch64")
     def test_outer_tls_executables_report_the_model_value_and_zero_process_status(self) -> None:
@@ -232,6 +274,33 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             root = Path(temporary)
             row_root = root / row_id
             row_root.mkdir(parents=True)
+            source = row_root / "source-image.bin"
+            source_bytes = b"outer-source-fixture"
+            source.write_bytes(source_bytes)
+            path_provider = row_root / "path-provider.so"
+            path_provider_bytes = b"outer-path-provider"
+            path_provider.write_bytes(path_provider_bytes)
+            invocation_path = row_root / "outer-profile-invocation.json"
+            invocation = {
+                "schemaVersion": 1,
+                "kind": "tls-outer-execveat-profile-invocation",
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "sourcePath": f"{row_id}/source-image.bin",
+                "sourceFixture": "native/urprotect-runtime/build/tls-outer-local-exec-fixture",
+                "sourceSha256": hashlib.sha256(source_bytes).hexdigest(),
+                "functionSymbol": "urp_entry",
+                "functionSelector": "dynsym:19",
+                "expectedEntryStatus": 43,
+                "producerId": "gcc-aarch64-tls-outer-local-exec-fixture",
+                "pathProviderFixture": "native/urprotect-runtime/build/libtls-outer-path-provider.so",
+                "pathProviderPath": f"{row_id}/path-provider.so",
+                "pathProviderSha256": hashlib.sha256(path_provider_bytes).hexdigest(),
+            }
+            invocation_path.write_text(json.dumps(invocation), encoding="utf-8")
             stdout_path = row_root / "outer-isolation-probe.stdout"
             stderr_path = row_root / "outer-isolation-probe.stderr"
             record_path = row_root / "outer-isolation-probe.json"
@@ -279,6 +348,8 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "lifecycle": "current-thread",
                 "result": "environment-unavailable",
                 "reason": stderr.decode(),
+                "sourceFixture": invocation["sourceFixture"],
+                "sourceSha256": invocation["sourceSha256"],
                 "expectedEntryStatus": None,
                 "protectedSha256": None,
                 "nativeSha256": None,
@@ -292,8 +363,17 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "outer-isolation-probe.json": record_path,
                 "outer-isolation-probe.stdout": stdout_path,
                 "outer-isolation-probe.stderr": stderr_path,
+                "outer-profile-invocation.json": invocation_path,
+                "source-image.bin": source,
+                "path-provider.so": path_provider,
             }
-            checker.check_outer_environment_unavailable(root, row, by_name)
+            readelf = subprocess.CompletedProcess(
+                ["readelf"], 0,
+                stdout="  19: 0000000000000000 0 FUNC GLOBAL DEFAULT 1 urp_entry\n",
+                stderr="",
+            )
+            with mock.patch.object(checker.subprocess, "run", return_value=readelf):
+                checker.check_outer_environment_unavailable(root, row, by_name)
 
             bad_stderr = b"bwrap: invalid option -- unshare-pid\n"
             stderr_path.write_bytes(bad_stderr)
@@ -302,8 +382,21 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             record_path.write_text(json.dumps(record), encoding="utf-8")
             row["reason"] = record["diagnostic"]
             close_row()
-            with self.assertRaisesRegex(SystemExit, "namespace creation denial"):
-                checker.check_outer_environment_unavailable(root, row, by_name)
+            with mock.patch.object(checker.subprocess, "run", return_value=readelf):
+                with self.assertRaisesRegex(SystemExit, "namespace creation denial"):
+                    checker.check_outer_environment_unavailable(root, row, by_name)
+
+            stderr_path.write_bytes(stderr)
+            record["diagnostic"] = stderr.decode()
+            record["stderrSha256"] = hashlib.sha256(stderr).hexdigest()
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            row["reason"] = record["diagnostic"]
+            bad_invocation = dict(invocation, functionSelector="dynsym:20")
+            invocation_path.write_text(json.dumps(bad_invocation), encoding="utf-8")
+            close_row()
+            with mock.patch.object(checker.subprocess, "run", return_value=readelf):
+                with self.assertRaisesRegex(SystemExit, "exact urp_entry dynsym selector"):
+                    checker.check_outer_environment_unavailable(root, row, by_name)
 
     def test_outer_executable_preflight_is_not_host_context_validation_evidence(self) -> None:
         checker = load_matrix_checker()

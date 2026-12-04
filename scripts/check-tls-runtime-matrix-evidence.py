@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import json
 import re
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,7 +28,7 @@ PROFILES = ("outer-execveat", "host-context-entry")
 RUNTIMES = ("glibc", "musl", "bionic")
 LIFECYCLES = ("current-thread", "registered-worker")
 EXPECTED_ROW_COUNT = 60
-EXPECTED_OPEN_ROW_COUNT = 41
+EXPECTED_OPEN_ROW_COUNT = 35
 OUTER_WORKER_REASON = "outer-execveat has no registered HostContext worker lifecycle"
 PROFILE_INAPPLICABILITY_FILE = "profile-inapplicability.json"
 SOURCE_FIXTURES = {
@@ -37,11 +38,28 @@ SOURCE_FIXTURES = {
     "general-dynamic": "native/urprotect-runtime/build/host-context-tlsgd-fixture.so",
     "tlsdesc": "native/urprotect-runtime/build/host-context-tlsdesc-fixture.so",
 }
+OUTER_SOURCE_FIXTURES = {
+    "local-exec": "native/urprotect-runtime/build/tls-outer-local-exec-fixture",
+    "initial-exec": "native/urprotect-runtime/build/tls-outer-initial-exec-fixture",
+    "local-dynamic": "native/urprotect-runtime/build/tls-outer-local-dynamic-fixture",
+    "general-dynamic": "native/urprotect-runtime/build/tls-outer-general-dynamic-fixture",
+    "tlsdesc": "native/urprotect-runtime/build/tls-outer-tlsdesc-fixture",
+}
+OUTER_PATH_FIXTURE = "native/urprotect-runtime/build/libtls-outer-path-provider.so"
 PROMOTED_ROWS = (
     "general-dynamic.host-context-entry.glibc.current-thread",
     "initial-exec.host-context-entry.glibc.current-thread",
     "local-dynamic.host-context-entry.glibc.current-thread",
     "tlsdesc.host-context-entry.glibc.current-thread",
+)
+OUTER_CURRENT_THREAD_ROWS = tuple(
+    f"{model}.outer-execveat.glibc.current-thread" for model in MODELS
+)
+HOST_CONTEXT_RUNTIME_FAILURE_ROWS = ("local-exec.host-context-entry.glibc.current-thread",)
+ACCEPTED_ROWS = (
+    *PROMOTED_ROWS,
+    *OUTER_CURRENT_THREAD_ROWS,
+    *HOST_CONTEXT_RUNTIME_FAILURE_ROWS,
 )
 RESULTS = (
     "accepted-and-runs",
@@ -427,6 +445,718 @@ def check_profile_inapplicability(
         fail(f"{row_id}: profile-inapplicability evidence does not bind this exact tuple and policy")
 
 
+def _outer_tls_template(source: Path, template: Path, row: dict[str, Any]) -> None:
+    data = source.read_bytes()
+    if len(data) > 128 * 1024 * 1024 or data[:6] != b"\x7fELF\x02\x01":
+        fail(f"{row['rowId']}: outer source is not a bounded ELF64 little-endian image")
+    phoff = int.from_bytes(data[32:40], "little")
+    phentsize = int.from_bytes(data[54:56], "little")
+    phnum = int.from_bytes(data[56:58], "little")
+    if phentsize != 56 or phnum == 0 or phnum > 4096 or phoff > len(data) or phnum * phentsize > len(data) - phoff:
+        fail(f"{row['rowId']}: outer source program headers are outside the bounded contract")
+    tls = None
+    loads: list[tuple[int, int, int, int, int]] = []
+    for index in range(phnum):
+        offset = phoff + index * phentsize
+        p_type = int.from_bytes(data[offset:offset + 4], "little")
+        p_offset = int.from_bytes(data[offset + 8:offset + 16], "little")
+        p_vaddr = int.from_bytes(data[offset + 16:offset + 24], "little")
+        p_filesz = int.from_bytes(data[offset + 32:offset + 40], "little")
+        p_memsz = int.from_bytes(data[offset + 40:offset + 48], "little")
+        p_align = int.from_bytes(data[offset + 48:offset + 56], "little")
+        if p_type == 1:
+            loads.append((index, p_offset, p_vaddr, p_filesz, p_memsz))
+        elif p_type == 7:
+            if tls is not None:
+                fail(f"{row['rowId']}: outer source has duplicate PT_TLS")
+            tls = (index, p_offset, p_vaddr, p_filesz, p_memsz, p_align)
+    if tls is None:
+        fail(f"{row['rowId']}: outer source has no PT_TLS")
+    index, p_offset, p_vaddr, p_filesz, p_memsz, p_align = tls
+    if p_filesz > p_memsz or p_offset > len(data) or p_filesz > len(data) - p_offset:
+        fail(f"{row['rowId']}: outer source PT_TLS range is invalid")
+    owners = []
+    for load_index, load_offset, load_vaddr, load_filesz, load_memsz in loads:
+        if p_vaddr < load_vaddr or p_memsz > load_memsz or p_vaddr - load_vaddr > load_memsz - p_memsz:
+            continue
+        delta = p_vaddr - load_vaddr
+        if p_filesz and (p_offset < load_offset or p_offset - load_offset != delta or p_filesz > load_filesz - delta):
+            continue
+        owners.append(load_index)
+    expected = row["ptTls"]
+    actual_template = data[p_offset:p_offset + p_filesz]
+    if (
+        len(owners) != 1
+        or owners[0] != expected["owningLoad"]
+        or index < 0
+        or p_filesz != expected["fileSize"]
+        or p_memsz != expected["memorySize"]
+        or p_align != expected["alignment"]
+        or actual_template != template.read_bytes()
+    ):
+        fail(f"{row['rowId']}: retained PT_TLS template facts differ from the actual outer source")
+
+
+def check_outer_process_isolation_probe(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+    *,
+    expected_status: str,
+) -> None:
+    row_id = row["rowId"]
+    required = {
+        "outer-isolation-probe.json",
+        "outer-isolation-probe.stdout",
+        "outer-isolation-probe.stderr",
+    }
+    if not required <= set(by_name):
+        fail(f"{row_id}: outer process isolation probe evidence is incomplete")
+    record = read_json_bounded(by_name["outer-isolation-probe.json"], f"{row_id}.outer-isolation-probe")
+    expected_fields = {
+        "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
+        "stage", "status", "failureCode", "commandId", "command", "exitStatus",
+        "stdoutPath", "stderrPath", "stdoutSha256", "stderrSha256", "diagnostic",
+    }
+    if set(record) != expected_fields:
+        fail(f"{row_id}: outer process isolation probe fields differ from the bounded contract")
+    if (
+        record.get("schemaVersion") != 1
+        or record.get("kind") != "tls-outer-execveat-environment-probe"
+        or record.get("rowId") != row_id
+        or record.get("model") != row["model"]
+        or record.get("profile") != "outer-execveat"
+        or record.get("runtime") != "glibc"
+        or record.get("lifecycle") != "current-thread"
+        or record.get("stage") != "outer-process-isolation-preflight"
+        or record.get("status") != expected_status
+        or record.get("commandId") != "bubblewrap.namespace-probe.v1"
+        or record.get("stdoutPath") != f"{row_id}/outer-isolation-probe.stdout"
+        or record.get("stderrPath") != f"{row_id}/outer-isolation-probe.stderr"
+    ):
+        fail(f"{row_id}: outer process isolation probe does not bind the exact tuple and stage")
+    command = record.get("command")
+    required_command_parts = ("--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "--", "/bin/true")
+    if (
+        not isinstance(command, list)
+        or len(command) > 64
+        or any(not isinstance(value, str) or len(value.encode()) > 512 for value in command)
+        or not command
+        or Path(command[0]).name != "bwrap"
+        or any(part not in command for part in required_command_parts)
+    ):
+        fail(f"{row_id}: outer process isolation probe did not use the bounded namespace command")
+    stdout = by_name["outer-isolation-probe.stdout"].read_bytes()
+    stderr = by_name["outer-isolation-probe.stderr"].read_bytes()
+    if len(stdout) > MAX_STREAM_BYTES or len(stderr) > MAX_STREAM_BYTES:
+        fail(f"{row_id}: outer process isolation probe output exceeds its bound")
+    if (
+        type(record.get("exitStatus")) is not int
+        or record.get("stdoutSha256") != hashlib.sha256(stdout).hexdigest()
+        or record.get("stderrSha256") != hashlib.sha256(stderr).hexdigest()
+        or record.get("diagnostic") != stderr.decode("utf-8", errors="replace")
+    ):
+        fail(f"{row_id}: outer process isolation probe status/streams are not hash-bound")
+    if expected_status == "passed":
+        if record["failureCode"] is not None or record["exitStatus"] != 0 or stdout or stderr:
+            fail(f"{row_id}: successful outer process isolation probe has a failure observation")
+        return
+    if (
+        record.get("failureCode") != "namespace-creation-denied"
+        or record["exitStatus"] == 0
+        or b"Creating new namespace failed" not in stderr
+        or b"Operation not permitted" not in stderr
+    ):
+        fail(f"{row_id}: environment-unavailable probe lacks an exact namespace creation denial")
+
+
+def check_outer_profile_invocation(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+) -> None:
+    row_id = row.get("rowId")
+    required = {"outer-profile-invocation.json", "source-image.bin", "path-provider.so"}
+    if not isinstance(row_id, str) or not required <= set(by_name):
+        fail(f"{row_id}: outer profile invocation evidence is incomplete")
+    invocation = read_json_bounded(
+        by_name["outer-profile-invocation.json"], f"{row_id}.outer-profile-invocation"
+    )
+    expected_fields = {
+        "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
+        "sourcePath", "sourceFixture", "sourceSha256", "functionSymbol", "functionSelector",
+        "expectedEntryStatus", "producerId", "pathProviderFixture", "pathProviderPath",
+        "pathProviderSha256",
+    }
+    source = by_name["source-image.bin"]
+    provider = by_name["path-provider.so"]
+    model = row.get("model")
+    expected_source = OUTER_SOURCE_FIXTURES.get(model)
+    if (
+        set(invocation) != expected_fields
+        or model not in OUTER_SOURCE_FIXTURES
+        or row_id != f"{model}.outer-execveat.glibc.current-thread"
+        or invocation.get("schemaVersion") != 1
+        or invocation.get("kind") != "tls-outer-execveat-profile-invocation"
+        or invocation.get("rowId") != row_id
+        or invocation.get("model") != model
+        or invocation.get("profile") != "outer-execveat"
+        or invocation.get("runtime") != "glibc"
+        or invocation.get("lifecycle") != "current-thread"
+        or invocation.get("sourcePath") != f"{row_id}/source-image.bin"
+        or invocation.get("sourceFixture") != expected_source
+        or invocation.get("sourceFixture") != row.get("sourceFixture")
+        or invocation.get("sourceSha256") != row.get("sourceSha256")
+        or digest(source) != row.get("sourceSha256")
+        or invocation.get("functionSymbol") != "urp_entry"
+        or invocation.get("expectedEntryStatus") != 43
+        or invocation.get("producerId") != f"gcc-aarch64-tls-outer-{model}-fixture"
+        or invocation.get("pathProviderFixture") != OUTER_PATH_FIXTURE
+        or invocation.get("pathProviderPath") != f"{row_id}/path-provider.so"
+        or invocation.get("pathProviderSha256") != digest(provider)
+        or not re.fullmatch(r"dynsym:(0|[1-9][0-9]*)", str(invocation.get("functionSelector")))
+    ):
+        fail(f"{row_id}: outer profile invocation does not bind the exact model tuple and artifacts")
+    try:
+        symbols = subprocess.run(
+            ["readelf", "--dyn-syms", "-W", str(source)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        fail(f"{row_id}: could not independently inspect the outer profile selector: {error}")
+    if symbols.returncode != 0:
+        fail(f"{row_id}: could not independently inspect the outer profile selector")
+    selectors = []
+    for line in symbols.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[3] == "FUNC" and fields[-1] == "urp_entry" and fields[0].rstrip(":").isdecimal():
+            selectors.append(f"dynsym:{fields[0].rstrip(':')}")
+    if len(selectors) != 1 or invocation.get("functionSelector") != selectors[0]:
+        fail(f"{row_id}: outer profile invocation lacks the exact urp_entry dynsym selector")
+
+
+def check_outer_environment_unavailable(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+) -> None:
+    row_id = row.get("rowId")
+    if (
+        not isinstance(row_id, str)
+        or row_id not in OUTER_CURRENT_THREAD_ROWS
+        or row.get("result") != "environment-unavailable"
+        or row.get("profile") != "outer-execveat"
+        or row.get("runtime") != "glibc"
+        or row.get("lifecycle") != "current-thread"
+        or row.get("firstFailureStage") != "environment"
+        or row.get("expectedEntryStatus") is not None
+        or row.get("protectedSha256") is not None
+        or row.get("nativeSha256") is not None
+        or row.get("perThread") != "not-run"
+        or row.get("zeroFill") != "not-run"
+        or row.get("publicationResult") != "not-published"
+        or row.get("rollbackResult") != "not-applicable"
+    ):
+        fail("outer environment-unavailable row does not remain open without transformed observations")
+    check_outer_profile_invocation(root, row, by_name)
+    check_outer_process_isolation_probe(root, row, by_name, expected_status="environment-unavailable")
+    probe = read_json_bounded(by_name["outer-isolation-probe.json"], f"{row_id}.outer-isolation-probe")
+    if row.get("reason") != probe.get("diagnostic"):
+        fail(f"{row_id}: environment-unavailable reason differs from the retained exact probe diagnostic")
+    row_root = root / row_id
+    if row_root.is_symlink() or not row_root.is_dir():
+        fail(f"{row_id}: environment-unavailable outer row root is missing or unsafe")
+    check_closed_manifest(row_root)
+
+
+def check_outer_native_preflight(row: dict[str, Any], native: dict[str, Any]) -> None:
+    row_id = row.get("rowId")
+    if (
+        row_id not in OUTER_CURRENT_THREAD_ROWS
+        or row.get("sourceFixture") != OUTER_SOURCE_FIXTURES.get(row.get("model"))
+        or native.get("processStatus") != 0
+        or native.get("status") != -2
+        or native.get("rowId") != row_id
+        or native.get("sourceFixture") != row.get("sourceFixture")
+        or native.get("sourceSha256") != row.get("sourceSha256")
+        or native.get("probeProfile") != "host-context-entry"
+        or native.get("probeApplicable") is not False
+        or native.get("probeDisposition") != "not-applicable-to-outer-execveat"
+    ):
+        fail(f"{row_id}: HostContext validator result must not serve as outer-execveat evidence")
+
+
+def check_outer_behavioral_oracle(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+) -> None:
+    """Recompute outer-wrapper behavior without treating HostContext as its result."""
+    row_id = row["rowId"]
+    handoff_path = by_name.get("handoff.json")
+    if handoff_path is not None:
+        handoff = read_json_bounded(handoff_path, f"{row_id}.handoff")
+        if handoff.get("stage") == "host-context-handoff":
+            fail(f"{row_id}: HostContext handoff cannot serve as an outer-execveat result")
+
+    required = {
+        "source-image.bin", "protected-image.bin", "native-image.bin", "path-provider.so",
+        "outer-profile-invocation.json",
+        "outer-model.json", "outer-pack.json", "outer-pack-invocation.json", "outer-wrapper.bin",
+        "outer-launcher", "outer-baseline.stdout", "outer-baseline.stderr",
+        "outer-target.stdout", "outer-target.stderr", "outer-baseline-isolation.json",
+        "outer-target-isolation.json", "outer-behavior-comparison.json",
+        "outer-behavioral-oracle.json", "child-checker-results.json",
+        "outer-isolation-probe.json", "outer-isolation-probe.stdout", "outer-isolation-probe.stderr",
+    }
+    missing = sorted(required - set(by_name))
+    if missing:
+        fail(f"{row_id}: outer-execveat evidence is missing: {missing}")
+    check_outer_profile_invocation(root, row, by_name)
+    model = read_json_bounded(by_name["outer-model.json"], f"{row_id}.outer-model")
+    if (
+        model.get("schemaVersion") != 1
+        or model.get("kind") != "tls-outer-execveat-model"
+        or model.get("rowId") != row_id
+        or model.get("model") != row["model"]
+        or model.get("profile") != "outer-execveat"
+        or model.get("runtime") != "glibc"
+        or model.get("lifecycle") != "current-thread"
+        or model.get("entrySymbol") != "urp_entry"
+        or model.get("pathProviderFixture") != OUTER_PATH_FIXTURE
+        or model.get("expectedEntryStatus") != row["expectedEntryStatus"]
+        or model.get("sourcePath") != f"{row_id}/source-image.bin"
+        or model.get("sourceSha256") != row["sourceSha256"]
+        or model.get("protectedPath") != f"{row_id}/protected-image.bin"
+        or model.get("protectedSha256") != row["protectedSha256"]
+        or model.get("nativeImagePath") != f"{row_id}/native-image.bin"
+        or model.get("nativeImageSha256") != row["nativeSha256"]
+    ):
+        fail(f"{row_id}: outer model record does not bind the exact matrix tuple and artifacts")
+    check_outer_process_isolation_probe(root, row, by_name, expected_status="passed")
+    source = by_name["source-image.bin"]
+    if digest(source) != row["sourceSha256"] or digest(by_name["protected-image.bin"]) != row["protectedSha256"]:
+        fail(f"{row_id}: outer source/protected artifact hash mismatch")
+    if digest(by_name["native-image.bin"]) != row["nativeSha256"]:
+        fail(f"{row_id}: outer native image hash mismatch")
+    _outer_tls_template(source, safe_path(root, row["ptTls"]["templatePath"], f"{row_id}.ptTls.templatePath"), row)
+
+    relocation_names = {
+        "local-exec": "R_AARCH64_TLSLE_",
+        "initial-exec": "R_AARCH64_TLSIE_",
+        "local-dynamic": "R_AARCH64_TLSLD_",
+        "general-dynamic": "R_AARCH64_TLSGD_",
+        "tlsdesc": "R_AARCH64_TLSDESC",
+    }
+    relocations = subprocess.run(["readelf", "-rW", str(source)], capture_output=True, text=True, check=False)
+    symbols = subprocess.run(["readelf", "--dyn-syms", "-W", str(source)], capture_output=True, text=True, check=False)
+    dynamic = subprocess.run(["readelf", "-dW", str(source)], capture_output=True, text=True, check=False)
+    if relocations.returncode or symbols.returncode or dynamic.returncode:
+        fail(f"{row_id}: could not independently inspect outer TLS executable metadata")
+    if relocation_names[row["model"]] not in relocations.stdout:
+        fail(f"{row_id}: selected outer executable does not contain its declared TLS relocation family")
+    selector_matches = []
+    for line in symbols.stdout.splitlines():
+        fields = line.split()
+        if len(fields) >= 8 and fields[3] == "FUNC" and fields[-1] == "urp_entry" and fields[0].rstrip(":").isdecimal():
+            selector_matches.append(f"dynsym:{fields[0].rstrip(':')}")
+    if len(selector_matches) != 1 or model.get("functionSelector") != selector_matches[0]:
+        fail(f"{row_id}: outer source does not retain its unique exact urp_entry dynsym selector")
+    if "libtls-outer-path-provider.so" not in dynamic.stdout or "(RUNPATH)" not in dynamic.stdout:
+        fail(f"{row_id}: outer source does not retain its path-provider DT_NEEDED and RUNPATH")
+    runpath_lines = [line for line in dynamic.stdout.splitlines() if "(RUNPATH)" in line]
+    if len(runpath_lines) != 1 or model.get("pathProviderAbsolutePath") != str(
+        Path(runpath_lines[0].split("[", 1)[1].split("]", 1)[0]) / "libtls-outer-path-provider.so"
+    ):
+        fail(f"{row_id}: outer source RUNPATH does not bind its retained path-provider location")
+    provider_path = Path(model.get("pathProviderAbsolutePath", ""))
+    if (
+        not provider_path.is_absolute()
+        or provider_path.is_symlink()
+        or not provider_path.is_file()
+        or digest(by_name["path-provider.so"]) != model.get("pathProviderSha256")
+        or digest(provider_path) != model.get("pathProviderSha256")
+    ):
+        fail(f"{row_id}: source RUNPATH path provider differs from its retained dependency evidence")
+
+    launcher = by_name["outer-launcher"]
+    wrapper = by_name["outer-wrapper.bin"]
+    launcher_sha = digest(launcher)
+    wrapper_sha = digest(wrapper)
+    if model.get("outerLauncherPath") != f"{row_id}/outer-launcher" or model.get("outerLauncherSha256") != launcher_sha:
+        fail(f"{row_id}: retained outer native launcher hash/path mismatch")
+    launcher_header = subprocess.run(["readelf", "-hW", str(launcher)], capture_output=True, text=True, check=False)
+    launcher_dynamic = subprocess.run(["readelf", "-dW", str(launcher)], capture_output=True, text=True, check=False)
+    if (
+        launcher_header.returncode
+        or "AArch64" not in launcher_header.stdout
+        or launcher_dynamic.returncode
+        or "NEEDED" in launcher_dynamic.stdout
+        or b"URPROTECT-AARCH64-LAUNCHER-V3" not in launcher.read_bytes()
+    ):
+        fail(f"{row_id}: retained launcher is not the static AArch64 outer native launcher")
+
+    invocation = read_json_bounded(by_name["outer-pack-invocation.json"], f"{row_id}.outer-pack-invocation")
+    expected_argv = ["urprotect", "pack", "<NATIVE-IMAGE>", "--output", "<WRAPPER>", "--launcher", "<NATIVE-LAUNCHER>", "--profile", "outer-execveat", "--path-preserving"]
+    if (
+        invocation.get("schemaVersion") != 1
+        or invocation.get("commandId") != "urprotect.pack"
+        or invocation.get("argvTemplate") != expected_argv
+        or invocation.get("dispatchProfile") != "outer-execveat"
+        or invocation.get("pathPreserving") is not True
+        or invocation.get("executionMode") != "outer-path-preserving"
+        or invocation.get("exitStatus") != 0
+        or invocation.get("nativeImageSha256") != row["nativeSha256"]
+        or invocation.get("launcherSha256") != launcher_sha
+        or invocation.get("wrapperSha256") != wrapper_sha
+    ):
+        fail(f"{row_id}: pack invocation is not bound to path-preserving outer-execveat inputs")
+    report = read_json_bounded(by_name["outer-pack.json"], f"{row_id}.outer-pack")
+    if (
+        model.get("packReportPath") != f"{row_id}/outer-pack.json"
+        or model.get("packReportSha256") != digest(by_name["outer-pack.json"])
+        or report.get("schemaVersion") != 1
+        or report.get("success") is not True
+        or report.get("payload", {}).get("profile") != "outer-execveat"
+        or report.get("payload", {}).get("launcherSha256") != launcher_sha
+        or report.get("input", {}).get("sha256") != row["nativeSha256"]
+        or report.get("output", {}).get("published") is not True
+        or report.get("output", {}).get("sha256") != wrapper_sha
+    ):
+        fail(f"{row_id}: outer pack report does not bind the successful profile/launcher/output")
+    if model.get("wrapperPath") != f"{row_id}/outer-wrapper.bin" or model.get("wrapperSha256") != wrapper_sha:
+        fail(f"{row_id}: packed outer wrapper hash/path mismatch")
+
+    def check_isolation(name: str) -> dict[str, Any]:
+        record = read_json_bounded(by_name[name], f"{row_id}.{name}")
+        if (
+            record.get("schemaVersion") != 1
+            or record.get("producer") != "run-isolated-real-sample.py"
+            or record.get("attempted") is not True
+            or record.get("readinessSeen") is not True
+            or record.get("helperStatus") is not None
+            or record.get("processStatus") != 0
+            or record.get("targetStatus") != 0
+        ):
+            fail(f"{row_id}: {name} did not record a completed isolated process observation")
+        return record
+
+    baseline_result = check_isolation("outer-baseline-isolation.json")
+    target_result = check_isolation("outer-target-isolation.json")
+    streams = {
+        name: by_name[name].read_bytes()
+        for name in ("outer-baseline.stdout", "outer-baseline.stderr", "outer-target.stdout", "outer-target.stderr")
+    }
+    if any(len(value) > MAX_STREAM_BYTES for value in streams.values()):
+        fail(f"{row_id}: outer baseline/target stream exceeds its evidence bound")
+    comparison = {
+        "schemaVersion": 1,
+        "rowId": row_id,
+        "oracleId": "fixture.outer-execveat.path-preserving.v1",
+        "baselineStatus": baseline_result["targetStatus"],
+        "targetStatus": target_result["targetStatus"],
+        "baselineHelperStatus": baseline_result["helperStatus"],
+        "targetHelperStatus": target_result["helperStatus"],
+        "baselineStdoutSha256": hashlib.sha256(streams["outer-baseline.stdout"]).hexdigest(),
+        "targetStdoutSha256": hashlib.sha256(streams["outer-target.stdout"]).hexdigest(),
+        "baselineStderrSha256": hashlib.sha256(streams["outer-baseline.stderr"]).hexdigest(),
+        "targetStderrSha256": hashlib.sha256(streams["outer-target.stderr"]).hexdigest(),
+        "statusEqual": baseline_result["targetStatus"] == target_result["targetStatus"],
+        "stdoutEqual": streams["outer-baseline.stdout"] == streams["outer-target.stdout"],
+        "stderrEqual": streams["outer-baseline.stderr"] == streams["outer-target.stderr"],
+        "expectedStatus": 0,
+        "expectedStdout": "TLS:43\n",
+        "expectedStderr": "",
+    }
+    comparison_path = by_name["outer-behavior-comparison.json"]
+    canonical_comparison = (json.dumps(comparison, sort_keys=True, separators=(",", ":"), allow_nan=False) + "\n").encode()
+    if comparison != read_json_bounded(comparison_path, f"{row_id}.outer-behavior-comparison"):
+        fail(f"{row_id}: outer behavior comparison differs from recomputed process observations")
+    comparison_sha = digest(comparison_path)
+    if comparison_sha != hashlib.sha256(canonical_comparison).hexdigest():
+        fail(f"{row_id}: outer behavior comparison is not canonical")
+    passed = (
+        comparison["baselineStatus"] == 0
+        and comparison["targetStatus"] == 0
+        and comparison["baselineHelperStatus"] is None
+        and comparison["targetHelperStatus"] is None
+        and streams["outer-baseline.stdout"] == b"TLS:43\n"
+        and streams["outer-target.stdout"] == b"TLS:43\n"
+        and not streams["outer-baseline.stderr"]
+        and not streams["outer-target.stderr"]
+        and comparison["statusEqual"]
+        and comparison["stdoutEqual"]
+        and comparison["stderrEqual"]
+    )
+    oracle = {
+        **comparison,
+        "stage": "outer-behavioral-oracle",
+        "status": "passed" if passed else "failed",
+        "firstFailureStage": None if passed else "outer-behavioral-oracle",
+        "comparisonSha256": comparison_sha,
+    }
+    oracle_path = by_name["outer-behavioral-oracle.json"]
+    if read_json_bounded(oracle_path, f"{row_id}.outer-behavioral-oracle") != oracle or not passed:
+        fail(f"{row_id}: outer source-versus-wrapper behavioral oracle did not pass")
+    if row.get("behaviorComparisonSha256") != comparison_sha or row.get("behavioralOracleSha256") != digest(oracle_path):
+        fail(f"{row_id}: matrix outer behavioral oracle digest mismatch")
+
+    child_paths = (
+        ("childRehydrationRoot", "childRehydrationManifestSha256"),
+        ("childProtectedRoot", "childProtectedManifestSha256"),
+        ("nearestNegativeRoot", "nearestNegativeManifestSha256"),
+    )
+    resolved_roots: dict[str, Path] = {}
+    for root_field, hash_field in child_paths:
+        relative = model.get(root_field)
+        if not isinstance(relative, str) or not relative.startswith(f"{row_id}/"):
+            fail(f"{row_id}: {root_field} is not row-local")
+        candidate = root / relative
+        if candidate.is_symlink() or not candidate.is_dir():
+            fail(f"{row_id}: {root_field} is missing or unsafe")
+        candidate = candidate.resolve()
+        try:
+            candidate.relative_to(root.resolve())
+        except ValueError:
+            fail(f"{row_id}: {root_field} escapes the matrix root")
+        check_closed_manifest(candidate)
+        manifest_path = candidate / "SHA256SUMS"
+        if digest(manifest_path) != model.get(hash_field):
+            fail(f"{row_id}: {root_field} closed root hash differs from the outer model record")
+        resolved_roots[root_field] = candidate
+
+    child_checks_path = safe_path(root, model.get("childCheckerResultsPath"), f"{row_id}.childCheckerResultsPath")
+    checks = read_json_bounded(child_checks_path, f"{row_id}.child-checker-results")
+    expected_checks = {"schemaVersion": 1, "rowId": row_id, "protectedImageExitStatus": 0,
+                       "rehydrationExitStatus": 0, "nearestNegativeExitStatus": 0}
+    if checks != expected_checks or model.get("childCheckers") != {
+        "protectedImage": 0, "rehydration": 0, "nearestNegative": 0,
+    }:
+        fail(f"{row_id}: retained independent child checker results are incomplete")
+
+    matrix_document = read_json_bounded(root / "matrix.json", "TLS runtime matrix")
+    tier = matrix_document.get("tier")
+    if tier not in {"pr", "nightly", "release"}:
+        fail(f"{row_id}: matrix tier is unavailable for independent child rechecks")
+    checker_commands = (
+        ("check-protected-image-evidence.py", resolved_roots["childProtectedRoot"], "protectedImage"),
+        ("check-rehydration-evidence.py", resolved_roots["childRehydrationRoot"], "rehydration"),
+        ("check-protected-image-evidence.py", resolved_roots["nearestNegativeRoot"], "nearestNegative"),
+    )
+    for checker_name, child_root, check_key in checker_commands:
+        command = [sys.executable, str(Path(__file__).resolve().with_name(checker_name)), str(child_root),
+                   "--tier", tier, "--runtime", "glibc", "--unit", child_root.name]
+        if check_key == "rehydration":
+            command.extend(["--sanitized-real-sample", "--source-sha256", row["sourceSha256"]])
+        elif check_key == "nearestNegative":
+            command.append("--expect-failure")
+        checked = subprocess.run(command, capture_output=True, text=True, check=False)
+        if checked.returncode != 0:
+            fail(f"{row_id}: independent {checker_name} child recheck failed: {checked.stdout[-1024:]}{checked.stderr[-1024:]}")
+    negative_root = resolved_roots["nearestNegativeRoot"]
+    negative_stage = read_json_bounded(negative_root / "stage.json", f"{row_id}.nearest-negative-stage")
+    negative_model = model.get("nearestNegative")
+    command_record_path = negative_root / "producer-command.json"
+    if (
+        not isinstance(negative_model, dict)
+        or negative_model.get("kind") != "wrong-dynsym-selector"
+        or negative_model.get("functionSelector") != "dynsym:0"
+        or negative_model.get("runnerExitStatus") == 0
+        or negative_model.get("publication") != "not-published"
+        or negative_stage.get("status") != "failed"
+        or negative_stage.get("unitId") != negative_root.name
+        or negative_stage.get("sourceSha256") != row["sourceSha256"]
+        or (negative_root / "protected-image.bin").exists()
+        or (negative_root / "protected-image.json").exists()
+        or not command_record_path.is_file()
+    ):
+        fail(f"{row_id}: nearest wrong-selector negative lacks atomic no-publication evidence")
+    command_record = read_json_bounded(command_record_path, f"{row_id}.nearest-negative-command")
+    if not any("dynsym:0" in str(value) for value in command_record.get("argvTemplate", [])):
+        fail(f"{row_id}: nearest negative did not retain the exact invalid function selector")
+
+
+def check_host_context_independent_checker_results(row_id: str, results: dict[str, Any]) -> None:
+    bounded_text_fields = (
+        "protectedImageCheckerStdout", "protectedImageCheckerStderr",
+        "rehydrationCheckerStdout", "rehydrationCheckerStderr",
+    )
+    if (
+        results.get("schemaVersion") != 1
+        or type(results.get("runnerStatus")) is not int
+        or results["runnerStatus"] == 0
+        or type(results.get("protectedImageCheckerStatus")) is not int
+        or results["protectedImageCheckerStatus"] != 0
+        or type(results.get("rehydrationCheckerStatus")) is not int
+        or results["rehydrationCheckerStatus"] == 0
+        or any(
+            not isinstance(results.get(field), str)
+            or len(results[field].encode("utf-8")) > 16384
+            for field in bounded_text_fields
+        )
+        or "PASS protected-image evidence" not in results["protectedImageCheckerStdout"]
+        or results["protectedImageCheckerStderr"]
+        or results["rehydrationCheckerStdout"]
+        or "entry statuses do not match" not in results["rehydrationCheckerStderr"]
+    ):
+        fail(f"{row_id}: Protected Image checker did not pass or rehydration failed for an unexpected reason")
+
+
+def check_host_context_local_exec_runtime_failure(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+    runtime_identity: dict[str, Any],
+) -> None:
+    row_id = row["rowId"]
+    required = {
+        "stage.json", "rehydration.json", "handoff.json", "source-handoff.json",
+        "baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr",
+        "behavior-comparison.json", "behavioral-oracle.json", "nearest-negative.json",
+        "nearest-negative.stdout", "nearest-negative.stderr", "independent-checker-results.json",
+    }
+    if not required <= set(by_name):
+        fail(f"{row_id}: local-exec runtime-failure attempt is missing exact evidence")
+    row_root = root / row_id
+    check_closed_manifest(row_root)
+    stage = read_json_bounded(by_name["stage.json"], f"{row_id}.stage")
+    tls = stage.get("tlsEvidence")
+    if not isinstance(tls, dict):
+        fail(f"{row_id}: local-exec failure stage lacks tuple-bound TLS evidence")
+    try:
+        recorded_identity = verify_artifact_identity(tls.get("runtimeIdentity"))
+    except (ValueError, TypeError) as error:
+        fail(f"{row_id}: local-exec failure runtime identity is invalid: {error}")
+    if (
+        row_id not in HOST_CONTEXT_RUNTIME_FAILURE_ROWS
+        or row.get("result") != "runtime-failure"
+        or row.get("firstFailureStage") != "behavioral-oracle"
+        or row.get("expectedEntryStatus") != 43
+        or row.get("sourceFixture") != SOURCE_FIXTURES["local-exec"]
+        or stage.get("status") != "passed"
+        or stage.get("unitId") != row_id
+        or stage.get("profile") != "host-context-entry"
+        or stage.get("sourceSha256") != row.get("sourceSha256")
+        or stage.get("artifactSha256") != row.get("protectedSha256")
+        or tls.get("model") != "local-exec"
+        or tls.get("profile") != "host-context-entry"
+        or tls.get("runtime") != "glibc"
+        or tls.get("lifecycle") != "current-thread"
+        or tls.get("result") != "runtime-failure"
+        or tls.get("expectedEntryStatus") != 43
+        or tls.get("sourceSha256") != row.get("sourceSha256")
+        or tls.get("transformedSha256") != row.get("protectedSha256")
+        or tls.get("nativeImageSha256") != row.get("nativeSha256")
+        or tls.get("runtimeIdentitySha256") != runtime_identity["identitySha256"]
+        or recorded_identity != runtime_identity
+        or row.get("loaderStatus") != "runtime-failure"
+        or row.get("publicationResult") != "published"
+        or row.get("perThread") != "observed"
+    ):
+        fail(f"{row_id}: local-exec failure is not bound to its own runtime tuple and artifacts")
+    rehydration = read_json_bounded(by_name["rehydration.json"], f"{row_id}.rehydration")
+    if rehydration.get("status") != "passed" or rehydration.get("unitId") != row_id or rehydration.get("nativeImageSha256") != row.get("nativeSha256"):
+        fail(f"{row_id}: local-exec runtime failure does not retain successful Native Image rehydration")
+
+    source_handoff = read_json_bounded(by_name["source-handoff.json"], f"{row_id}.source-handoff")
+    target_handoff = read_json_bounded(by_name["handoff.json"], f"{row_id}.handoff")
+    for label, handoff, expected_hash in (
+        ("source", source_handoff, row["sourceSha256"]),
+        ("target", target_handoff, row["nativeSha256"]),
+    ):
+        if (
+            handoff.get("schemaVersion") != 1
+            or handoff.get("stage") != "host-context-handoff"
+            or handoff.get("status") != "passed"
+            or handoff.get("loaderId") != "host-context.sealed-memfd.dlopen"
+            or handoff.get("nativeImageSha256") != expected_hash
+            or handoff.get("entrySymbol") != "urp_entry"
+            or type(handoff.get("entryStatus")) is not int
+            or type(handoff.get("processStatus")) is not int
+            or handoff.get("processStatus") != _entry_process_status(handoff["entryStatus"])
+            or handoff.get("releaseStatus") != "passed"
+            or handoff.get("releaseOrder") != "entry-dispatch-before-release-image"
+        ):
+            fail(f"{row_id}: {label} HostContext execution is not status/hash bound")
+    if source_handoff["entryStatus"] == 43 and target_handoff["entryStatus"] == 43:
+        fail(f"{row_id}: runtime-failure label has no observed expected-status failure")
+
+    streams = {name: by_name[name].read_bytes() for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr")}
+    if any(len(value) > MAX_STREAM_BYTES for value in streams.values()):
+        fail(f"{row_id}: local-exec baseline/target output exceeds its bound")
+    status_equal = (
+        source_handoff.get("status") == target_handoff.get("status") == "passed"
+        and source_handoff["processStatus"] == target_handoff["processStatus"]
+        and source_handoff["entryStatus"] == target_handoff["entryStatus"]
+        and source_handoff.get("releaseStatus") == target_handoff.get("releaseStatus") == "passed"
+    )
+    comparison = {
+        "schemaVersion": 1,
+        "unitId": row_id,
+        "oracleId": "fixture.host-context-entry.v1",
+        "sourceSha256": row["sourceSha256"],
+        "protectedSha256": row["protectedSha256"],
+        "nativeImageSha256": row["nativeSha256"],
+        "sourceHandoffSha256": digest(by_name["source-handoff.json"]),
+        "targetHandoffSha256": digest(by_name["handoff.json"]),
+        "sourceProcessStatus": source_handoff["processStatus"],
+        "targetProcessStatus": target_handoff["processStatus"],
+        "sourceEntryStatus": source_handoff["entryStatus"],
+        "targetEntryStatus": target_handoff["entryStatus"],
+        "sourceReleaseStatus": source_handoff.get("releaseStatus"),
+        "targetReleaseStatus": target_handoff.get("releaseStatus"),
+        "baselineStdoutSha256": hashlib.sha256(streams["baseline.stdout"]).hexdigest(),
+        "baselineStderrSha256": hashlib.sha256(streams["baseline.stderr"]).hexdigest(),
+        "targetStdoutSha256": hashlib.sha256(streams["target.stdout"]).hexdigest(),
+        "targetStderrSha256": hashlib.sha256(streams["target.stderr"]).hexdigest(),
+        "statusEqual": status_equal,
+        "stdoutEqual": streams["baseline.stdout"] == streams["target.stdout"],
+        "stderrEqual": streams["baseline.stderr"] == streams["target.stderr"],
+    }
+    observed_comparison = read_json_bounded(by_name["behavior-comparison.json"], f"{row_id}.behavior-comparison")
+    if observed_comparison != comparison:
+        fail(f"{row_id}: baseline/target comparison differs from recomputed local-exec observations")
+    oracle = read_json_bounded(by_name["behavioral-oracle.json"], f"{row_id}.behavioral-oracle")
+    all_equal = status_equal and comparison["stdoutEqual"] and comparison["stderrEqual"]
+    expected_oracle = {
+        **comparison,
+        "stage": "behavioral-oracle",
+        "status": "passed" if all_equal else "failed",
+        "comparisonSha256": digest(by_name["behavior-comparison.json"]),
+        "baselineStatus": source_handoff["processStatus"],
+        "targetStatus": target_handoff["processStatus"],
+        "entryStatus": target_handoff["entryStatus"],
+        "expectedEntryStatus": 43,
+        "firstFailureStage": None if all_equal else "behavioral-oracle",
+    }
+    if oracle != expected_oracle or all_equal:
+        fail(f"{row_id}: local-exec runtime-failure oracle differs from observed behavior")
+
+    negative = read_json_bounded(by_name["nearest-negative.json"], f"{row_id}.nearest-negative")
+    negative_stderr = by_name["nearest-negative.stderr"].read_text(encoding="utf-8", errors="replace")
+    if (
+        negative != {
+            "schemaVersion": 1,
+            "kind": "tls-host-context-nearest-selector-negative",
+            "rowId": row_id,
+            "sourceSha256": row["sourceSha256"],
+            "functionSelector": "dynsym:0",
+            "exitStatus": 2,
+            "diagnostic": negative_stderr,
+            "publication": "not-published",
+            "outputRootCreated": False,
+        }
+        or "function selector does not belong" not in negative_stderr
+        or by_name["nearest-negative.stdout"].read_bytes()
+    ):
+        fail(f"{row_id}: nearest wrong-selector negative did not fail atomically before publication")
+    checker_results = read_json_bounded(by_name["independent-checker-results.json"], f"{row_id}.independent-checker-results")
+    check_host_context_independent_checker_results(row_id, checker_results)
+
+
 def check_row(
     root: Path,
     row: dict[str, Any],
@@ -442,7 +1172,14 @@ def check_row(
     model, profile, runtime, lifecycle = expected
     if (row["model"], row["profile"], row["runtime"], row["lifecycle"]) != expected:
         fail(f"{row_id}: row identity does not match rowId")
-    if row["sourceFixture"] != SOURCE_FIXTURES[model]:
+    expected_source_fixture = (
+        OUTER_SOURCE_FIXTURES[model]
+        if profile == "outer-execveat"
+        and row_id in OUTER_CURRENT_THREAD_ROWS
+        and row.get("result") in {"accepted-and-runs", "environment-unavailable"}
+        else SOURCE_FIXTURES[model]
+    )
+    if row["sourceFixture"] != expected_source_fixture:
         fail(f"{row_id}: source fixture is not the declared model-specific fixture")
     if row["schemaVersion"] != 1 or row["result"] not in RESULTS:
         fail(f"{row_id}: unsupported schema or result")
@@ -486,11 +1223,14 @@ def check_row(
         fail(f"{row_id}: source hash mismatch")
     if (
         native.get("processStatus") != 0
-        or native.get("status") != 0
         or native.get("rowId") != row_id
         or native.get("sourceFixture") != row["sourceFixture"]
         or native.get("sourceSha256") != row["sourceSha256"]
     ):
+        fail(f"{row_id}: native TLS preflight is not bound to this row's source fixture and hash")
+    if row_id in OUTER_CURRENT_THREAD_ROWS:
+        check_outer_native_preflight(row, native)
+    elif native.get("status") != 0:
         fail(f"{row_id}: native TLS preflight is not bound to this row's source fixture and hash")
     for field in ("protectedSha256", "nativeSha256"):
         if row[field] is not None and (not isinstance(row[field], str) or not DIGEST.fullmatch(row[field])):
@@ -501,7 +1241,24 @@ def check_row(
             fail(f"{row_id}: {field} observation is unsupported")
     if not isinstance(row["lifecycleOrder"], str) or not row["lifecycleOrder"] or len(row["lifecycleOrder"].encode()) > 512:
         fail(f"{row_id}: lifecycleOrder is outside its bounded text contract")
-    if row["result"] == "accepted-and-runs":
+    if row["result"] == "accepted-and-runs" and profile == "outer-execveat":
+        if row["expectedEntryStatus"] != 43:
+            fail(f"{row_id}: outer row lacks the exact expected selected-entry value")
+        if row["protectedSha256"] is None or row["nativeSha256"] is None:
+            fail(f"{row_id}: accepted outer row lacks protected/native hashes")
+        if row["sourceSha256"] in {row["protectedSha256"], row["nativeSha256"]} or row["protectedSha256"] == row["nativeSha256"]:
+            fail(f"{row_id}: accepted outer row aliases source/protected/native artifacts")
+        if row["perThread"] != "observed":
+            fail(f"{row_id}: accepted outer row lacks a current-thread observation")
+        expected_zero_fill = "not-run" if row["ptTls"]["zeroFillSize"] > 0 else "not-applicable"
+        if row["zeroFill"] != expected_zero_fill:
+            fail(f"{row_id}: outer zero-fill status overstates observations of uninitialized TLS storage")
+        check_outer_behavioral_oracle(root, row, by_name)
+        if row["publicationResult"] != "published" or row["rollbackResult"] != "not-applicable":
+            fail(f"{row_id}: accepted outer row has invalid publication/rollback")
+        if row["firstFailureStage"] is not None:
+            fail(f"{row_id}: accepted outer row has a failure stage")
+    elif row["result"] == "accepted-and-runs":
         required_names = {
             "source-image.bin",
             "protected-image.bin",
@@ -589,6 +1346,12 @@ def check_row(
             fail(f"{row_id}: environment row claims observations")
         if row["publicationResult"] != "not-published" or row["rollbackResult"] != "not-applicable":
             fail(f"{row_id}: environment row has invalid publication/rollback")
+        if row_id in OUTER_CURRENT_THREAD_ROWS:
+            check_outer_environment_unavailable(
+                root,
+                row,
+                {path.name: path for path in evidence_paths},
+            )
     elif row["result"] == "not-applicable":
         if row["firstFailureStage"] not in {"scope", "semantic"}:
             fail(f"{row_id}: not-applicable row lacks scope/semantic reason")
@@ -597,6 +1360,13 @@ def check_row(
     else:
         if row["firstFailureStage"] in {None, "environment"}:
             fail(f"{row_id}: runtime-failure lacks a runtime failure stage")
+        if row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS:
+            check_host_context_local_exec_runtime_failure(
+                root,
+                row,
+                {path.name: path for path in evidence_paths},
+                runtime_identity,
+            )
 
 
 expected_rows_cache: dict[str, tuple[str, str, str, str]] = {}
@@ -660,25 +1430,50 @@ def main() -> None:
     ):
         fail("TLS runtime registry must promote exactly the four glibc HostContext current-thread models")
     if (
+        registry.get("sourceFixtures") != SOURCE_FIXTURES
+        or registry.get("outerSourceFixtures") != OUTER_SOURCE_FIXTURES
+        or registry.get("outerPathFixture") != OUTER_PATH_FIXTURE
+    ):
+        fail("TLS runtime registry model-specific HostContext/outer source fixtures drifted")
+    if (
         environment.get("architecture") not in {"aarch64", "arm64"}
         or environment.get("controlRow") != registry["controlRow"]
         or environment.get("promotedRows") != list(PROMOTED_ROWS)
     ):
         fail("TLS environment identity does not bind the required native-AArch64 promoted rows")
+    rows_by_id = {row["rowId"]: row for row in rows}
     accepted = {row["rowId"] for row in rows if row["result"] == "accepted-and-runs"}
-    if accepted != set(PROMOTED_ROWS):
-        fail(f"TLS runtime matrix promoted rows drifted: {sorted(accepted)}")
+    unavailable_outer = {
+        row_id for row_id in OUTER_CURRENT_THREAD_ROWS
+        if rows_by_id[row_id]["result"] == "environment-unavailable"
+    }
+    accepted_outer = {
+        row_id for row_id in OUTER_CURRENT_THREAD_ROWS
+        if rows_by_id[row_id]["result"] == "accepted-and-runs"
+    }
+    accepted_host_context = {
+        row_id for row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS
+        if rows_by_id[row_id]["result"] == "accepted-and-runs"
+    }
+    if (
+        accepted != set(PROMOTED_ROWS) | accepted_outer | accepted_host_context
+        or accepted_outer | unavailable_outer != set(OUTER_CURRENT_THREAD_ROWS)
+    ):
+        fail(f"TLS runtime matrix accepted/S1 environment rows drifted: accepted={sorted(accepted)} unavailable={sorted(unavailable_outer)}")
     profile_inapplicable = {
         row_id
         for row_id, (_, profile, _, lifecycle) in expected_rows_cache.items()
         if profile == "outer-execveat" and lifecycle == "registered-worker"
     }
     open_rows = set(expected_rows_cache) - accepted - profile_inapplicable
-    if len(profile_inapplicable) != 15 or len(open_rows) != EXPECTED_OPEN_ROW_COUNT:
+    expected_open_rows = (EXPECTED_OPEN_ROW_COUNT if accepted_host_context else EXPECTED_OPEN_ROW_COUNT + 1) + len(unavailable_outer)
+    if len(profile_inapplicable) != 15 or len(open_rows) != expected_open_rows:
         fail("TLS runtime matrix terminal classifications changed outside S0 scope")
     print(
         f"TLS runtime evidence valid: {len(rows)} rows; accepted={len(accepted)}; "
-        f"profile-inapplicable={len(profile_inapplicable)}; open={len(open_rows)}"
+        f"profile-inapplicable={len(profile_inapplicable)}; open={len(open_rows)}; "
+        f"S1 HostContext local-exec={rows_by_id[HOST_CONTEXT_RUNTIME_FAILURE_ROWS[0]]['result']}; "
+        f"outer environment-unavailable={len(unavailable_outer)}"
     )
 
 

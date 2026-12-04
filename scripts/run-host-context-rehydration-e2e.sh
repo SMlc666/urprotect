@@ -284,7 +284,10 @@ else
   handoff_status=$?
   set -e
 fi
-[[ "$handoff_status" -eq "$expected_entry_status" && -s "$handoff_path" ]] || { echo "HostContext native handoff failed with status $handoff_status" >&2; exit 1; }
+[[ -s "$handoff_path" ]] || { echo "HostContext native handoff produced no observation (status $handoff_status)" >&2; exit 1; }
+if [[ "$handoff_status" -ne "$expected_entry_status" ]]; then
+  echo "HostContext native handoff observed status $handoff_status; expected $expected_entry_status" >&2
+fi
 cp -- "$artifact_root/handoff.stdout" "$artifact_root/target.stdout"
 cp -- "$artifact_root/handoff.stderr" "$artifact_root/target.stderr"
 
@@ -418,7 +421,9 @@ comparison = {
 comparison_bytes = (json.dumps(comparison, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
 comparison_path = root / "behavior-comparison.json"
 comparison_path.write_bytes(comparison_bytes)
-overall = status_equal and stdout_equal and stderr_equal
+overall = (status_equal and stdout_equal and stderr_equal
+           and source_entry_status == expected_entry_status
+           and target_entry_status == expected_entry_status)
 oracle = {
     **comparison,
     "stage": "behavioral-oracle",

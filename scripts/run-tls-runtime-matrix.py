@@ -26,6 +26,7 @@ TLSLD_FIXTURE = ROOT / "native/urprotect-runtime/build/host-context-tlsld-fixtur
 TLSGD_FIXTURE = ROOT / "native/urprotect-runtime/build/host-context-tlsgd-fixture.so"
 TLSDESC_FIXTURE = ROOT / "native/urprotect-runtime/build/host-context-tlsdesc-fixture.so"
 TLS_RUNNER = ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh"
+TLS_OUTER_RUNNER = ROOT / "scripts/run-tls-outer-execveat-e2e.sh"
 PROBE = ROOT / "native/urprotect-runtime/build/host-image-validation-probe"
 REGISTRY_DIMENSIONS = {
     "models": ("local-exec", "initial-exec", "local-dynamic", "general-dynamic", "tlsdesc"),
@@ -66,11 +67,50 @@ PROMOTED_MODELS = {
         "reason": "dedicated transformed native AArch64 glibc TLSDESC current-thread row",
     },
 }
+HOST_CONTEXT_CURRENT_THREAD_MODELS = {
+    "local-exec": {
+        "fixture": TLSLE_FIXTURE,
+        "selector": ("dynsym", "urp_entry"),
+        "entry_status": 43,
+        "producer_id": "gcc-aarch64-tlsle-fixture",
+        "reason": "dedicated transformed native AArch64 glibc local-exec current-thread HostContext row",
+    },
+    **PROMOTED_MODELS,
+}
+OUTER_SOURCE_FIXTURES = {
+    "local-exec": "native/urprotect-runtime/build/tls-outer-local-exec-fixture",
+    "initial-exec": "native/urprotect-runtime/build/tls-outer-initial-exec-fixture",
+    "local-dynamic": "native/urprotect-runtime/build/tls-outer-local-dynamic-fixture",
+    "general-dynamic": "native/urprotect-runtime/build/tls-outer-general-dynamic-fixture",
+    "tlsdesc": "native/urprotect-runtime/build/tls-outer-tlsdesc-fixture",
+}
+OUTER_PATH_FIXTURE = "native/urprotect-runtime/build/libtls-outer-path-provider.so"
+OUTER_EXECVEAT_CURRENT_THREAD_MODELS = {
+    model: {
+        "fixture": ROOT / source_fixture,
+        "path_fixture": ROOT / OUTER_PATH_FIXTURE,
+        "selector": ("dynsym", "urp_entry"),
+        "entry_status": 43,
+        "process_status": 0,
+        "producer_id": f"gcc-aarch64-tls-outer-{model}-fixture",
+        "reason": f"dedicated transformed native AArch64 glibc {model} current-thread outer-execveat row",
+    }
+    for model, source_fixture in OUTER_SOURCE_FIXTURES.items()
+}
 REQUIRED_PROMOTED_ROWS = (
     "general-dynamic.host-context-entry.glibc.current-thread",
     "initial-exec.host-context-entry.glibc.current-thread",
     "local-dynamic.host-context-entry.glibc.current-thread",
     "tlsdesc.host-context-entry.glibc.current-thread",
+)
+LOCAL_EXEC_HOST_CONTEXT_ROW = "local-exec.host-context-entry.glibc.current-thread"
+REQUIRED_ACCEPTED_ROWS = (
+    *REQUIRED_PROMOTED_ROWS,
+)
+REQUIRED_HOST_CONTEXT_ATTEMPT_ROWS = (LOCAL_EXEC_HOST_CONTEXT_ROW,)
+REQUIRED_OUTER_CURRENT_THREAD_ROWS = tuple(
+    f"{model}.outer-execveat.glibc.current-thread"
+    for model in REGISTRY_DIMENSIONS["models"]
 )
 ROW_FIXTURES = {
     "local-exec": {
@@ -233,6 +273,12 @@ def base_row(
         "sourceFixture": source_fixture_id,
         "sourceSha256": source_hash,
     })
+    if profile == "outer-execveat" and lifecycle == "current-thread":
+        native_evidence.update({
+            "probeProfile": "host-context-entry",
+            "probeApplicable": False,
+            "probeDisposition": "not-applicable-to-outer-execveat",
+        })
     (row_root / "native-preflight.json").write_text(
         json.dumps(native_evidence, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -417,6 +463,169 @@ def finalize_promoted_row(row_root: Path, row_id: str, tier: str) -> None:
             )
 
 
+def finalize_outer_row(row_root: Path, row_id: str) -> None:
+    paths = sorted(row_root.rglob("*"))
+    if any(path.is_symlink() for path in paths):
+        fail(f"outer TLS row contains a symlink: {row_id}")
+    entries = [
+        f"{sha256(path)}  {path.relative_to(row_root).as_posix()}"
+        for path in paths if path.is_file() and path != row_root / "SHA256SUMS"
+    ]
+    (row_root / "SHA256SUMS").write_text("\n".join(entries) + "\n", encoding="utf-8")
+
+
+def run_outer_evidence(
+    *,
+    artifact_root: Path,
+    managed_gate_path: Path,
+    tier: str,
+    model: str,
+    row_id: str,
+    source_fixture_id: str,
+    runtime_identity: dict[str, Any],
+    configuration: dict[str, Any],
+) -> dict[str, Any]:
+    fixture = Path(configuration["fixture"])
+    if fixture.resolve().relative_to(ROOT).as_posix() != source_fixture_id:
+        fail(f"TLS outer source fixture registry identity drifted for {row_id}")
+    facts = tls_facts(fixture)
+    table, symbol_name = configuration["selector"]
+    selector = find_symbol_selector(fixture, table, symbol_name)
+    row = base_row(
+        artifact_root,
+        row_id,
+        model,
+        fixture,
+        source_fixture_id,
+        "outer-execveat",
+        "glibc",
+        "current-thread",
+        "accepted-and-runs",
+        configuration["reason"],
+        facts,
+        managed_gate_path,
+        runtime_identity,
+        managed_status="accepted",
+        loader_status="accepted-and-runs",
+        toolchain="gcc/binutils native AArch64",
+        loader="kernel.execveat-at-empty-path via static path-preserving native launcher",
+        first_failure=None,
+        publication="published",
+        rollback="not-applicable",
+        per_thread="observed",
+        zero_fill="not-run" if facts["zeroFillSize"] > 0 else "not-applicable",
+        lifecycle_order="outer-launcher-execveat-before-current-thread-TLS-entry",
+        expected_entry_status=configuration["entry_status"],
+    )
+    environment = os.environ.copy()
+    environment["TLS_EVIDENCE_ARTIFACT_ROOT"] = str(artifact_root)
+    environment["URPROTECT_PREBUILT_CLI"] = "1"
+    completed = subprocess.run(
+        [
+            str(TLS_OUTER_RUNNER),
+            "--tier", tier,
+            "--unit", row_id,
+            "--model", model,
+            "--profile", "outer-execveat",
+            "--runtime", "glibc",
+            "--lifecycle", "current-thread",
+            "--source", str(fixture),
+            "--function-id", selector,
+            "--entry-status", str(configuration["entry_status"]),
+            "--producer-id", configuration["producer_id"],
+        ],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+    )
+    row_root = artifact_root / row_id
+    (row_root / "outer-runner.stdout").write_text(completed.stdout, encoding="utf-8")
+    (row_root / "outer-runner.stderr").write_text(completed.stderr, encoding="utf-8")
+    if completed.returncode == 75:
+        probe_path = row_root / "outer-isolation-probe.json"
+        if not probe_path.is_file():
+            fail(f"outer TLS row {row_id} reported environment-unavailable without its exact probe record")
+        probe = json.loads(probe_path.read_text(encoding="utf-8"))
+        if probe.get("status") != "environment-unavailable":
+            fail(f"outer TLS row {row_id} returned the environment sentinel without an unavailable probe")
+        row.update({
+            "result": "environment-unavailable",
+            "reason": probe.get("diagnostic") or "bubblewrap is missing",
+            "managedStatus": "semantic-gate-passed",
+            "loaderStatus": "environment-unavailable",
+            "expectedEntryStatus": None,
+            "firstFailureStage": "environment",
+            "publicationResult": "not-published",
+            "rollbackResult": "not-applicable",
+            "perThread": "not-run",
+            "zeroFill": "not-run",
+            "lifecycleOrder": "outer-process-isolation-preflight",
+            "evidencePaths": [
+                *row["evidencePaths"],
+                f"{row_id}/path-provider.so",
+                f"{row_id}/outer-profile-invocation.json",
+                f"{row_id}/outer-isolation-probe.json",
+                f"{row_id}/outer-isolation-probe.stdout",
+                f"{row_id}/outer-isolation-probe.stderr",
+                f"{row_id}/outer-runner.stdout",
+                f"{row_id}/outer-runner.stderr",
+                f"{row_id}/SHA256SUMS",
+            ],
+        })
+        finalize_outer_row(row_root, row_id)
+        return row
+    if completed.returncode != 0:
+        fail(
+            f"native glibc outer TLS row {row_id} failed (exit {completed.returncode}); "
+            f"retained diagnostics: {row_root}; " + completed.stdout[-2048:] + completed.stderr[-2048:]
+        )
+    for artifact_name in ("protected-image.bin", "native-image.bin", "pt-tls-template.bin"):
+        if artifact_name == "pt-tls-template.bin":
+            continue
+        if not (row_root / artifact_name).is_file():
+            fail(f"outer TLS row {row_id} lacks retained {artifact_name}")
+    row["sourceSha256"] = sha256(row_root / "source-image.bin")
+    row["protectedSha256"] = sha256(row_root / "protected-image.bin")
+    row["nativeSha256"] = sha256(row_root / "native-image.bin")
+    row["ptTls"]["templateSha256"] = sha256(row_root / "pt-tls-template.bin")
+    row["behavioralOracleSha256"] = sha256(row_root / "outer-behavioral-oracle.json")
+    row["behaviorComparisonSha256"] = sha256(row_root / "outer-behavior-comparison.json")
+    row["evidencePaths"] = [
+        f"{row_id}/source-image.bin",
+        f"{row_id}/protected-image.bin",
+        f"{row_id}/native-image.bin",
+        f"{row_id}/pt-tls-template.bin",
+        f"{row_id}/native-preflight.json",
+        f"{row_id}/managed-semantic-gate.txt",
+        f"{row_id}/path-provider.so",
+        f"{row_id}/outer-profile-invocation.json",
+        f"{row_id}/outer-model.json",
+        f"{row_id}/outer-pack.json",
+        f"{row_id}/outer-pack-invocation.json",
+        f"{row_id}/outer-wrapper.bin",
+        f"{row_id}/outer-launcher",
+        f"{row_id}/outer-baseline.stdout",
+        f"{row_id}/outer-baseline.stderr",
+        f"{row_id}/outer-baseline-isolation.json",
+        f"{row_id}/outer-target.stdout",
+        f"{row_id}/outer-target.stderr",
+        f"{row_id}/outer-target-isolation.json",
+        f"{row_id}/outer-isolation-probe.json",
+        f"{row_id}/outer-isolation-probe.stdout",
+        f"{row_id}/outer-isolation-probe.stderr",
+        f"{row_id}/outer-behavior-comparison.json",
+        f"{row_id}/outer-behavioral-oracle.json",
+        f"{row_id}/child-checker-results.json",
+        f"{row_id}/children/protected/real-sample.{row_id}.protected/SHA256SUMS",
+        f"{row_id}/children/rehydration/real-sample.{row_id}/SHA256SUMS",
+        f"{row_id}/children/nearest-negative/real-sample.{row_id}.negative/SHA256SUMS",
+        f"{row_id}/SHA256SUMS",
+    ]
+    finalize_outer_row(row_root, row_id)
+    return row
+
+
 def run_promoted_evidence(
     *,
     artifact_root: Path,
@@ -530,6 +739,129 @@ def run_promoted_evidence(
     return row
 
 
+def run_host_context_local_exec_evidence(
+    *,
+    artifact_root: Path,
+    managed_gate_path: Path,
+    tier: str,
+    row_id: str,
+    source_fixture_id: str,
+    runtime_identity: dict[str, Any],
+) -> dict[str, Any]:
+    configuration = HOST_CONTEXT_CURRENT_THREAD_MODELS["local-exec"]
+    fixture = Path(configuration["fixture"])
+    if fixture.resolve().relative_to(ROOT).as_posix() != source_fixture_id:
+        fail(f"TLS source fixture registry identity drifted for {row_id}")
+    facts = tls_facts(fixture)
+    selector = find_symbol_selector(fixture, *configuration["selector"])
+    environment = os.environ.copy()
+    environment["TLS_EVIDENCE_ARTIFACT_ROOT"] = str(artifact_root)
+    completed = subprocess.run(
+        [
+            str(TLS_RUNNER), "--tier", tier, "--unit", row_id, "--source", str(fixture),
+            "--function-id", selector, "--model", "local-exec", "--profile", "host-context-entry",
+            "--runtime", "glibc", "--lifecycle", "current-thread", "--entry-status", "43",
+            "--producer-id", configuration["producer_id"],
+        ],
+        cwd=ROOT,
+        env=environment,
+        text=True,
+        capture_output=True,
+    )
+    row_root = artifact_root / row_id
+    (row_root / "matrix-runner.stdout").write_text(completed.stdout, encoding="utf-8")
+    (row_root / "matrix-runner.stderr").write_text(completed.stderr, encoding="utf-8")
+    stage_path = row_root / "stage.json"
+    required = ("source-image.bin", "protected-image.bin", "native-image.bin", "stage.json", "rehydration.json", "handoff.json", "source-handoff.json", "behavior-comparison.json", "behavioral-oracle.json")
+    if any(not (row_root / name).is_file() for name in required):
+        fail(f"HostContext local-exec attempt did not retain baseline/target evidence for {row_id}: {completed.stderr[-2048:]}")
+    stage = json.loads(stage_path.read_text(encoding="utf-8"))
+    tls_evidence = stage.get("tlsEvidence", {})
+    result = tls_evidence.get("result")
+    if (completed.returncode == 0) != (result == "accepted-and-runs"):
+        fail(f"HostContext local-exec runner status and row evidence disagree for {row_id}")
+    if result not in {"accepted-and-runs", "runtime-failure"}:
+        fail(f"HostContext local-exec attempt has an unsupported result for {row_id}: {result}")
+
+    negative_parent = row_root / "nearest-negative-output"
+    negative_environment = os.environ.copy()
+    negative_environment["TLS_EVIDENCE_ARTIFACT_ROOT"] = str(negative_parent)
+    negative = subprocess.run(
+        [
+            str(TLS_RUNNER), "--tier", tier, "--unit", row_id, "--source", str(fixture),
+            "--function-id", "dynsym:0", "--model", "local-exec", "--profile", "host-context-entry",
+            "--runtime", "glibc", "--lifecycle", "current-thread", "--entry-status", "43",
+            "--producer-id", configuration["producer_id"],
+        ],
+        cwd=ROOT,
+        env=negative_environment,
+        text=True,
+        capture_output=True,
+    )
+    if negative.returncode != 2 or (negative_parent / row_id).exists() or "function selector does not belong" not in negative.stderr:
+        fail(f"HostContext local-exec nearest selector negative did not fail before publication for {row_id}")
+    (row_root / "nearest-negative.stdout").write_text(negative.stdout, encoding="utf-8")
+    (row_root / "nearest-negative.stderr").write_text(negative.stderr, encoding="utf-8")
+    (row_root / "nearest-negative.json").write_text(json.dumps({
+        "schemaVersion": 1,
+        "kind": "tls-host-context-nearest-selector-negative",
+        "rowId": row_id,
+        "sourceSha256": sha256(row_root / "source-image.bin"),
+        "functionSelector": "dynsym:0",
+        "exitStatus": negative.returncode,
+        "diagnostic": negative.stderr,
+        "publication": "not-published",
+        "outputRootCreated": False,
+    }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+    preflight = native_result(fixture)
+    if preflight.get("processStatus") != 0 or preflight.get("status") != 0:
+        fail(f"HostContext local-exec native preflight failed for {row_id}: {preflight}")
+    behavior = json.loads((row_root / "behavioral-oracle.json").read_text(encoding="utf-8"))
+    reason = configuration["reason"] if result == "accepted-and-runs" else (
+        f"HostContext source/transformed local-exec behavior failed its expected entry value 43; observed source={behavior.get('sourceEntryStatus')} target={behavior.get('targetEntryStatus')}"
+    )
+    row = base_row(
+        artifact_root, row_id, "local-exec", fixture, source_fixture_id,
+        "host-context-entry", "glibc", "current-thread", result, reason, facts,
+        managed_gate_path, runtime_identity,
+        managed_status="semantic-gate-passed",
+        loader_status=result,
+        toolchain="gcc/binutils native AArch64",
+        loader="host-context.sealed-memfd.dlopen",
+        first_failure=None if result == "accepted-and-runs" else "behavioral-oracle",
+        publication="published",
+        rollback="not-applicable",
+        per_thread="observed",
+        zero_fill="not-run" if facts["zeroFillSize"] > 0 else "not-applicable",
+        lifecycle_order="entry-dispatch-before-release-image",
+        expected_entry_status=43,
+    )
+    row["sourceSha256"] = sha256(row_root / "source-image.bin")
+    row["protectedSha256"] = sha256(row_root / "protected-image.bin")
+    row["nativeSha256"] = sha256(row_root / "native-image.bin")
+    row["ptTls"]["templateSha256"] = sha256(row_root / "pt-tls-template.bin")
+    row["behavioralOracleSha256"] = sha256(row_root / "behavioral-oracle.json")
+    row["behaviorComparisonSha256"] = sha256(row_root / "behavior-comparison.json")
+    row["evidencePaths"] = [
+        f"{row_id}/{name}" for name in (
+            "source-image.bin", "protected-image.bin", "native-image.bin", "pt-tls-template.bin",
+            "native-preflight.json", "managed-semantic-gate.txt", "stage.json", "tls-template.bin",
+            "rehydration.json", "handoff.json", "source-handoff.json", "baseline.stdout",
+            "baseline.stderr", "target.stdout", "target.stderr", "behavior-comparison.json",
+            "behavioral-oracle.json", "host-context-runner.status", "host-context-runner.stdout",
+            "host-context-runner.stderr", "independent-checker-results.json",
+            "nearest-negative.json", "nearest-negative.stdout", "nearest-negative.stderr",
+            "matrix-runner.stdout", "matrix-runner.stderr", "SHA256SUMS",
+        )
+    ]
+    if result == "accepted-and-runs":
+        finalize_promoted_row(row_root, row_id, tier)
+    else:
+        finalize_outer_row(row_root, row_id)
+    return row
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--tier", choices=("pr", "nightly", "release"), required=True)
@@ -558,6 +890,7 @@ def main() -> None:
                 "tlsld-fixture",
                 "tlsgd-fixture",
                 "tlsdesc-fixture",
+                "tls-outer-fixtures",
                 "host-image-validation-probe",
             ],
             check=True,
@@ -603,6 +936,8 @@ def main() -> None:
         ):
             fail("TLS registry lacks the explicit outer registered-worker profile decision")
         required_promoted_rows = set(REQUIRED_PROMOTED_ROWS)
+        required_accepted_rows = set(REQUIRED_ACCEPTED_ROWS)
+        required_outer_rows = set(REQUIRED_OUTER_CURRENT_THREAD_ROWS)
         if (
             registry.get("promotedRows") != list(REQUIRED_PROMOTED_ROWS)
             or registry.get("controlRow") != "initial-exec.host-context-entry.glibc.current-thread"
@@ -614,6 +949,10 @@ def main() -> None:
         }
         if registry.get("sourceFixtures") != expected_source_fixtures:
             fail("TLS registry sourceFixtures does not match the model-specific native fixtures")
+        if registry.get("outerSourceFixtures") != OUTER_SOURCE_FIXTURES:
+            fail("TLS registry outerSourceFixtures does not match the model-specific executable fixtures")
+        if registry.get("outerPathFixture") != OUTER_PATH_FIXTURE:
+            fail("TLS registry outerPathFixture does not match the path-preserving dependency fixture")
         rows: list[dict[str, Any]] = []
         promoted_rows: set[str] = set()
         if platform.machine() not in {"aarch64", "arm64"}:
@@ -622,8 +961,8 @@ def main() -> None:
         has_musl = shutil.which("musl-gcc") is not None
         has_bionic = shutil.which(os.environ.get("BIONIC_CONTAINER_RUNTIME", "docker")) is not None
         for row_id, model, profile, runtime, lifecycle in products:
-            if row_id in required_promoted_rows:
-                configuration = PROMOTED_MODELS[model]
+            if row_id in required_accepted_rows:
+                configuration = HOST_CONTEXT_CURRENT_THREAD_MODELS[model]
                 rows.append(
                     run_promoted_evidence(
                         artifact_root=artifact_root,
@@ -637,7 +976,35 @@ def main() -> None:
                         configuration=configuration,
                     )
                 )
-                promoted_rows.add(row_id)
+                if row_id in required_promoted_rows:
+                    promoted_rows.add(row_id)
+                continue
+            if row_id in REQUIRED_HOST_CONTEXT_ATTEMPT_ROWS:
+                rows.append(
+                    run_host_context_local_exec_evidence(
+                        artifact_root=artifact_root,
+                        managed_gate_path=managed_gate_path,
+                        tier=args.tier,
+                        row_id=row_id,
+                        source_fixture_id=registry["sourceFixtures"][model],
+                        runtime_identity=runtime_identity,
+                    )
+                )
+                continue
+            if row_id in required_outer_rows:
+                configuration = OUTER_EXECVEAT_CURRENT_THREAD_MODELS[model]
+                rows.append(
+                    run_outer_evidence(
+                        artifact_root=artifact_root,
+                        managed_gate_path=managed_gate_path,
+                        tier=args.tier,
+                        model=model,
+                        row_id=row_id,
+                        source_fixture_id=registry["outerSourceFixtures"][model],
+                        runtime_identity=runtime_identity,
+                        configuration=configuration,
+                    )
+                )
                 continue
             configuration = ROW_FIXTURES[model]
             source_fixture = Path(configuration["fixture"])
