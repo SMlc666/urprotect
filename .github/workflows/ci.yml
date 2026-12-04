@@ -431,7 +431,7 @@ jobs:
       - name: Install bubblewrap for outer TLS preflight
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap apparmor-profiles
+          sudo apt-get install -y --no-install-recommends bubblewrap apparmor-profiles musl-tools
           profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
           profile_target=/etc/apparmor.d/bwrap-userns-restrict
           if [[ ! -r "${profile_source}" ]]; then
@@ -444,6 +444,9 @@ jobs:
             echo "bubblewrap=$(bwrap --version)"
             dpkg-query -W -f='bubblewrap_package=${Version}\n' bubblewrap
             dpkg-query -W -f='apparmor_profiles_package=${Version}\n' apparmor-profiles
+            command -v musl-gcc
+            echo "musl_gcc=$(musl-gcc --version | head -n1)"
+            dpkg-query -W -f='musl_tools_package=${Version}\n' musl-tools
             echo "apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
             echo "apparmor_bwrap_profile=loaded:${profile_target}"
           } | tee -a .artifacts/environment/protection-and-tls.txt
