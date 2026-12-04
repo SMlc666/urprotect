@@ -900,6 +900,19 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         ):
             self.assertIn(marker, self.checker)
 
+    def test_real_sample_rehydration_mode_uses_the_locked_runtime_closure(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        for marker in (
+            "--real-sample-input",
+            "--runtime-root",
+            "--baseline-argv-json",
+            "--write-bind",
+            "--sanitized-real-sample",
+            "--source-sha256",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+
     def test_producer_v2_stage_reconciles_function_and_pass_coverage(self) -> None:
         unit = "producer-stage-coverage-test"
 
@@ -1040,7 +1053,10 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             (root / "source-image.bin").write_bytes(b"raw-source")
             stream_paths = [
                 root / name
-                for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr")
+                for name in (
+                    "baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr",
+                    "negative-command.stdout", "negative-command.stderr",
+                )
             ]
             for path in stream_paths:
                 path.write_bytes(b"")
@@ -1052,6 +1068,9 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
             stream_paths[2].write_bytes(b"")
             REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            stream_paths[4].write_bytes(b"raw rejected-command diagnostic")
+            with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
 
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")

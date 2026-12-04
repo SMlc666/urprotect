@@ -732,6 +732,8 @@ def validate_sanitized_real_sample_payloads(root: Path) -> None:
         "rehydration-command.stderr",
         "rehydration-run.stdout",
         "rehydration-run.stderr",
+        "negative-command.stdout",
+        "negative-command.stderr",
         "producer-check.stderr",
     ):
         path = root / name

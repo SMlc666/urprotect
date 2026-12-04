@@ -159,6 +159,14 @@ class ProtectedImageWorkflowTests(unittest.TestCase):
         self.assertTrue(CHECKER.stat().st_mode & 0o111)
         self.assertRegex(RUNNER.read_text(encoding="utf-8"), r"protect-image")
 
+    def test_protected_image_runner_has_a_locked_real_sample_input_mode(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn("--sample-input", runner)
+        self.assertIn("--function-id", runner)
+        self.assertIn("real-sample input must be a regular unchanged ELF file", runner)
+        self.assertIn("--source-sha256", runner)
+        self.assertIn("--expected-source-sha256", runner)
+
     def test_all_four_strict_shards_are_preserved(self) -> None:
         start = self.workflow.index("  strict-compatibility-shard:")
         end = self.workflow.index("  real-sample-matrix:", start)
