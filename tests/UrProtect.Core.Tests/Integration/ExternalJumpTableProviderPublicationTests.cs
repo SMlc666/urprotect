@@ -949,8 +949,8 @@ public sealed class ExternalJumpTableProviderPublicationTests
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
-        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.InvalidAlignment
-            && diagnostic.Message == "The source PT_LOAD load bias (0x4000) is incongruent with the 0x10000-byte relocated program-header alignment required to map Linux AT_PHDR.");
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.RehydrationLayoutUnavailable
+            && diagnostic.Message == "No relocated program-header placement satisfies Linux AT_PHDR: the source PT_LOAD load bias (0x4000) is incongruent with the 0x10000-byte generated PT_LOAD alignment.");
     }
 
     [Fact]

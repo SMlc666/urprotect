@@ -181,14 +181,11 @@ public static class ElfLayoutPlanner
             var sourceHeaders = sourceFile.ProgramHeaders.ToArray();
             var plannedHeaders = sourceHeaders.ToList();
             var programHeaderCount = sourceHeaders.Length;
-            var sourceLoadAlignment = sourceHeaders
-                .Where(header => header.Type == ElfConstants.PtLoad)
-                .Select(header => header.Alignment)
-                .DefaultIfEmpty(1UL)
-                .Max();
-            var segmentAlignment = Math.Max(
-                options.TargetPageSize,
-                Math.Max(options.SegmentAlignment, sourceLoadAlignment));
+            // PT_LOAD alignment belongs to each segment. A large alignment on
+            // an existing source load does not constrain this independent
+            // generated mapping; it must meet its own configured and target
+            // page alignment.
+            var segmentAlignment = Math.Max(options.TargetPageSize, options.SegmentAlignment);
             var segmentFileStart = 0UL;
             var segmentVirtualStart = 0UL;
             var codeFileStart = 0UL;
@@ -3707,8 +3704,8 @@ public static class ElfLayoutPlanner
         if (loadBiasDelta % segmentAlignment != 0)
         {
             diagnostics.Error(
-                DiagnosticCode.InvalidAlignment,
-                $"The source PT_LOAD load bias (0x{loadBiasDelta:X}) is incongruent with the 0x{segmentAlignment:X}-byte relocated program-header alignment required to map Linux AT_PHDR.",
+                DiagnosticCode.RehydrationLayoutUnavailable,
+                $"No relocated program-header placement satisfies Linux AT_PHDR: the source PT_LOAD load bias (0x{loadBiasDelta:X}) is incongruent with the 0x{segmentAlignment:X}-byte generated PT_LOAD alignment.",
                 firstLoad.Offset);
             return false;
         }
