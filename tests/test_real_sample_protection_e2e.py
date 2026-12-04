@@ -185,6 +185,16 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         self.assertEqual("independent-validation", outcome["firstFailure"]["stage"])
         self.assertEqual(failure["diagnostic"], outcome["firstFailure"]["diagnostic"])
 
+    def test_row_failure_diagnostic_keeps_safe_reason_and_hides_unsafe_text(self) -> None:
+        safe = E2E.RowError("locked symbol inventory does not bind the acquired input")
+        unsafe = E2E.RowError("failed while reading /tmp/private/sample.bin")
+
+        self.assertEqual(
+            "locked symbol inventory does not bind the acquired input",
+            E2E.safe_failure_message(safe),
+        )
+        self.assertEqual("row validation failed (RowError)", E2E.safe_failure_message(unsafe))
+
     def test_replay_record_rejects_path_leaks(self) -> None:
         with self.assertRaisesRegex(ValueError, "sanitized"):
             E2E.make_replay_record(

@@ -1095,12 +1095,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def safe_failure_message(error: Exception) -> str:
+    if isinstance(error, RowError):
+        message = " ".join(str(error).split())
+        if len(message) <= 256 and SAFE_MESSAGE.fullmatch(message):
+            return message
+    return f"row validation failed ({type(error).__name__})"
+
+
 def main() -> int:
     arguments = parse_args()
     try:
         result = run_row(arguments)
-    except (OSError, RowError, ValueError, KeyError, TypeError, IndexError, struct.error):
-        print("real-sample protection E2E failed safely: RowValidationFailed", file=sys.stderr)
+    except (OSError, RowError, ValueError, KeyError, TypeError, IndexError, struct.error) as error:
+        print(f"real-sample protection E2E failed safely: {safe_failure_message(error)}", file=sys.stderr)
         return 1
     print(f"real-sample protection E2E {result['status']}: {result['projectId']} ({result['tier']})")
     return 0 if result["status"] == "passed" else 1
