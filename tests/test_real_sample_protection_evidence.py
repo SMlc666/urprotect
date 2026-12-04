@@ -787,6 +787,14 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual("test_binop", bash_amendment["investigationIdentity"]["name"])
         self.assertEqual("0x86810", bash_amendment["investigationIdentity"]["address"])
         self.assertEqual(256, bash_amendment["investigationIdentity"]["size"])
+        self.assertEqual(
+            {
+                "name": "test-binop-numeric-greater-than",
+                "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+                "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs.",
+            },
+            bash_amendment["behaviorProbe"],
+        )
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])

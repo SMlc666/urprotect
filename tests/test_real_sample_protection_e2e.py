@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import struct
 import sys
@@ -80,6 +81,21 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
 
         self.assertIn("selector = selector_values[0]", source)
         self.assertNotIn('selector != "dynsym:2385"', source)
+
+    def test_gnu_bash_test_binop_probe_is_used_for_baseline_and_target_behavior(self) -> None:
+        policy = json.loads(
+            (ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8")
+        )
+        baseline = ["/bin/bash", "--version"]
+
+        self.assertEqual(
+            ["/bin/bash", "-c", "test 7 -gt 4"],
+            E2E.select_behavior_argv("gnu-bash", "dynsym:260", policy["projects"]["gnu-bash"], baseline),
+        )
+        self.assertEqual(
+            baseline,
+            E2E.select_behavior_argv("gnu-bash", "dynsym:2385", policy["projects"]["gnu-bash"], baseline),
+        )
 
     @staticmethod
     def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:

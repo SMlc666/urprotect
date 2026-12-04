@@ -42,6 +42,11 @@
           "address": "0x86810",
           "size": 256
         },
+        "behaviorProbe": {
+          "name": "test-binop-numeric-greater-than",
+          "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+          "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs."
+        },
         "reason": "Slice 2 investigation selector added after the original Slice 1 main selector returned PassUnsupported; the original outcome remains recorded above."
       }
     },

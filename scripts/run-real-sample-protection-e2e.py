@@ -59,6 +59,11 @@ MAX_SECTION_COUNT = 65536
 MAX_SECTION_BYTES = 64 * 1024 * 1024
 MAX_SYMBOL_NAME_BYTES = 1024
 MAX_COMMAND_OUTPUT_BYTES = 1024 * 1024
+BASH_TEST_BINOP_BEHAVIOR_PROBE = {
+    "name": "test-binop-numeric-greater-than",
+    "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+    "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs.",
+}
 
 
 class RowError(Exception):
@@ -540,6 +545,23 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
     }
 
 
+def select_behavior_argv(
+    project_id: str,
+    selector: str,
+    policy_row: dict[str, Any],
+    locked_baseline_command: list[str],
+) -> list[str]:
+    if project_id == "gnu-bash" and selector == "dynsym:260":
+        amendment = policy_row.get("selectorAmendment")
+        if (
+            not isinstance(amendment, dict)
+            or amendment.get("behaviorProbe") != BASH_TEST_BINOP_BEHAVIOR_PROBE
+        ):
+            raise RowError("gnu-bash test_binop behavior probe is not locked to the reviewed command")
+        return list(BASH_TEST_BINOP_BEHAVIOR_PROBE["argv"])
+    return list(locked_baseline_command)
+
+
 def _stage(name: str, status: str, **fields: Any) -> dict[str, Any]:
     result = {"name": name, "status": status}
     result.update(fields)
@@ -824,6 +846,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             baseline_command = project.get("executionPolicy", {}).get("baseline", {}).get("command")
             if not isinstance(baseline_command, list) or not baseline_command:
                 raise RowError("locked baseline argv is missing for gnu-bash")
+            baseline_command = select_behavior_argv(project_id, selector, policy_row, baseline_command)
             argv_json = json.dumps(baseline_command, separators=(",", ":"))
             protected_parent = unit_root.parent
             runner_env = _tool_environment()
