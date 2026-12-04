@@ -9,20 +9,12 @@ int32_t urp_entry(void)
     return urp_tls_value;
 }
 #elif defined(TLS_OUTER_INITIAL_EXEC)
-__thread volatile int32_t urp_tls_value __attribute__((visibility("hidden")))
+__thread volatile int32_t tls_outer_value
     __attribute__((tls_model("initial-exec"))) = 43;
 __attribute__((noinline, used, visibility("default")))
 int32_t urp_entry(void)
 {
-    return urp_tls_value;
-}
-#elif defined(TLS_OUTER_GENERAL_DYNAMIC)
-__thread volatile int32_t urp_tls_value
-    __attribute__((tls_model("global-dynamic"))) = 43;
-__attribute__((noinline, used, visibility("default")))
-int32_t urp_entry(void)
-{
-    return urp_tls_value;
+    return tls_outer_value;
 }
 #else
 extern int32_t urp_entry(void);

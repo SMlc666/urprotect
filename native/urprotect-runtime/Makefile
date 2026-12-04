@@ -58,7 +58,9 @@ TLS_OUTER_FIXTURES := $(BUILD_DIR)/tls-outer-local-exec-fixture \
 	$(BUILD_DIR)/tls-outer-tlsdesc-fixture
 TLS_OUTER_PATH_PROVIDER := $(BUILD_DIR)/libtls-outer-path-provider.so
 TLS_OUTER_LD_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-local-dynamic-entry.S.o
+TLS_OUTER_GD_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-general-dynamic-entry.S.o
 TLS_OUTER_DESC_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-tlsdesc-entry.S.o
+TLS_OUTER_INTERPRETER_OBJECT := $(BUILD_DIR)/tls-outer-interpreter.S.o
 THREADED_TLS_FIXTURE := $(BUILD_DIR)/host-context-threaded-tls-fixture.so
 THREADED_TLS_FIXTURE_OBJECT := $(BUILD_DIR)/host-context-threaded-tls-fixture.o
 THREADED_TLS_HARNESS := $(BUILD_DIR)/host-context-threaded-tls-harness
@@ -414,29 +416,37 @@ $(TLSDESC_FIXTURE_OBJECT): host_context_tlsdesc_fixture.S
 
 $(BUILD_DIR)/tls-outer-local-exec-fixture: tls_outer_executable.c $(TLS_OUTER_PATH_PROVIDER)
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -ftls-model=local-exec -DTLS_OUTER_LOCAL_EXEC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -ftls-model=local-exec -DTLS_OUTER_LOCAL_EXEC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(BUILD_DIR)/tls-outer-initial-exec-fixture: tls_outer_executable.c $(TLS_OUTER_PATH_PROVIDER)
+$(BUILD_DIR)/tls-outer-initial-exec-fixture: tls_outer_executable.c $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIC -ftls-model=initial-exec -DTLS_OUTER_INITIAL_EXEC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -ftls-model=initial-exec -DTLS_OUTER_INITIAL_EXEC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(BUILD_DIR)/tls-outer-local-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_LD_ENTRY_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+$(BUILD_DIR)/tls-outer-local-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_LD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -DTLS_OUTER_LOCAL_DYNAMIC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) "$<" $(TLS_OUTER_LD_ENTRY_OBJECT) -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_LOCAL_DYNAMIC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_LD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(BUILD_DIR)/tls-outer-general-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_PATH_PROVIDER)
+$(BUILD_DIR)/tls-outer-general-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_GD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -ftls-model=global-dynamic -mtls-dialect=trad -DTLS_OUTER_GENERAL_DYNAMIC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) "$<" -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_GD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(BUILD_DIR)/tls-outer-tlsdesc-fixture: tls_outer_executable.c $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+$(BUILD_DIR)/tls-outer-tlsdesc-fixture: tls_outer_executable.c $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -DTLS_OUTER_TLSDESC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) "$<" $(TLS_OUTER_DESC_ENTRY_OBJECT) -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_TLSDESC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(TLS_OUTER_LD_ENTRY_OBJECT): host_context_tlsld_fixture.S
+$(TLS_OUTER_LD_ENTRY_OBJECT): tls_outer_local_dynamic_entry.S
 	@mkdir -p "$(BUILD_DIR)"
 	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
 
-$(TLS_OUTER_DESC_ENTRY_OBJECT): host_context_tlsdesc_fixture.S
+$(TLS_OUTER_GD_ENTRY_OBJECT): tls_outer_general_dynamic_entry.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_DESC_ENTRY_OBJECT): tls_outer_tlsdesc_entry.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_INTERPRETER_OBJECT): tls_outer_interpreter.S
 	@mkdir -p "$(BUILD_DIR)"
 	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
 

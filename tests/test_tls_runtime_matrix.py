@@ -785,6 +785,83 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     text=True,
                 )
                 self.assertIn(relocations[model], relocation_result.stdout)
+                relocation_sections: dict[str, str] = {}
+                current_section: str | None = None
+                section_lines: list[str] = []
+                for line in relocation_result.stdout.splitlines():
+                    if line.startswith("Relocation section '"):
+                        if current_section is not None:
+                            relocation_sections[current_section] = "\n".join(section_lines)
+                        current_section = line.split("'", 2)[1]
+                        section_lines = []
+                    elif current_section is not None:
+                        section_lines.append(line)
+                if current_section is not None:
+                    relocation_sections[current_section] = "\n".join(section_lines)
+
+                # Static instruction carriers are not loader ownership. Keep
+                # the model-specific loader binding in each executable, just
+                # as the promoted HostContext shared-object fixture does.
+                dynamic_relocations = "\n".join(
+                    body
+                    for name, body in relocation_sections.items()
+                    if name in {".rela.dyn", ".rela.plt"}
+                )
+                text_relocations = "\n".join(
+                    body for name, body in relocation_sections.items() if name.startswith(".rela.text")
+                )
+                if model == "initial-exec":
+                    self.assertRegex(
+                        dynamic_relocations,
+                        r"R_AARCH64_TLS_TPREL64\s+\S+\s+tls_outer_value\s+\+ 0",
+                    )
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSIE_ADR_GOTTPREL_PAGE21.*tls_outer_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSIE_LD64_GOTTPREL_LO12_NC.*tls_outer_value")
+                    self.assertEqual(
+                        sum("R_AARCH64_TLS_TPREL64" in line for line in dynamic_relocations.splitlines()),
+                        1,
+                    )
+                elif model == "local-dynamic":
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSLD_ADR_PAGE21.*tls_ld_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSLD_ADD_LO12_NC.*tls_ld_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_CALL26\s+\S+\s+__tls_get_addr")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSLD_ADD_DTPREL_HI12.*tls_ld_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSLD_ADD_DTPREL_LO12.*tls_ld_value")
+                    self.assertNotRegex(text_relocations, r"R_AARCH64_NONE\s+")
+                    self.assertRegex(dynamic_relocations, r"R_AARCH64_TLS_DTPMOD64\s+")
+                    self.assertEqual(
+                        sum("R_AARCH64_TLS_DTPMOD64" in line for line in dynamic_relocations.splitlines()),
+                        1,
+                    )
+                elif model == "general-dynamic":
+                    self.assertRegex(dynamic_relocations, r"R_AARCH64_TLS_DTPMOD64.*tls_outer_value")
+                    self.assertRegex(dynamic_relocations, r"R_AARCH64_TLS_DTPREL64.*tls_outer_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSGD_ADR_PAGE21.*tls_outer_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_TLSGD_ADD_LO12_NC.*tls_outer_value")
+                    self.assertRegex(text_relocations, r"R_AARCH64_CALL26\s+\S+\s+__tls_get_addr")
+                    self.assertNotIn("R_AARCH64_TLS_TPREL64", dynamic_relocations)
+                    self.assertEqual(
+                        sum("R_AARCH64_TLS_DTPMOD64" in line for line in dynamic_relocations.splitlines()),
+                        1,
+                    )
+                    self.assertEqual(
+                        sum("R_AARCH64_TLS_DTPREL64" in line for line in dynamic_relocations.splitlines()),
+                        1,
+                    )
+                elif model == "tlsdesc":
+                    self.assertRegex(
+                        dynamic_relocations,
+                        r"R_AARCH64_TLSDESC\s+\S+\s+tls_desc_value\s+\+ 0",
+                    )
+                    self.assertNotIn("R_AARCH64_TLS_TPREL64", dynamic_relocations)
+                    self.assertIn("R_AARCH64_TLSDESC_ADR_PAGE21", text_relocations)
+                    self.assertIn("R_AARCH64_TLSDESC_LD64_LO12", text_relocations)
+                    self.assertIn("R_AARCH64_TLSDESC_ADD_LO12", text_relocations)
+                    self.assertIn("R_AARCH64_TLSDESC_CALL", text_relocations)
+                    self.assertEqual(
+                        sum("R_AARCH64_TLSDESC " in line for line in dynamic_relocations.splitlines()),
+                        1,
+                    )
                 dynamic = subprocess.run(
                     ["readelf", "-dW", str(executable)],
                     check=True,
@@ -793,6 +870,52 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 )
                 self.assertIn("libtls-outer-path-provider.so", dynamic.stdout)
                 self.assertIn("RUNPATH", dynamic.stdout)
+                if model != "local-exec":
+                    elf_header = subprocess.run(
+                        ["readelf", "-hW", str(executable)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertRegex(elf_header.stdout, r"Type:\s+DYN ")
+                    program_headers = subprocess.run(
+                        ["readelf", "-lW", str(executable)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertIn("PHDR", program_headers.stdout)
+                    self.assertIn("INTERP", program_headers.stdout)
+                    self.assertIn("GNU_STACK", program_headers.stdout)
+                    self.assertIn("/lib/ld-linux-aarch64.so.1", program_headers.stdout)
+                    self.assertLess(
+                        program_headers.stdout.index("PHDR"),
+                        program_headers.stdout.index("INTERP"),
+                    )
+                if model in {"initial-exec", "general-dynamic"}:
+                    symbols = subprocess.run(
+                        ["readelf", "--dyn-syms", "-W", str(executable)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertRegex(
+                        symbols.stdout,
+                        r"TLS\s+GLOBAL\s+DEFAULT\s+\d+\s+tls_outer_value",
+                    )
+                if model == "tlsdesc":
+                    self.assertIn("TLSDESC_PLT", dynamic.stdout)
+                    self.assertIn("TLSDESC_GOT", dynamic.stdout)
+                    symbols = subprocess.run(
+                        ["readelf", "--dyn-syms", "-W", str(executable)],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertRegex(
+                        symbols.stdout,
+                        r"TLS\s+GLOBAL\s+DEFAULT\s+\d+\s+tls_desc_value",
+                    )
 
     def test_outer_oracle_rejects_host_context_handoff_as_its_result(self) -> None:
         checker = load_matrix_checker()
