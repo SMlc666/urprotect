@@ -233,6 +233,25 @@ if [[ -n "$sample_input" ]]; then
   "${producer_command[@]}" >"$work_root/producer.stdout" 2>"$work_root/producer.stderr"
   producer_status=$?
   set -e
+  python3 - "$artifact_root/producer-command.json" "$producer_status" \
+    "$(sha256sum "$work_root/producer.stdout" | cut -d' ' -f1)" \
+    "$(sha256sum "$work_root/producer.stderr" | cut -d' ' -f1)" "$function_id" <<'PY_COMMAND_RECORD'
+import json
+import pathlib
+import sys
+path, status, stdout_sha256, stderr_sha256, function_id = sys.argv[1:]
+pathlib.Path(path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "commandId": "urprotect.protect-image",
+    "argvTemplate": [
+        "urprotect", "protect-image", "<SOURCE>", "--function-id", function_id,
+        "--pass", "control-flow-flattening",
+    ],
+    "exitStatus": int(status),
+    "stdoutSha256": stdout_sha256,
+    "stderrSha256": stderr_sha256,
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_COMMAND_RECORD
   : > "$stdout_path"
   : > "$stderr_path"
   if [[ ! -s "$stage_path" ]]; then

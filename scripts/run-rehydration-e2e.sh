@@ -304,6 +304,30 @@ close_manifest() {
       | while IFS= read -r path; do sha256sum "$path"; done
   ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
 }
+write_real_sample_replay() {
+  local path="$1" command_id="$2" argv_json="$3" status="$4" stdout_file="$5" stderr_file="$6"
+  [[ -n "$real_sample_input" ]] || return 0
+  local stdout_hash stderr_hash
+  stdout_hash="$(sha256sum "$stdout_file" | cut -d' ' -f1)"
+  stderr_hash="$(sha256sum "$stderr_file" | cut -d' ' -f1)"
+  python3 - "$path" "$command_id" "$argv_json" "$status" "$stdout_hash" "$stderr_hash" <<'PY_REPLAY_RECORD'
+import json
+import pathlib
+import sys
+path, command_id, argv_json, status, stdout_sha256, stderr_sha256 = sys.argv[1:]
+argv = json.loads(argv_json)
+if not isinstance(argv, list) or any(not isinstance(value, str) for value in argv):
+    raise SystemExit("real-sample replay argv is malformed")
+pathlib.Path(path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "commandId": command_id,
+    "argvTemplate": argv,
+    "exitStatus": int(status) % 256,
+    "stdoutSha256": stdout_sha256,
+    "stderrSha256": stderr_sha256,
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_REPLAY_RECORD
+}
 
 failure_stage=''
 failure_reason=''
@@ -410,6 +434,12 @@ PY
       if [[ "$rehydration_status" -ne 0 || ! -s "$rehydration_path" ]]; then
         failure_stage='rehydration'
         failure_reason="managed rehydration failed with status ${rehydration_status}"
+      fi
+      if [[ -n "$real_sample_input" ]]; then
+        write_real_sample_replay "$artifact_root/rehydration-command.json" \
+          urprotect.rehydrate-image \
+          '["urprotect","rehydrate-image","<SOURCE>","--artifact","<PROTECTED>","--unit","real-sample.gnu-bash"]' \
+          "$rehydration_status" "$rehydration_stdout" "$rehydration_stderr"
       fi
     fi
   fi
@@ -562,6 +592,38 @@ PY_BASELINE_STATUS
   if [[ "$baseline_helper_return" -ne 0 && ! -s "$work_root/baseline-result.json" ]]; then
     baseline_status=125
   fi
+  python3 - "$work_root/baseline-result.json" "$artifact_root/baseline-isolation.json" \
+    "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr" <<'PY_BASELINE_RECORD'
+import hashlib
+import json
+import pathlib
+import sys
+result_path, record_path, status, stdout_path, stderr_path = sys.argv[1:]
+try:
+    result = json.loads(pathlib.Path(result_path).read_text(encoding="utf-8"))
+except (OSError, UnicodeError, json.JSONDecodeError):
+    result = {}
+def digest(path):
+    try:
+        return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return hashlib.sha256(b"").hexdigest()
+target_signal = result.get("targetSignal")
+if type(target_signal) is not int or target_signal <= 0:
+    target_signal = None
+pathlib.Path(record_path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "helperStatus": result.get("helperStatus") if type(result.get("helperStatus")) is int else None,
+    "targetStatus": result.get("targetStatus") if type(result.get("targetStatus")) is int else None,
+    "targetSignal": target_signal,
+    "effectiveStatus": int(status),
+    "stdoutSha256": digest(stdout_path),
+    "stderrSha256": digest(stderr_path),
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_BASELINE_RECORD
+  write_real_sample_replay "$artifact_root/baseline-command.json" \
+    real-sample.baseline-isolation '["real-sample.baseline-isolation","<LOCKED-ARGV>"]' \
+    "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr"
 else
   cp "$source_path" "$work_root/baseline"
   chmod 0755 "$work_root/baseline"
@@ -622,6 +684,10 @@ else
         -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
       helper_status=$?
       set -e
+      write_real_sample_replay "$artifact_root/handoff-command.json" \
+        real-sample.native-image-handoff \
+        '["native-image-handoff","<NATIVE-IMAGE>","<LOCKED-ARGV>"]' \
+        "$helper_status" "$work_root/handoff.stdout" "$work_root/handoff.stderr"
       for evidence_name in handoff.json target.stdout target.stderr; do
         if [[ -f "$target_evidence_root/$evidence_name" ]]; then
           cp -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
