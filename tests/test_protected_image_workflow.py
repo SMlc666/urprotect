@@ -10,6 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RUNNER = ROOT / "scripts/run-protected-image-e2e.sh"
 CHECKER = ROOT / "scripts/check-protected-image-evidence.py"
+REQUEST_HASH_HELPER = ROOT / "scripts/compute-protected-image-request-sha256.py"
 
 CORPUS_RUNNER = ROOT / "scripts/run-strict-compatibility-corpus.sh"
 
@@ -166,6 +167,30 @@ class ProtectedImageWorkflowTests(unittest.TestCase):
         self.assertIn("real-sample input must be a regular unchanged ELF file", runner)
         self.assertIn("--source-sha256", runner)
         self.assertIn("--expected-source-sha256", runner)
+
+    def test_real_sample_request_hash_matches_the_product_contract_vector(self) -> None:
+        result = subprocess.run(
+            [
+                "python3", str(REQUEST_HASH_HELPER),
+                "--selector", "dynsym:260",
+                "--pass", "control-flow-flattening",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(
+            "3390a083a0b8adbb3ac4ee443a5de02314c67b51c19fe40598432ab0433c642f\n",
+            result.stdout,
+        )
+
+    def test_real_sample_runner_uses_the_canonical_request_hash_helper(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+
+        self.assertIn("compute-protected-image-request-sha256.py", runner)
+        self.assertNotIn('sha256_text "real-sample-protection-v1|', runner)
 
     def test_all_four_strict_shards_are_preserved(self) -> None:
         start = self.workflow.index("  strict-compatibility-shard:")

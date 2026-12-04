@@ -14,6 +14,22 @@ public sealed class ProtectedImageTests
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
     private static readonly string[] StageSelectors = { "table=symtab, index=23" };
     private static readonly string[] StagePasses = { "control-flow-flattening" };
+    private static readonly FunctionSelector[] RealSampleRequestSelectors =
+    {
+        FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, 260),
+    };
+    private static readonly ProtectionPass[] RealSampleRequestPasses = { ProtectionPass.ControlFlowFlattening };
+
+    [Fact]
+    [Trait("Category", "ProtectedImage")]
+    public void RequestDigestMatchesTheRealSampleCrossLanguageVector()
+    {
+        var digest = ProtectedImageCodec.ComputeRequestSha256(
+            RealSampleRequestSelectors,
+            RealSampleRequestPasses);
+
+        Assert.Equal("3390a083a0b8adbb3ac4ee443a5de02314c67b51c19fe40598432ab0433c642f", digest);
+    }
 
     [Fact]
     [Trait("Category", "ProtectedImage")]

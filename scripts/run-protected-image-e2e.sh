@@ -205,7 +205,7 @@ if [[ -n "$sample_input" ]]; then
     exit 1
   fi
   cp --preserve=mode -- "$work_root/input" "$artifact_root/source-image.bin"
-  request_sha256="$(sha256_text "real-sample-protection-v1|${unit}|${function_id}|control-flow-flattening|${source_sha256}")"
+  request_sha256="$(python3 "$repo_root/scripts/compute-protected-image-request-sha256.py" --selector "$function_id" --pass control-flow-flattening)"
   cli_path="$repo_root/src/UrProtect.Cli/bin/Release/net8.0/urprotect.dll"
   if [[ "${URPROTECT_PREBUILT_CLI:-0}" == '1' ]]; then
     [[ -s "$cli_path" ]] || { echo "prebuilt UrProtect CLI is unavailable" >&2; exit 1; }
