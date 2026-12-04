@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import os
 from pathlib import Path
@@ -186,8 +187,17 @@ def main() -> int:
             tier=arguments.tier,
             project_id=arguments.project_id,
         )
-    except (MeasurementError, OSError, ValueError):
-        print("real-sample measurement finalization failed", file=sys.stderr)
+    except MeasurementError as error:
+        detail = str(error)
+        print(f"real-sample measurement finalization failed: {detail}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        error_name = errno.errorcode.get(error.errno, "IOError")
+        detail = error.strerror or "filesystem operation failed"
+        print(f"real-sample measurement finalization failed: {error_name}: {detail}", file=sys.stderr)
+        return 1
+    except ValueError as error:
+        print(f"real-sample measurement finalization failed: invalid value: {error}", file=sys.stderr)
         return 1
     print(
         f"real-sample measurement: {result['projectId']} {result['tier']} "

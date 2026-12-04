@@ -5,6 +5,8 @@ from __future__ import annotations
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -194,6 +196,40 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
 
             self.assertEqual("leave-me-alone\n", outside_sentinel.read_text(encoding="utf-8"))
+
+    def test_cli_reports_precise_error_when_row_has_no_terminal_e2e_record(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-measurements-missing-e2e-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            (sample_root / "function-protection").mkdir(parents=True)
+            protected_root.mkdir(parents=True)
+            (sample_root / "function-protection" / "report.json").write_text(json.dumps({
+                "projectId": "gnu-bash",
+                "tier": "pr",
+                "sourceSha256": "a" * 64,
+            }) + "\n", encoding="utf-8")
+            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+
+            result = subprocess.run(
+                [
+                    sys.executable,
+                    str(FINALIZER),
+                    "--sample-root", str(sample_root),
+                    "--protected-root", str(protected_root),
+                    "--tier", "pr",
+                    "--project-id", "gnu-bash",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            self.assertEqual(1, result.returncode)
+            self.assertEqual(
+                "real-sample measurement finalization failed: measurement requires a terminal end-to-end row report\n",
+                result.stderr,
+            )
 
 
 if __name__ == "__main__":
