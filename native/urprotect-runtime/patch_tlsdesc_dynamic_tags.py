@@ -37,7 +37,6 @@ ELF64_PHDR_SIZE = 56
 ELF64_SHDR_SIZE = 64
 DYNAMIC_ENTRY_SIZE = 16
 RELA_ENTRY_SIZE = 24
-MAX_PLT_RELOCATION_COUNT = 4096
 
 
 class FixtureError(Exception):
@@ -184,25 +183,14 @@ def patch(path: Path) -> None:
 
     jmprel = dynamic_map.get(DT_JMPREL)
     pltrelsz = dynamic_map.get(DT_PLTRELSZ)
-    if (
-        jmprel is None
-        or pltrelsz is None
-        or pltrelsz < RELA_ENTRY_SIZE
-        or pltrelsz % RELA_ENTRY_SIZE
-        or pltrelsz // RELA_ENTRY_SIZE > MAX_PLT_RELOCATION_COUNT
-    ):
-        raise FixtureError("fixture PLT RELA table is not a bounded complete entry table")
-    rela_offset = vaddr_to_offset(original, program_headers, jmprel, pltrelsz)
-    descriptor_owners = [
-        u64(original, rela_offset + index * RELA_ENTRY_SIZE)
-        for index in range(pltrelsz // RELA_ENTRY_SIZE)
-        if u64(original, rela_offset + index * RELA_ENTRY_SIZE + 8) & 0xFFFFFFFF == R_AARCH64_TLSDESC
-    ]
-    if len(descriptor_owners) != 1:
-        raise FixtureError("fixture must contain exactly one PLT R_AARCH64_TLSDESC owner")
-    descriptor_address = descriptor_owners[0]
-    if descriptor_address % 8:
-        raise FixtureError("fixture PLT TLSDESC owner is not aligned")
+    if jmprel is None or pltrelsz != RELA_ENTRY_SIZE:
+        raise FixtureError("fixture must contain exactly one PLT RELA entry")
+    rela_offset = vaddr_to_offset(original, program_headers, jmprel, RELA_ENTRY_SIZE)
+    rela_info = u64(original, rela_offset + 8)
+    rela_type = rela_info & 0xFFFFFFFF
+    descriptor_address = u64(original, rela_offset)
+    if rela_type != R_AARCH64_TLSDESC or descriptor_address % 8:
+        raise FixtureError("fixture PLT RELA entry is not one aligned TLSDESC owner")
     resolver_got = descriptor_address - 8
     if resolver_got < descriptor_address - 0x1000:
         raise FixtureError("resolver GOT subtraction overflowed")
