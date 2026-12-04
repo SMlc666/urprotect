@@ -942,12 +942,17 @@ download_source_archive() {
 process_project() {
   local json_record="$1"
   local id archive_url version archive_path archive_sha archive_format artifact_path producer expected_static baseline_applicable expected_baseline baseline_mode baseline_command_b64 baseline_expected_status baseline_invocation outer_applicable expected_outer outer_mode runtime loader apk_metadata_b64 source_kind
+  local row_start_ns
+  row_start_ns="$(python3 -c 'import time; print(time.monotonic_ns())')"
   IFS=$'\t' read -r id archive_url version archive_path archive_sha archive_format artifact_path producer expected_static baseline_applicable expected_baseline baseline_mode baseline_command_b64 baseline_expected_status baseline_invocation outer_applicable expected_outer outer_mode runtime loader apk_metadata_b64 source_kind < <(project_fields "${json_record}")
   local sample_root="${artifact_root}/${id}" sample_tmp archive extract_root
   sample_tmp="${temp_root}/${id}"
   archive="${sample_tmp}/source.archive"
   extract_root="${sample_tmp}/extract"
   rm -rf -- "${sample_root}" "${sample_tmp}"; mkdir -p "${sample_root}/logs" "${sample_tmp}"
+  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+    printf '%s\n' "${row_start_ns}" > "${sample_root}/e2e-row-start-ns.txt"
+  fi
   chmod 711 "${sample_tmp}"
   {
     printf 'projectId=%s\nversion=%s\narchiveUrl=%s\narchivePath=%s\narchiveSha256=%s\nartifactPath=%s\narchiveFormat=%s\n' \
@@ -1036,6 +1041,9 @@ PYAPK
   if [[ "${expected_baseline}" != not-applicable || "${expected_outer}" != not-applicable ]]; then
     needs_runtime_oracle=true
   fi
+  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+    needs_runtime_oracle=true
+  fi
   if [[ "${needs_runtime_oracle}" == false ]]; then
     printf 'resolver=not-applicable\n' > "${sample_root}/runtime-closure.txt"
     write_runtime_closure_record "${sample_root}" "${id}" "${runtime}" "${loader}" not-applicable "${artifact_sha}" "" 'No applicable baseline or outer-wrapper policy is enabled for this identity.'
@@ -1091,6 +1099,21 @@ PYAPK
     write_runtime_closure_record "${sample_root}" "${id}" "${runtime}" "${loader}" assembled "${artifact_sha}" "${runtime_artifact_sha}" ''
   elif [[ "${closure_failed}" == true ]]; then
     write_runtime_closure_record "${sample_root}" "${id}" "${runtime}" "${loader}" environment-unavailable "${artifact_sha}" "${runtime_artifact_sha}" "${closure_reason}"
+  fi
+  local protection_e2e_status=0
+  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+    mkdir -p "${runtime_root}"
+    if python3 "${repo_root}/scripts/run-real-sample-protection-e2e.py" \
+        --repo-root "${repo_root}" --manifest "${manifest}" \
+        --protection-policy "${protection_policy}" --project-id "${id}" \
+        --tier "${requested_tier}" --input "${artifact}" --sample-root "${sample_root}" \
+        --runtime-root "${runtime_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.${id}" \
+        > "${sample_root}/logs/function-protection-e2e.log" 2>&1; then
+      protection_e2e_status=0
+    else
+      protection_e2e_status=$?
+    fi
   fi
   local command_json=W10= invocation_source=not-applicable
   if [[ "${expected_baseline}" != not-applicable ]]; then
@@ -1552,6 +1575,7 @@ PYOUTER
   printf 'raw-inputs-removed=true\n' > "${sample_root}/raw-inputs-removed.txt"
   rm -rf -- "${sample_tmp}"
   local result_status=0
+  [[ "${protection_e2e_status}" -eq 0 ]] || result_status=1
   [[ "${actual_static}" == "${expected_static}" ]] || result_status=1
   [[ "${actual_baseline}" == "${expected_baseline}" ]] || result_status=1
   [[ "${actual_outer}" == "${expected_outer}" ]] || result_status=1
@@ -1866,6 +1890,16 @@ done
 
 if ! sanitize_evidence; then
   overall_status=1
+else
+  gnu_bash_sample_root="${artifact_root}/gnu-bash"
+  if [[ -d "${gnu_bash_sample_root}" || -L "${gnu_bash_sample_root}" ]]; then
+    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
+        --sample-root "${gnu_bash_sample_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.gnu-bash" \
+        --tier "${requested_tier}" --project-id "gnu-bash"; then
+      overall_status=1
+    fi
+  fi
 fi
 python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \

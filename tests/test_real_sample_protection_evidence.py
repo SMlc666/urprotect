@@ -43,6 +43,10 @@ ARCHIVE_VERSION = "1.0"
 SOURCE_SHA256 = "b" * 64
 PRODUCT_SHA256 = "c" * 64
 RUNTIME_CLOSURE_SHA256 = "d" * 64
+PROTECTED_IMAGE_SHA256 = "e" * 64
+NATIVE_IMAGE_SHA256 = "f" * 64
+STDOUT_SHA256 = "1" * 64
+STDERR_SHA256 = "2" * 64
 FUNCTION_IDENTITY = {
     "table": "dynsym",
     "index": 17,
@@ -50,6 +54,112 @@ FUNCTION_IDENTITY = {
     "address": "0x1040",
     "size": 96,
 }
+
+
+def end_to_end_record(case: str) -> dict:
+    stages = [
+        {"name": "original-input", "status": "passed", "sourceSha256": SOURCE_SHA256},
+        {"name": "candidate", "status": "passed", "candidateSha256": PRODUCT_SHA256},
+        {"name": "protected-image", "status": "passed", "protectedImageSha256": PROTECTED_IMAGE_SHA256},
+        {"name": "rehydrated-native-image", "status": "passed", "nativeImageSha256": NATIVE_IMAGE_SHA256},
+        {
+            "name": "baseline-target-behavior",
+            "status": "passed",
+            "baselineStatus": 0,
+            "targetStatus": 0,
+            "baselineSignal": None,
+            "targetSignal": None,
+            "baselineStdoutSha256": STDOUT_SHA256,
+            "targetStdoutSha256": STDOUT_SHA256,
+            "baselineStderrSha256": STDERR_SHA256,
+            "targetStderrSha256": STDERR_SHA256,
+            "stdoutEqual": True,
+            "stderrEqual": True,
+        },
+        {
+            "name": "byte-dependent-source-checks",
+            "status": "passed",
+            "performedBeforeCleanup": True,
+            "sourceSha256": SOURCE_SHA256,
+            "candidateSha256": PRODUCT_SHA256,
+            "selectorIdentity": FUNCTION_IDENTITY,
+            "checks": [
+                {"id": "source-symbol-identity", "status": "passed"},
+                {"id": "candidate-function-bytes", "status": "passed"},
+                {"id": "protected-image-source-binding", "status": "passed"},
+                {"id": "native-image-source-binding", "status": "passed"},
+            ],
+        },
+    ]
+    first_failure = None
+    status = "passed"
+    replay = {
+        "commandId": "urprotect.protect",
+        "argvTemplate": [
+            "urprotect", "protect", "<SOURCE>", "--output", "<CANDIDATE>",
+            "--function-id", "dynsym:17", "--pass", "control-flow-flattening",
+        ],
+        "exitStatus": 1,
+        "stdoutSha256": "4" * 64,
+        "stderrSha256": "5" * 64,
+    }
+    if case == "no-candidate":
+        status = "rejected"
+        first_failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateUnavailable", "message": "producer did not publish a candidate"},
+            "replay": replay,
+        }
+        stages[1] = {"name": "candidate", "status": "failed"}
+        for stage in stages[2:]:
+            stage["status"] = "not-run"
+    elif case == "candidate-rejected":
+        status = "rejected"
+        first_failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateRejected", "message": "producer rejected the generated candidate"},
+            "replay": replay,
+        }
+        stages[1] = {"name": "candidate", "status": "failed", "candidateSha256": PRODUCT_SHA256}
+        for stage in stages[2:]:
+            stage["status"] = "not-run"
+    elif case == "validation-failure":
+        status = "rejected"
+        first_failure = {
+            "stage": "byte-dependent-source-checks",
+            "diagnostic": {"code": "ValidationFailed", "message": "independent check rejected the product"},
+            "replay": {**replay, "commandId": "real-sample.source-byte-checker"},
+        }
+        stages[5]["status"] = "failed"
+        stages[5]["checks"][1]["status"] = "failed"
+    return {
+        "schemaVersion": 1,
+        "projectId": PROJECT_ID,
+        "tier": "pr",
+        "status": status,
+        "sourceSha256": SOURCE_SHA256,
+        "selectorIdentity": FUNCTION_IDENTITY,
+        "candidateSha256": None if case == "no-candidate" else PRODUCT_SHA256,
+        "protectedImageSha256": None if case in {"no-candidate", "candidate-rejected"} else PROTECTED_IMAGE_SHA256,
+        "nativeImageSha256": None if case in {"no-candidate", "candidate-rejected"} else NATIVE_IMAGE_SHA256,
+        "runtimeIdentity": {
+            "runtime": RUNTIME,
+            "closureSha256": RUNTIME_CLOSURE_SHA256,
+            "loaderPath": "/lib/ld-linux-aarch64.so.1",
+            "loaderSha256": "3" * 64,
+        },
+        "firstFailure": first_failure,
+        "stages": stages,
+        **({
+            "producerOutcome": {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            }
+        } if first_failure is not None and first_failure.get("stage") == "candidate" else {}),
+    }
 
 
 def diagnostic(stage: str, code: str, message: str) -> dict:
@@ -213,6 +323,8 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
         "functions": functions,
         "counts": counts_for(functions),
     }
+    if functions:
+        report["endToEnd"] = end_to_end_record(case)
     write_json(root / "report.json", report)
 
     if functions:
@@ -398,6 +510,170 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             "actuallyTransformed": 1,
         }, report["counts"])
 
+    def test_candidate_validation_without_the_full_end_to_end_chain_is_rejected(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual("passed", report["functions"][0]["validationStatus"])
+        del report["endToEnd"]
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(
+            any("end-to-end" in message for message in errors),
+            f"producer-only success must not earn validated credit: {errors}",
+        )
+
+    def test_end_to_end_success_requires_source_checks_before_cleanup(self) -> None:
+        errors, report, root = self.check_case("transformed-success")
+        self.assertEqual([], errors)
+        report["endToEnd"]["stages"][5]["performedBeforeCleanup"] = False
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("before cleanup" in message for message in errors), errors)
+
+    def test_rejected_row_may_record_an_unobserved_loader_identity(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["runtimeIdentity"]["loaderSha256"] = None
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertEqual([], errors)
+
+    def test_rejected_end_to_end_outcome_requires_replayable_sanitized_diagnostic(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["firstFailure"]["replay"]["argvTemplate"][2] = "/tmp/private/source.elf"
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("replay" in message and "sanitized" in message for message in errors), errors)
+
+    def test_candidate_rejection_requires_preserved_producer_cause(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"].pop("producerOutcome")
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertTrue(any("producer outcome" in error for error in errors), errors)
+
+    def test_candidate_rejection_cannot_relabel_the_generic_stage_failure_as_producer_cause(self) -> None:
+        errors, report, root = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        report["endToEnd"]["producerOutcome"]["diagnostic"] = {
+            "code": "CandidateUnavailable",
+            "message": "Selected function producer did not publish a candidate.",
+        }
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertTrue(any("product-specific" in error for error in errors), errors)
+
+    def test_end_to_end_first_failure_diagnostic_matches_function_outcome(self) -> None:
+        errors, report, root = self.check_case("candidate-rejected")
+        self.assertEqual([], errors)
+        report["endToEnd"]["firstFailure"]["diagnostic"]["code"] = "DifferentFailure"
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+        self.assertTrue(any("first-failure diagnostic" in message for message in errors), errors)
+
     def test_counts_are_recomputed_from_function_records(self) -> None:
         errors, report, root = self.check_case("transformed-success")
         self.assertEqual([], errors)
@@ -494,7 +770,31 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         POLICY_VALIDATOR.validate(policy)
         self.assertEqual({"gnu-bash", "caddy", "alpine-7zip", "nodejs"}, set(policy["projects"]))
-        self.assertEqual("dynsym:2385", policy["projects"]["gnu-bash"]["selectors"][0])
+        self.assertEqual("dynsym:260", policy["projects"]["gnu-bash"]["selectors"][0])
+        bash_amendment = policy["projects"]["gnu-bash"]["selectorAmendment"]
+        self.assertEqual("dynsym:2385", bash_amendment["previousSelector"])
+        self.assertEqual(
+            {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            },
+            bash_amendment["previousOutcome"],
+        )
+        self.assertEqual("dynsym:260", bash_amendment["investigationSelector"])
+        self.assertEqual("test_binop", bash_amendment["investigationIdentity"]["name"])
+        self.assertEqual("0x86810", bash_amendment["investigationIdentity"]["address"])
+        self.assertEqual(256, bash_amendment["investigationIdentity"]["size"])
+        self.assertEqual(
+            {
+                "name": "test-binop-numeric-greater-than",
+                "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+                "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs.",
+            },
+            bash_amendment["behaviorProbe"],
+        )
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
@@ -507,6 +807,13 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
                 policy["projects"]["gnu-bash"]["selectors"] = [selector]
                 with self.assertRaises(SystemExit):
                     POLICY_VALIDATOR.validate(policy)
+
+    def test_bash_slice2_selector_amendment_cannot_rewrite_the_frozen_main_outcome(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        policy["projects"]["gnu-bash"]["selectorAmendment"]["previousSelector"] = "dynsym:260"
+
+        with self.assertRaisesRegex(SystemExit, "Slice 1 selector amendment history"):
+            POLICY_VALIDATOR.validate(policy)
 
     def test_bounded_inventory_reconciles_name_and_table_identity_aliases(self) -> None:
         output = """\

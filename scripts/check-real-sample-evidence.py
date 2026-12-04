@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import subprocess
 import sys
 from typing import Any
@@ -65,6 +66,7 @@ REQUIRED_FILES = (
     "result.json",
 )
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+MAX_ROW_EVIDENCE_ENTRIES = 100_000
 RESERVED_HELPER_STATUSES = {ISOLATION_TIMEOUT_STATUS, ISOLATION_ENVIRONMENT_STATUS}
 SANITIZATION_MARKER = "evidence-sanitized.txt"
 FORBIDDEN_SUFFIXES = {
@@ -123,6 +125,37 @@ PROTECTION_COUNT_FIELDS = (
 )
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
+REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
+    "InvalidInput",
+    "ProvenUnsafe",
+    "PassUnsupported",
+    "CandidateNeedsValidation",
+    "ValidationFailed",
+    "ValidatedWithinScope",
+})
+REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
+    "urprotect.protect",
+    "urprotect.protect-image",
+    "urprotect.rehydrate-image",
+    "real-sample.baseline-isolation",
+    "real-sample.native-image-handoff",
+    "real-sample.source-byte-checker",
+})
+REAL_SAMPLE_E2E_STAGES = (
+    "original-input",
+    "candidate",
+    "protected-image",
+    "rehydrated-native-image",
+    "baseline-target-behavior",
+    "byte-dependent-source-checks",
+)
+REAL_SAMPLE_E2E_SOURCE_CHECKS = (
+    "source-symbol-identity",
+    "candidate-function-bytes",
+    "protected-image-source-binding",
+    "native-image-source-binding",
+)
 
 
 def _protection_identity(value: Any, label: str) -> tuple[tuple[str, int] | None, list[str]]:
@@ -178,6 +211,271 @@ def _protection_failure(value: Any, label: str, expected_stage: str | None = Non
     ):
         errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
     return value, errors
+
+
+def _check_real_sample_replay(value: Any, label: str) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(value, dict) or set(value) != {
+        "commandId", "argvTemplate", "exitStatus", "stdoutSha256", "stderrSha256"
+    }:
+        return [f"{label} replay must be a complete sanitized command record"]
+    if value.get("commandId") not in REAL_SAMPLE_REPLAY_COMMANDS:
+        errors.append(f"{label} replay commandId is unsupported")
+    argv = value.get("argvTemplate")
+    if not isinstance(argv, list) or not argv or len(argv) > 32:
+        errors.append(f"{label} replay argvTemplate is outside its bound")
+    else:
+        for argument in argv:
+            if (
+                not isinstance(argument, str)
+                or not argument
+                or len(argument.encode("utf-8", errors="replace")) > 256
+                or any(ord(char) < 0x20 or ord(char) == 0x7F for char in argument)
+                or "/" in argument
+                or "\\" in argument
+            ):
+                errors.append(f"{label} replay argvTemplate is not sanitized")
+                break
+    exit_status = value.get("exitStatus")
+    if not isinstance(exit_status, int) or isinstance(exit_status, bool) or not 0 <= exit_status <= 255:
+        errors.append(f"{label} replay exitStatus must be an integer from 0 through 255")
+    for field in ("stdoutSha256", "stderrSha256"):
+        digest_value = value.get(field)
+        if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+            errors.append(f"{label} replay {field} must be a SHA-256 digest")
+    return errors
+
+
+def check_real_sample_protection_end_to_end(
+    value: Any,
+    *,
+    expected_project_id: str,
+    expected_tier: str,
+    expected_runtime: str,
+    expected_source_sha256: str,
+    expected_runtime_closure_sha256: str,
+    function: dict[str, Any],
+) -> list[str]:
+    """Validate one selected function's retained end-to-end result projection."""
+    errors: list[str] = []
+    label = "function-protection end-to-end"
+    if not isinstance(value, dict):
+        return [f"{label} evidence must be an object"]
+    if value.get("schemaVersion") != 1:
+        errors.append(f"{label} schemaVersion is unsupported")
+    if value.get("projectId") != expected_project_id or value.get("tier") != expected_tier:
+        errors.append(f"{label} project/tier identity does not match the sample row")
+    if value.get("sourceSha256") != expected_source_sha256:
+        errors.append(f"{label} source SHA-256 does not match the locked input")
+    if value.get("selectorIdentity") != function.get("identity"):
+        errors.append(f"{label} selector identity does not match the unique selected function")
+
+    status = value.get("status")
+    if status not in {"passed", "rejected", "environment-unavailable"}:
+        errors.append(f"{label} status is unsupported")
+    runtime_identity = value.get("runtimeIdentity")
+    if not isinstance(runtime_identity, dict):
+        errors.append(f"{label} runtime identity must be an object")
+        runtime_identity = {}
+    if runtime_identity.get("runtime") != expected_runtime:
+        errors.append(f"{label} runtime identity differs from the declared runtime")
+    if runtime_identity.get("closureSha256") != expected_runtime_closure_sha256:
+        errors.append(f"{label} runtime closure hash differs from the measured closure")
+    loader_path = runtime_identity.get("loaderPath")
+    if not isinstance(loader_path, str) or not loader_path.startswith("/") or "\x00" in loader_path:
+        errors.append(f"{label} runtime loader path is missing or invalid")
+    loader_hash = runtime_identity.get("loaderSha256")
+    if loader_hash is None:
+        if status == "passed":
+            errors.append(f"{label} passed without a measured runtime loader SHA-256")
+    elif not isinstance(loader_hash, str) or not SHA256.fullmatch(loader_hash):
+        errors.append(f"{label} runtime loader SHA-256 is invalid")
+
+    stages = value.get("stages")
+    if not isinstance(stages, list) or len(stages) != len(REAL_SAMPLE_E2E_STAGES):
+        errors.append(f"{label} must retain every ordered end-to-end stage")
+        stages = []
+    stage_values: dict[str, dict[str, Any]] = {}
+    for index, expected_name in enumerate(REAL_SAMPLE_E2E_STAGES):
+        if index >= len(stages) or not isinstance(stages[index], dict):
+            continue
+        stage = stages[index]
+        if stage.get("name") != expected_name:
+            errors.append(f"{label} stage {index} does not match the required order")
+        if stage.get("name") in stage_values:
+            errors.append(f"{label} contains a duplicate stage")
+        stage_values[expected_name] = stage
+        if stage.get("status") not in {"passed", "failed", "environment-unavailable", "not-run"}:
+            errors.append(f"{label} stage {expected_name} has an unsupported status")
+
+    failure = value.get("firstFailure")
+    first_failure_stage: str | None = None
+    failure_indexes = [
+        index for index, stage_name in enumerate(REAL_SAMPLE_E2E_STAGES)
+        if stage_values.get(stage_name, {}).get("status") in {"failed", "environment-unavailable"}
+    ]
+    if status == "passed":
+        if failure is not None:
+            errors.append(f"{label} passed but retains a first failure")
+        if any(stage_values.get(name, {}).get("status") != "passed" for name in REAL_SAMPLE_E2E_STAGES):
+            errors.append(f"{label} passed without every stage passing")
+        if failure_indexes:
+            errors.append(f"{label} passed while a stage records a failure")
+    else:
+        if not failure_indexes:
+            errors.append(f"{label} rejection or environment failure lacks a failed first stage")
+        else:
+            first_index = failure_indexes[0]
+            first_failure_stage = REAL_SAMPLE_E2E_STAGES[first_index]
+            if len(failure_indexes) != 1:
+                errors.append(f"{label} must stop at its first failed stage")
+            for index, stage_name in enumerate(REAL_SAMPLE_E2E_STAGES):
+                expected_stage_status = "passed" if index < first_index else (
+                    "environment-unavailable" if index == first_index and status == "environment-unavailable" else
+                    "failed" if index == first_index else "not-run"
+                )
+                if stage_values.get(stage_name, {}).get("status") != expected_stage_status:
+                    errors.append(f"{label} stage {stage_name} does not match first-failure order")
+        parsed_failure, failure_errors = _protection_failure(failure, f"{label} firstFailure", first_failure_stage)
+        errors.extend(failure_errors)
+        if parsed_failure is not None:
+            diagnostic = parsed_failure.get("diagnostic")
+            if isinstance(diagnostic, dict):
+                message = diagnostic.get("message")
+                if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+                    errors.append(f"{label} first-failure diagnostic is not sanitized")
+                errors.extend(_check_real_sample_replay(parsed_failure.get("replay"), label))
+                function_failure = function.get("firstFailure")
+                if (
+                    not isinstance(function_failure, dict)
+                    or function_failure.get("diagnostic") != diagnostic
+                ):
+                    errors.append(f"{label} first-failure diagnostic differs from the function outcome")
+
+    producer_outcome = value.get("producerOutcome")
+    requires_producer_outcome = status == "rejected" and first_failure_stage == "candidate"
+    if requires_producer_outcome and not isinstance(producer_outcome, dict):
+        errors.append(f"{label} candidate rejection requires a preserved producer outcome")
+    if producer_outcome is not None:
+        if not isinstance(producer_outcome, dict) or set(producer_outcome) != {"classification", "diagnostic"}:
+            errors.append(f"{label} producer outcome must contain only classification and diagnostic")
+        else:
+            classification = producer_outcome.get("classification")
+            if (
+                not isinstance(classification, str)
+                or classification not in REAL_SAMPLE_PRODUCER_CLASSIFICATIONS
+            ):
+                errors.append(f"{label} producer outcome classification is unsupported")
+            diagnostic = producer_outcome.get("diagnostic")
+            if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+                errors.append(f"{label} producer outcome diagnostic must contain only code and message")
+            else:
+                code = diagnostic.get("code")
+                message = diagnostic.get("message")
+                if not isinstance(code, str) or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(code):
+                    errors.append(f"{label} producer outcome diagnostic code is invalid")
+                elif code in {"CandidateUnavailable", "CandidateRejected"}:
+                    errors.append(f"{label} producer outcome must preserve a product-specific diagnostic")
+                if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+                    errors.append(f"{label} producer outcome diagnostic message is not sanitized")
+
+    source_stage = stage_values.get("original-input", {})
+    if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:
+        errors.append(f"{label} original input stage does not bind the locked source")
+    candidate_hash = value.get("candidateSha256")
+    if function.get("candidateGenerated") is True:
+        if not isinstance(candidate_hash, str) or not SHA256.fullmatch(candidate_hash):
+            errors.append(f"{label} generated candidate lacks a valid SHA-256")
+        if candidate_hash != function.get("productSha256"):
+            errors.append(f"{label} candidate digest differs from the function product digest")
+    elif candidate_hash is not None:
+        errors.append(f"{label} claims a candidate digest without a generated candidate")
+    candidate_stage = stage_values.get("candidate", {})
+    if candidate_stage.get("status") == "passed" and candidate_stage.get("candidateSha256") != candidate_hash:
+        errors.append(f"{label} candidate stage digest differs from the candidate outcome")
+    elif candidate_stage.get("status") == "failed" and candidate_hash is not None and candidate_stage.get("candidateSha256") != candidate_hash:
+        errors.append(f"{label} rejected candidate stage digest differs from the candidate outcome")
+
+    for stage_name, field in (
+        ("protected-image", "protectedImageSha256"),
+        ("rehydrated-native-image", "nativeImageSha256"),
+    ):
+        digest_value = value.get(field)
+        stage = stage_values.get(stage_name, {})
+        stage_digest_field = field
+        if stage.get("status") == "passed":
+            if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+                errors.append(f"{label} {field} is required for a passed stage")
+            if stage.get(stage_digest_field) != digest_value:
+                errors.append(f"{label} {stage_name} digest differs from the retained stage")
+        elif digest_value is not None and (not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value)):
+            errors.append(f"{label} {field} is not a valid SHA-256")
+
+    behavior = stage_values.get("baseline-target-behavior", {})
+    if behavior.get("status") == "passed":
+        for field in ("baselineStatus", "targetStatus"):
+            number = behavior.get(field)
+            if not isinstance(number, int) or isinstance(number, bool) or not 0 <= number <= 255:
+                errors.append(f"{label} behavior {field} must be an exit status from 0 through 255")
+        for field in ("baselineSignal", "targetSignal"):
+            number = behavior.get(field)
+            if number is not None and (not isinstance(number, int) or isinstance(number, bool) or number <= 0):
+                errors.append(f"{label} behavior {field} must be null or a positive signal number")
+        for field in ("baselineStdoutSha256", "targetStdoutSha256", "baselineStderrSha256", "targetStderrSha256"):
+            digest_value = behavior.get(field)
+            if not isinstance(digest_value, str) or not SHA256.fullmatch(digest_value):
+                errors.append(f"{label} behavior {field} must be a SHA-256 digest")
+        if behavior.get("baselineStatus") != behavior.get("targetStatus"):
+            errors.append(f"{label} baseline and target statuses differ")
+        if behavior.get("baselineSignal") != behavior.get("targetSignal"):
+            errors.append(f"{label} baseline and target signals differ")
+        if behavior.get("stdoutEqual") is not True or behavior.get("stderrEqual") is not True:
+            errors.append(f"{label} baseline and target streams are not equal")
+        if behavior.get("baselineStdoutSha256") != behavior.get("targetStdoutSha256"):
+            errors.append(f"{label} baseline and target stdout hashes differ")
+        if behavior.get("baselineStderrSha256") != behavior.get("targetStderrSha256"):
+            errors.append(f"{label} baseline and target stderr hashes differ")
+
+    source_checks = stage_values.get("byte-dependent-source-checks", {})
+    if source_checks.get("status") in {"passed", "failed"}:
+        if source_checks.get("performedBeforeCleanup") is not True:
+            errors.append(f"{label} byte-dependent source checks must run before cleanup")
+        if source_checks.get("sourceSha256") != expected_source_sha256:
+            errors.append(f"{label} byte-dependent checks do not bind the locked source")
+        if source_checks.get("candidateSha256") != candidate_hash:
+            errors.append(f"{label} byte-dependent checks do not bind the candidate")
+        if source_checks.get("selectorIdentity") != function.get("identity"):
+            errors.append(f"{label} byte-dependent checks do not bind the selected function")
+        checks = source_checks.get("checks")
+        if not isinstance(checks, list) or not checks:
+            errors.append(f"{label} byte-dependent source checks are missing")
+        else:
+            by_id: dict[str, dict[str, Any]] = {}
+            for check in checks:
+                if not isinstance(check, dict) or not isinstance(check.get("id"), str):
+                    errors.append(f"{label} byte-dependent check is malformed")
+                    continue
+                if check["id"] in by_id:
+                    errors.append(f"{label} contains duplicate byte-dependent checks")
+                by_id[check["id"]] = check
+                if check.get("status") not in {"passed", "failed"}:
+                    errors.append(f"{label} byte-dependent check status is unsupported")
+            if set(by_id) != set(REAL_SAMPLE_E2E_SOURCE_CHECKS):
+                errors.append(f"{label} byte-dependent source checks do not cover the required byte checks")
+            check_statuses = [check.get("status") for check in by_id.values()]
+            if source_checks.get("status") == "passed" and any(item != "passed" for item in check_statuses):
+                errors.append(f"{label} passed byte-dependent checks contain a failure")
+            if source_checks.get("status") == "failed" and "failed" not in check_statuses:
+                errors.append(f"{label} failed byte-dependent checks have no failed check")
+
+    function_validation = function.get("validationStatus")
+    if status == "passed" and function_validation != "passed":
+        errors.append(f"{label} success does not match a passed function validation record")
+    if status != "passed" and function_validation == "passed":
+        errors.append(f"{label} rejection cannot earn validated function credit")
+    if status == "passed" and (function.get("rejected") is True or function.get("phase1Transformed") is not True):
+        errors.append(f"{label} success must bind an unrejected transformed function")
+    return errors
 
 
 def _protection_root_files(root: Path) -> tuple[dict[str, str], list[str]]:
@@ -759,6 +1057,28 @@ def check_function_protection_report(
                 errors.append("passed function-protection validation must not retain a failure diagnostic")
     elif validation_path.exists():
         errors.append("function-protection validation report exists without a validation outcome")
+
+    end_to_end = report.get("endToEnd")
+    if functions:
+        if len(function_values) != 1:
+            errors.append("function-protection end-to-end evidence requires exactly one uniquely selected function")
+        elif expected_source_sha256 is None:
+            errors.append("function-protection end-to-end evidence requires the locked source bytes")
+        else:
+            function = next(iter(function_values.values()))
+            errors.extend(
+                check_real_sample_protection_end_to_end(
+                    end_to_end,
+                    expected_project_id=expected_project_id,
+                    expected_tier=str(report.get("tier", "")),
+                    expected_runtime=expected_runtime,
+                    expected_source_sha256=expected_source_sha256,
+                    expected_runtime_closure_sha256=expected_runtime_closure_sha256,
+                    function=function,
+                )
+            )
+    elif end_to_end is not None:
+        errors.append("function-protection end-to-end evidence cannot exist without a unique function outcome")
 
     return errors
 
@@ -2058,6 +2378,258 @@ def _sha256_path(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _count_sanitized_regular_file_bytes(roots: tuple[Path, ...]) -> int:
+    total = 0
+    entries_seen = 0
+    for root in roots:
+        absolute_root = Path(os.path.abspath(root))
+        if root.is_symlink() or not root.is_dir() or Path(os.path.realpath(root)) != absolute_root:
+            raise EvidenceError("measurement evidence root is missing or unsafe")
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            try:
+                with os.scandir(directory) as stream:
+                    entries = list(stream)
+            except OSError as error:
+                raise EvidenceError("measurement evidence cannot be enumerated safely") from error
+            for entry in entries:
+                entries_seen += 1
+                if entries_seen > MAX_ROW_EVIDENCE_ENTRIES:
+                    raise EvidenceError("measurement evidence exceeds its entry-count bound")
+                try:
+                    metadata = entry.stat(follow_symlinks=False)
+                except OSError as error:
+                    raise EvidenceError("measurement evidence changed during enumeration") from error
+                if stat.S_ISLNK(metadata.st_mode):
+                    raise EvidenceError("measurement evidence contains a symlink")
+                if stat.S_ISDIR(metadata.st_mode):
+                    pending.append(Path(entry.path))
+                    continue
+                if not stat.S_ISREG(metadata.st_mode) or metadata.st_size < 0:
+                    raise EvidenceError("measurement evidence contains a non-regular file")
+                total += metadata.st_size
+    return total
+
+
+def _read_measurement(path: Path) -> dict[str, Any]:
+    try:
+        before = path.lstat()
+        if not stat.S_ISREG(before.st_mode) or before.st_size <= 0 or before.st_size > 1024 * 1024:
+            raise EvidenceError("e2e-measurement.json is missing, unsafe, or over-bound")
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            opened = os.fstat(descriptor)
+            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size):
+                raise EvidenceError("e2e-measurement.json changed while opening")
+            data = bytearray()
+            while len(data) <= 1024 * 1024:
+                chunk = os.read(descriptor, min(65536, 1024 * 1024 + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) > 1024 * 1024:
+                raise EvidenceError("e2e-measurement.json exceeds its read bound")
+        finally:
+            os.close(descriptor)
+        value = json.loads(data.decode("utf-8"))
+    except EvidenceError:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise EvidenceError("e2e-measurement.json is missing or malformed") from error
+    if not isinstance(value, dict):
+        raise EvidenceError("e2e-measurement.json root must be an object")
+    return value
+
+
+def check_real_sample_measurement(
+    sample_root: Path,
+    protected_root: Path,
+    *,
+    expected_project_id: str,
+    expected_tier: str,
+    expected_source_sha256: str,
+) -> list[str]:
+    label = f"{expected_project_id}: end-to-end measurement"
+    errors: list[str] = []
+    measurement_path = sample_root / "e2e-measurement.json"
+    try:
+        measurement = _read_measurement(measurement_path)
+        protected_present = protected_root.exists()
+        if protected_root.is_symlink():
+            raise EvidenceError("Protected Image evidence root is a symlink")
+        expected_unit = f"real-sample.{expected_project_id}"
+        if protected_root.name != expected_unit or protected_root.parent.name != "glibc":
+            errors.append(f"{label} Protected Image path does not match the selected row")
+        if protected_present and not protected_root.is_dir():
+            errors.append(f"{label} Protected Image root is not a directory")
+        if not protected_present and measurement.get("protectedImageRootPresent") is not False:
+            errors.append(f"{label} Protected Image root presence does not match its measurement")
+        if protected_present and measurement.get("protectedImageRootPresent") is not True:
+            errors.append(f"{label} Protected Image root presence does not match its measurement")
+        if (sample_root / "e2e-row-start-ns.txt").exists() or (sample_root / "e2e-row-start-ns.txt").is_symlink():
+            errors.append(f"{label} row start marker remains after finalization")
+        if measurement.get("schemaVersion") != 1:
+            errors.append(f"{label} schemaVersion must be 1")
+        if measurement.get("tier") != expected_tier or measurement.get("projectId") != expected_project_id:
+            errors.append(f"{label} tier/project identity does not match the locked row")
+        if measurement.get("sourceSha256") != expected_source_sha256 or not SHA256.fullmatch(expected_source_sha256):
+            errors.append(f"{label} source digest does not match the locked member ELF")
+        elapsed = measurement.get("elapsedMilliseconds")
+        if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed < 0:
+            errors.append(f"{label} elapsedMilliseconds must be a nonnegative integer")
+        byte_count = measurement.get("sanitizedEvidenceBytes")
+        if (
+            not isinstance(byte_count, int)
+            or isinstance(byte_count, bool)
+            or byte_count <= 0
+        ):
+            errors.append(f"{label} sanitizedEvidenceBytes must be a positive integer")
+        expected_roots = [f"real-samples/{expected_tier}/{expected_project_id}"]
+        roots = [sample_root]
+        if protected_present:
+            expected_roots.append(f"protected-image/{expected_tier}/glibc/{expected_unit}")
+            roots.append(protected_root)
+        if measurement.get("evidenceRoots") != expected_roots:
+            errors.append(f"{label} evidenceRoots do not match the retained evidence trees")
+        if measurement.get("includesMeasurementFile") is not True:
+            errors.append(f"{label} byte total must include e2e-measurement.json")
+        observed_bytes = _count_sanitized_regular_file_bytes(tuple(roots))
+        if byte_count != observed_bytes:
+            errors.append(f"{label} sanitized evidence byte total differs from retained regular files")
+    except EvidenceError as error:
+        errors.append(f"{label}: {error}")
+    return errors
+
+
+def check_real_sample_child_evidence(
+    sample_root: Path,
+    artifacts_root: Path,
+    *,
+    project_id: str,
+    tier: str,
+    source_sha256: str,
+    end_to_end: dict[str, Any],
+) -> list[str]:
+    if project_id != "gnu-bash":
+        return []
+    unit = f"real-sample.{project_id}"
+    child_root = artifacts_root / "protected-image" / tier / "glibc" / unit
+    stages = end_to_end.get("stages")
+    protected_stage = next(
+        (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "protected-image"),
+        None,
+    ) if isinstance(stages, list) else None
+    candidate_stage = next(
+        (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "candidate"),
+        None,
+    ) if isinstance(stages, list) else None
+    if protected_stage is None or candidate_stage is None:
+        return [f"{project_id}: end-to-end stages omit candidate or Protected Image"]
+    errors: list[str] = []
+    if child_root.is_symlink():
+        return [f"{project_id}: Protected Image root is a symlink"]
+    if not child_root.exists():
+        if end_to_end.get("status") == "passed" or protected_stage.get("status") == "passed":
+            errors.append(f"{project_id}: Protected Image root is missing for a passed row")
+        elif candidate_stage.get("status") == "passed" and protected_stage.get("status") == "not-run":
+            errors.append(f"{project_id}: Protected Image stage is not-run after candidate passed")
+        return errors
+    if not child_root.is_dir():
+        return [f"{project_id}: Protected Image root is not a directory"]
+    if candidate_stage.get("status") != "passed" and protected_stage.get("status") == "not-run":
+        return [f"{project_id}: Protected Image root exists although the candidate stage did not run"]
+
+    stage: dict[str, Any] = {}
+    try:
+        stage_value = read_json(child_root / "stage.json", f"{project_id} Protected Image stage")
+        if isinstance(stage_value, dict):
+            stage = stage_value
+    except EvidenceError:
+        errors.append(f"{project_id}: Protected Image stage record is missing or malformed")
+    protected_argv = [
+        sys.executable,
+        str(SCRIPT_DIR / "check-protected-image-evidence.py"),
+        str(child_root),
+        "--tier", tier,
+        "--runtime", "glibc",
+        "--unit", unit,
+    ]
+    if stage.get("status") != "passed":
+        protected_argv.append("--expect-failure")
+    try:
+        result = subprocess.run(
+            protected_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0:
+            errors.append(f"{project_id}: independent Protected Image checker rejected retained child evidence")
+    except (OSError, subprocess.TimeoutExpired):
+        errors.append(f"{project_id}: independent Protected Image checker could not complete")
+
+    child_statuses: dict[str, str] = {}
+    for name in ("stage.json", "rehydration.json", "handoff.json", "target-loader.json", "behavioral-oracle.json"):
+        try:
+            record = read_json(child_root / name, f"{project_id} child {name}")
+        except EvidenceError:
+            child_statuses[name] = "missing"
+            continue
+        child_statuses[name] = record.get("status") if isinstance(record, dict) else "malformed"
+
+    row_child_bindings = (
+        ("protected-image", "stage.json"),
+        ("rehydrated-native-image", "rehydration.json"),
+        ("baseline-target-behavior", "behavioral-oracle.json"),
+    )
+    for row_stage_name, child_record_name in row_child_bindings:
+        row_stage = next(
+            (item for item in stages if isinstance(item, dict) and item.get("name") == row_stage_name),
+            None,
+        ) if isinstance(stages, list) else None
+        if row_stage is not None and row_stage.get("status") == "passed":
+            child_status = child_statuses.get(child_record_name, "missing")
+            if child_status != "passed":
+                errors.append(
+                    f"{project_id}: row stage {row_stage_name} passed but child {child_record_name} status is {child_status}"
+                )
+    if end_to_end.get("status") == "passed":
+        for name, status in child_statuses.items():
+            if status != "passed":
+                errors.append(
+                    f"{project_id}: passed end-to-end row requires child {name} to pass; observed {status}"
+                )
+    rehydration_argv = [
+        sys.executable,
+        str(SCRIPT_DIR / "check-rehydration-evidence.py"),
+        str(child_root),
+        "--tier", tier,
+        "--runtime", "glibc",
+        "--unit", unit,
+        "--sanitized-real-sample",
+        "--source-sha256", source_sha256,
+    ]
+    if not child_statuses or any(status != "passed" for status in child_statuses.values()):
+        rehydration_argv.append("--expect-failure")
+    try:
+        result = subprocess.run(
+            rehydration_argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+        if result.returncode != 0:
+            errors.append(f"{project_id}: independent rehydration checker rejected retained child evidence")
+    except (OSError, subprocess.TimeoutExpired):
+        errors.append(f"{project_id}: independent rehydration checker could not complete")
+    return errors
+
+
 def check_pilot_function_protection(
     project: dict[str, Any],
     root: Path,
@@ -2517,6 +3089,33 @@ def check_sample(
             source_hash_from_file if source_hash_from_file else None,
         )
     )
+    if project_id == "gnu-bash":
+        function_report_path = sample_root / "function-protection" / "report.json"
+        try:
+            function_report = read_json(function_report_path, f"{project_id}/function-protection/report.json")
+        except EvidenceError:
+            function_report = None
+        end_to_end = function_report.get("endToEnd") if isinstance(function_report, dict) else None
+        if end_to_end is not None:
+            protected_root = root.parent.parent / "protected-image" / tier / "glibc" / "real-sample.gnu-bash"
+            errors.extend(check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id=project_id,
+                expected_tier=tier,
+                expected_source_sha256=source_hash_from_file or "",
+            ))
+            if isinstance(end_to_end, dict):
+                errors.extend(check_real_sample_child_evidence(
+                    sample_root,
+                    root.parent.parent,
+                    project_id=project_id,
+                    tier=tier,
+                    source_sha256=source_hash_from_file or "",
+                    end_to_end=end_to_end,
+                ))
+            else:
+                errors.append(f"{project_id}: end-to-end report must be an object")
     return errors
 
 

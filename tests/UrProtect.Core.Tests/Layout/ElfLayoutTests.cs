@@ -173,9 +173,93 @@ public sealed class ElfLayoutTests
         var outputPhdr = materialized.ParsedOutput!.ProgramHeaders.Single(header => header.Type == ElfConstants.PtPhdr);
         Assert.Equal(planning.Plan!.NewProgramHeaderTable.FileOffset.Value, outputPhdr.Offset);
         Assert.Equal(planning.Plan.NewProgramHeaderTable.VirtualAddress.Value, outputPhdr.VirtualAddress);
+        Assert.Equal(materialized.ParsedOutput.Header.ProgramHeaderOffset, outputPhdr.Offset);
+        var firstLoad = materialized.ParsedOutput.ProgramHeaders.First(header => header.Type == ElfConstants.PtLoad);
+        var kernelAtPhdr = checked(
+            (Int128)materialized.ParsedOutput.Header.ProgramHeaderOffset
+            + firstLoad.VirtualAddress
+            - firstLoad.Offset);
+        Assert.Equal((ulong)kernelAtPhdr, outputPhdr.VirtualAddress);
         var outputLoad = materialized.ParsedOutput.ProgramHeaders[^1];
         Assert.Equal(0x200UL, outputLoad.Alignment);
         Assert.Equal(outputLoad.Offset % outputLoad.Alignment, outputLoad.VirtualAddress % outputLoad.Alignment);
+    }
+
+    [Fact]
+    [Trait("Category", "ElfLayout")]
+    public void RelocatedTableAllowsLargeAlignmentOnAnUnrelatedSourceLoadAndMapsKernelAtPhdr()
+    {
+        const ulong targetPageSize = 0x10000;
+        const ulong unrelatedSourceAlignment = 0x200000;
+        var source = CreateLargeAlignmentUnrelatedLoadPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var firstLoad = parsed.File!.ProgramHeaders.First(header => header.Type == ElfConstants.PtLoad);
+        var unrelatedLoad = parsed.File.ProgramHeaders.Single(header =>
+            header.Type == ElfConstants.PtLoad && header.Alignment == unrelatedSourceAlignment);
+        Assert.Equal(targetPageSize, firstLoad.VirtualAddress - firstLoad.Offset);
+        Assert.Equal(unrelatedLoad.Offset % unrelatedSourceAlignment, unrelatedLoad.VirtualAddress % unrelatedSourceAlignment);
+
+        var requests = Requests(new VirtualAddress(0x201200));
+        var planning = ElfLayoutPlanner.Plan(
+            source,
+            parsed.File,
+            requests.Regions,
+            requests.Branches,
+            new ElfLayoutOptions(
+                RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable,
+                SegmentAlignment: ElfLayoutLimits.DefaultSegmentAlignment,
+                TargetPageSize: targetPageSize));
+        Assert.True(planning.IsSuccess, string.Join(Environment.NewLine, planning.Diagnostics));
+
+        var materialized = ElfLayoutMaterializer.Materialize(source, parsed.File, planning.Plan!);
+        Assert.True(materialized.IsSuccess, string.Join(Environment.NewLine, materialized.Diagnostics));
+        var output = materialized.ParsedOutput!;
+        var outputFirstLoad = output.ProgramHeaders.First(header => header.Type == ElfConstants.PtLoad);
+        var kernelAtPhdr = checked(
+            (Int128)output.Header.ProgramHeaderOffset
+            + outputFirstLoad.VirtualAddress
+            - outputFirstLoad.Offset);
+        var programHeaderTableSize = checked(
+            (ulong)output.Header.ProgramHeaderCount * output.Header.ProgramHeaderEntrySize);
+        var tableLoad = Assert.Single(output.ProgramHeaders, header =>
+            header.Type == ElfConstants.PtLoad
+            && output.Header.ProgramHeaderOffset >= header.Offset
+            && output.Header.ProgramHeaderOffset - header.Offset <= header.FileSize
+            && programHeaderTableSize <= header.FileSize - (output.Header.ProgramHeaderOffset - header.Offset));
+        var mappedTableAddress = checked(
+            (Int128)tableLoad.VirtualAddress
+            + output.Header.ProgramHeaderOffset
+            - tableLoad.Offset);
+        Assert.Equal((Int128)mappedTableAddress, kernelAtPhdr);
+        Assert.Equal(targetPageSize, tableLoad.Alignment);
+        Assert.Equal(tableLoad.Offset % targetPageSize, tableLoad.VirtualAddress % targetPageSize);
+        foreach (var phdr in output.ProgramHeaders.Where(header => header.Type == ElfConstants.PtPhdr))
+        {
+            Assert.Equal(output.Header.ProgramHeaderOffset, phdr.Offset);
+            Assert.Equal((ulong)kernelAtPhdr, phdr.VirtualAddress);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "ElfLayout")]
+    public void RelocatedTableFailsWhenKernelAtPhdrRequiresUnboundedPadding()
+    {
+        var source = CreateFarBranchSource();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var requests = Requests(new VirtualAddress(0x130), includeLongBranch: true);
+
+        var planning = ElfLayoutPlanner.Plan(
+            source,
+            parsed.File!,
+            requests.Regions,
+            requests.Branches,
+            new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable));
+
+        Assert.False(planning.IsSuccess);
+        Assert.Null(planning.Plan);
+        Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ElfLayoutOutputLimitExceeded);
     }
 
     [Fact]
@@ -611,10 +695,11 @@ public sealed class ElfLayoutTests
     public void TypedLongBranchPlacementRemainsDeterministic()
     {
         var source = CreateFarBranchSource();
+        source.AsSpan(ElfFixture.InterpreterProgramHeaderOffset, ElfConstants.ProgramHeaderSize64).Clear();
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var requests = Requests(new VirtualAddress(0x130), includeLongBranch: true);
-        var options = new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.RelocatedProgramHeaderTable);
+        var options = new ElfLayoutOptions(RequestedStrategy: ElfLayoutStrategy.AvailableProgramHeaderSlot);
 
         var firstPlan = ElfLayoutPlanner.Plan(source, parsed.File!, requests.Regions, requests.Branches, options);
         var secondPlan = ElfLayoutPlanner.Plan(source, parsed.File!, requests.Regions, requests.Branches, options);
@@ -763,6 +848,55 @@ public sealed class ElfLayoutTests
         BinaryPrimitives.WriteUInt64LittleEndian(
             bytes.AsSpan(ElfFixture.SecondProgramHeaderOffset + ElfProgramHeaderOffsets.VirtualAddress, sizeof(ulong)),
             0x20000200);
+        return bytes;
+    }
+
+    private static byte[] CreateLargeAlignmentUnrelatedLoadPie()
+    {
+        var bytes = ElfFixture.MinimalPie();
+        Array.Resize(ref bytes, 0x1400);
+        bytes.AsSpan(0x200, sizeof(uint)).CopyTo(bytes.AsSpan(0x1200, sizeof(uint)));
+        WriteProgramHeader(
+            bytes,
+            ElfFixture.FirstProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR,
+            0,
+            0x10000,
+            0x200,
+            0x200,
+            0x1000);
+        WriteProgramHeader(
+            bytes,
+            ElfFixture.SecondProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR | ElfConstants.PfX,
+            0x1200,
+            0x201200,
+            sizeof(uint),
+            sizeof(uint),
+            0x200000);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfHeaderOffsets.Entry), 0x201200);
+        WriteProgramHeader(
+            bytes,
+            ElfFixture.DynamicProgramHeaderOffset,
+            ElfConstants.PtDynamic,
+            ElfConstants.PfR,
+            ElfFixture.DynamicTableOffset,
+            0x10000 + ElfFixture.DynamicTableOffset,
+            32,
+            32,
+            8);
+        WriteProgramHeader(
+            bytes,
+            ElfFixture.InterpreterProgramHeaderOffset,
+            ElfConstants.PtInterp,
+            ElfConstants.PfR,
+            ElfFixture.InterpreterOffset,
+            0x10000 + ElfFixture.InterpreterOffset,
+            (ulong)System.Text.Encoding.ASCII.GetByteCount("/lib/ld-linux-aarch64.so.1\0"),
+            (ulong)System.Text.Encoding.ASCII.GetByteCount("/lib/ld-linux-aarch64.so.1\0"),
+            1);
         return bytes;
     }
 

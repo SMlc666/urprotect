@@ -2,7 +2,7 @@
 set -u -o pipefail
 
 usage() {
-  printf 'usage: %s --tier pr|nightly|release --runtime glibc [--profile outer-execveat|host-context-entry] [--unit UNIT] [--source C_SOURCE]\n' "$0" >&2
+  printf 'usage: %s --tier pr|nightly|release --runtime glibc [--profile outer-execveat|host-context-entry] [--unit UNIT] [--source C_SOURCE | --real-sample-input ELF --function-id symtab|dynsym:INDEX --runtime-root ROOT --baseline-argv-json JSON --source-sha256 SHA256]\n' "$0" >&2
 }
 
 tier=''
@@ -11,6 +11,11 @@ profile='outer-execveat'
 unit=''
 unit_set=0
 source_file=''
+real_sample_input=''
+real_sample_function_id=''
+runtime_root_arg=''
+baseline_argv_json=''
+expected_source_sha256=''
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tier)
@@ -28,6 +33,21 @@ while [[ $# -gt 0 ]]; do
     --source)
       [[ $# -ge 2 ]] || { usage; exit 2; }
       source_file="$2"; shift 2 ;;
+    --real-sample-input)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      real_sample_input="$2"; shift 2 ;;
+    --function-id)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      real_sample_function_id="$2"; shift 2 ;;
+    --runtime-root)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      runtime_root_arg="$2"; shift 2 ;;
+    --baseline-argv-json)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      baseline_argv_json="$2"; shift 2 ;;
+    --source-sha256)
+      [[ $# -ge 2 ]] || { usage; exit 2; }
+      expected_source_sha256="$2"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
@@ -35,6 +55,20 @@ done
 case "$tier" in pr|nightly|release) ;; *) echo "invalid rehydration tier: $tier" >&2; exit 2 ;; esac
 case "$runtime" in glibc) ;; *) echo "the frozen rehydration vertical slice requires glibc" >&2; exit 2 ;; esac
 case "$profile" in outer-execveat|host-context-entry) ;; *) echo "invalid rehydration profile: $profile" >&2; exit 2 ;; esac
+if [[ -n "$real_sample_input" ]]; then
+  [[ -z "$source_file" && "$runtime" == glibc && "$profile" == outer-execveat ]] || { echo "real-sample rehydration requires glibc outer-execveat and no fixture source" >&2; exit 2; }
+  [[ "$unit" =~ ^real-sample\.[A-Za-z0-9][A-Za-z0-9._:-]{0,100}$ ]] || { echo "real-sample rehydration unit is invalid" >&2; exit 2; }
+  [[ "$real_sample_function_id" =~ ^(symtab|dynsym):(0|[1-9][0-9]*)$ ]] || { echo "real-sample rehydration requires one exact function id" >&2; exit 2; }
+  [[ "$runtime_root_arg" == /* && -d "$runtime_root_arg" && ! -L "$runtime_root_arg" ]] || { echo "real-sample runtime root is missing or unsafe" >&2; exit 2; }
+  [[ "$expected_source_sha256" =~ ^[0-9a-f]{64}$ ]] || { echo "real-sample source hash is invalid" >&2; exit 2; }
+  [[ "$real_sample_input" == /* ]] || { echo "real-sample input must be an absolute path" >&2; exit 2; }
+  real_sample_input="$(realpath -e -- "$real_sample_input" 2>/dev/null || true)"
+  [[ -n "$real_sample_input" && -f "$real_sample_input" && ! -L "$real_sample_input" ]] || { echo "real-sample input must be a regular unchanged ELF" >&2; exit 2; }
+  [[ "$baseline_argv_json" == \[*\] ]] || { echo "baseline command JSON must be an array" >&2; exit 2; }
+elif [[ -n "$real_sample_function_id" || -n "$runtime_root_arg" || -n "$baseline_argv_json" || -n "$expected_source_sha256" ]]; then
+  echo "real-sample rehydration flags require --real-sample-input" >&2
+  exit 2
+fi
 if [[ "$unit_set" -eq 0 ]]; then
   if [[ "$profile" == 'host-context-entry' ]]; then
     unit='compat.protection-host-context-fixture.glibc.host-context-entry'
@@ -53,21 +87,22 @@ if [[ ! "$unit" =~ ^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$ ]]; then
 fi
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-if [[ -z "$source_file" ]]; then
-  source_file="$repo_root/fixtures/samples/protection/main.c"
-elif [[ "$source_file" != /* ]]; then
-  source_file="$repo_root/$source_file"
+if [[ -z "$real_sample_input" ]]; then
+  if [[ -z "$source_file" ]]; then
+    source_file="$repo_root/fixtures/samples/protection/main.c"
+  elif [[ "$source_file" != /* ]]; then
+    source_file="$repo_root/$source_file"
+  fi
+  source_file="$(realpath -e -- "$source_file" 2>/dev/null || true)"
+  case "$source_file" in
+    "$repo_root/fixtures/samples/"*.c) ;;
+    *) echo "source must be a regular fixture C file under fixtures/samples" >&2; exit 2 ;;
+  esac
+  [[ -f "$source_file" && ! -L "$source_file" ]] || { echo "source fixture is not a regular file" >&2; exit 2; }
 fi
-source_file="$(realpath -e -- "$source_file" 2>/dev/null || true)"
-case "$source_file" in
-  "$repo_root/fixtures/samples/"*.c) ;;
-  *) echo "source must be a regular fixture C file under fixtures/samples" >&2; exit 2 ;;
-esac
-[[ -f "$source_file" && ! -L "$source_file" ]] || { echo "source fixture is not a regular file" >&2; exit 2; }
 artifact_root="${PROTECTED_IMAGE_ARTIFACT_ROOT:-${repo_root}/.artifacts/protected-image/${tier}/${runtime}/${unit}}"
 work_root="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/urprotect-rehydration-${tier}-${runtime}-$$"
 mkdir -p "$artifact_root" "$work_root"
-trap 'rm -rf -- "$work_root"' EXIT
 
 source_path="$artifact_root/source-image.bin"
 protected_path="$artifact_root/protected-image.bin"
@@ -80,15 +115,54 @@ handoff_path="$artifact_root/handoff.json"
 target_loader_path="$artifact_root/target-loader.json"
 behavior_path="$artifact_root/behavioral-oracle.json"
 producer_parent="$(dirname "$artifact_root")"
+
+real_sample_sanitize() {
+  [[ -n "$real_sample_input" ]] || return 0
+  rm -f -- "$source_path"
+  for stream_path in \
+    "$artifact_root/stdout.txt" "$artifact_root/stderr.txt" \
+    "$artifact_root/baseline.stdout" "$artifact_root/baseline.stderr" \
+    "$artifact_root/target.stdout" "$artifact_root/target.stderr" \
+    "$artifact_root/handoff.stdout" "$artifact_root/handoff.stderr" \
+    "$artifact_root/handoff-build.stdout" "$artifact_root/handoff-build.stderr" \
+    "$artifact_root/rehydration-command.stdout" "$artifact_root/rehydration-command.stderr" \
+    "$artifact_root/rehydration-run.stdout" "$artifact_root/rehydration-run.stderr" \
+    "$artifact_root/negative-command.stdout" "$artifact_root/negative-command.stderr" \
+    "$artifact_root/producer-check.stderr"; do
+    [[ ! -e "$stream_path" ]] || : > "$stream_path"
+  done
+  close_manifest
+}
+
+cleanup_rehydration_runner() {
+  local cleanup_status=$?
+  trap - EXIT
+  if [[ -n "$real_sample_input" ]]; then
+    real_sample_sanitize || cleanup_status=2
+  fi
+  rm -rf -- "$work_root"
+  exit "$cleanup_status"
+}
+trap cleanup_rehydration_runner EXIT
+
 # The rehydration runner owns a clean unit tree and regenerates the producer
 # evidence so it can be executed independently of the preceding CI step.
 rm -rf -- "$artifact_root"
 mkdir -p "$artifact_root"
 set +e
-PROTECTED_IMAGE_ARTIFACT_ROOT="$producer_parent" \
-  "$repo_root/scripts/run-protected-image-e2e.sh" \
-  --tier "$tier" --runtime "$runtime" --unit "$unit" --source "$source_file" \
-  >"$work_root/producer-run.stdout" 2>"$work_root/producer-run.stderr"
+if [[ -n "$real_sample_input" ]]; then
+  PROTECTED_IMAGE_ARTIFACT_ROOT="$producer_parent" \
+    "$repo_root/scripts/run-protected-image-e2e.sh" \
+    --tier "$tier" --runtime "$runtime" --unit "$unit" \
+    --sample-input "$real_sample_input" --function-id "$real_sample_function_id" \
+    --expected-source-sha256 "$expected_source_sha256" \
+    >"$work_root/producer-run.stdout" 2>"$work_root/producer-run.stderr"
+else
+  PROTECTED_IMAGE_ARTIFACT_ROOT="$producer_parent" \
+    "$repo_root/scripts/run-protected-image-e2e.sh" \
+    --tier "$tier" --runtime "$runtime" --unit "$unit" --source "$source_file" \
+    >"$work_root/producer-run.stdout" 2>"$work_root/producer-run.stderr"
+fi
 producer_runner_status=$?
 set -e
 rm -f -- "$native_path" "$native_role_path" "$rehydration_path" "$handoff_path" \
@@ -230,6 +304,30 @@ close_manifest() {
       | while IFS= read -r path; do sha256sum "$path"; done
   ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
 }
+write_real_sample_replay() {
+  local path="$1" command_id="$2" argv_json="$3" status="$4" stdout_file="$5" stderr_file="$6"
+  [[ -n "$real_sample_input" ]] || return 0
+  local stdout_hash stderr_hash
+  stdout_hash="$(sha256sum "$stdout_file" | cut -d' ' -f1)"
+  stderr_hash="$(sha256sum "$stderr_file" | cut -d' ' -f1)"
+  python3 - "$path" "$command_id" "$argv_json" "$status" "$stdout_hash" "$stderr_hash" <<'PY_REPLAY_RECORD'
+import json
+import pathlib
+import sys
+path, command_id, argv_json, status, stdout_sha256, stderr_sha256 = sys.argv[1:]
+argv = json.loads(argv_json)
+if not isinstance(argv, list) or any(not isinstance(value, str) for value in argv):
+    raise SystemExit("real-sample replay argv is malformed")
+pathlib.Path(path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "commandId": command_id,
+    "argvTemplate": argv,
+    "exitStatus": int(status) % 256,
+    "stdoutSha256": stdout_sha256,
+    "stderrSha256": stderr_sha256,
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_REPLAY_RECORD
+}
 
 failure_stage=''
 failure_reason=''
@@ -238,13 +336,23 @@ if [[ ! -s "$producer_stage" || ! -s "$role_path" || ! -s "$protected_path" || !
   failure_stage='protected-image-producer'
   failure_reason='passed producer evidence and retained source image are required before rehydration'
 else
-  python3 "$repo_root/scripts/check-protected-image-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" >/dev/null 2>"$work_root/producer-check.stderr"
+  producer_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$producer_stage")"
+  set +e
+  if [[ "$producer_status" == 'passed' ]]; then
+    python3 "$repo_root/scripts/check-protected-image-evidence.py" "$artifact_root" \
+      --tier "$tier" --runtime "$runtime" --unit "$unit" \
+      >/dev/null 2>"$work_root/producer-check.stderr"
+  else
+    python3 "$repo_root/scripts/check-protected-image-evidence.py" "$artifact_root" \
+      --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
+      >/dev/null 2>"$work_root/producer-check.stderr"
+  fi
   producer_check_status=$?
+  set -e
   if [[ "$producer_check_status" -ne 0 ]]; then
     failure_stage='protected-image-producer'
     failure_reason="producer evidence checker returned ${producer_check_status}"
   else
-    producer_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$producer_stage")"
     if [[ "$producer_status" != 'passed' ]]; then
       failure_stage='protected-image-producer'
       failure_reason='producer stage did not pass'
@@ -311,13 +419,27 @@ PY
         --consumer-build-sha256 "$consumer_build"
         --json -
       )
+      rehydration_stdout="$artifact_root/rehydration-command.stdout"
+      rehydration_stderr="$artifact_root/rehydration-command.stderr"
+      if [[ -n "$real_sample_input" ]]; then
+        rehydration_stdout="$work_root/rehydration-command.stdout"
+        rehydration_stderr="$work_root/rehydration-command.stderr"
+        : > "$artifact_root/rehydration-command.stdout"
+        : > "$artifact_root/rehydration-command.stderr"
+      fi
       set +e
-      "${rehydrate_command[@]}" >"$artifact_root/rehydration-command.stdout" 2>"$artifact_root/rehydration-command.stderr"
+      "${rehydrate_command[@]}" >"$rehydration_stdout" 2>"$rehydration_stderr"
       rehydration_status=$?
       set -e
       if [[ "$rehydration_status" -ne 0 || ! -s "$rehydration_path" ]]; then
         failure_stage='rehydration'
         failure_reason="managed rehydration failed with status ${rehydration_status}"
+      fi
+      if [[ -n "$real_sample_input" ]]; then
+        write_real_sample_replay "$artifact_root/rehydration-command.json" \
+          urprotect.rehydrate-image \
+          '["urprotect","rehydrate-image","<SOURCE>","--artifact","<PROTECTED>","--unit","real-sample.gnu-bash"]' \
+          "$rehydration_status" "$rehydration_stdout" "$rehydration_stderr"
       fi
     fi
   fi
@@ -326,11 +448,32 @@ fi
 if [[ -n "$failure_stage" ]]; then
   rm -f -- "$native_path" "$native_role_path"
   write_failure_records "$failure_stage" "$failure_reason"
-  printf '%s\n' "$failure_reason" >"$artifact_root/rehydration-run.stderr"
+  if [[ -n "$real_sample_input" ]]; then
+    : >"$artifact_root/rehydration-run.stderr"
+  else
+    printf '%s\n' "$failure_reason" >"$artifact_root/rehydration-run.stderr"
+  fi
   : >"$artifact_root/rehydration-run.stdout"
   close_manifest
-  if ! python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure >/dev/null; then
+  set +e
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure >/dev/null
+  strict_checker_status=$?
+  set -e
+  if [[ -n "$real_sample_input" ]]; then
+    real_sample_sanitize
+    set +e
+    python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
+      --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" >/dev/null
+    sanitized_checker_status=$?
+    set -e
+    if [[ "$strict_checker_status" -ne 0 || "$sanitized_checker_status" -ne 0 ]]; then
+      echo "rehydration failure evidence checker rejected the retained tree" >&2
+      exit 2
+    fi
+  elif [[ "$strict_checker_status" -ne 0 ]]; then
     echo "rehydration failure evidence checker rejected the retained tree" >&2
+    exit 2
   fi
   echo "rehydration first failure: ${failure_stage}: ${failure_reason}" >&2
   exit 1
@@ -341,6 +484,12 @@ negative_role="$artifact_root/negative-native-image.json"
 negative_record="$artifact_root/negative-rehydration.json"
 negative_command_stdout="$artifact_root/negative-command.stdout"
 negative_command_stderr="$artifact_root/negative-command.stderr"
+if [[ -n "$real_sample_input" ]]; then
+  negative_command_stdout="$work_root/negative-command.stdout"
+  negative_command_stderr="$work_root/negative-command.stderr"
+  : > "$artifact_root/negative-command.stdout"
+  : > "$artifact_root/negative-command.stderr"
+fi
 cp "$protected_path" "$negative_artifact"
 python3 - "$negative_artifact" <<'PY'
 from pathlib import Path
@@ -396,21 +545,112 @@ document = {
 pathlib.Path(path).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 
-cp "$source_path" "$work_root/baseline"
-chmod 0755 "$work_root/baseline"
-set +e
-"$work_root/baseline" >"$artifact_root/baseline.stdout" 2>"$artifact_root/baseline.stderr"
-baseline_status=$?
-set -e
+if [[ -n "$real_sample_input" ]]; then
+  python3 - "$baseline_argv_json" >"$work_root/baseline-argv.nul" <<'PY_BASELINE_ARGV'
+import json
+import sys
+import os
+try:
+    value = json.loads(sys.argv[1])
+except json.JSONDecodeError as error:
+    raise SystemExit(f"invalid baseline command JSON: {error.msg}")
+if not isinstance(value, list) or not value or len(value) > 32 or any(
+    not isinstance(item, str) or not item or "\x00" in item or "\n" in item for item in value
+):
+    raise SystemExit("baseline command JSON is outside its bounded argv form")
+for item in value:
+    sys.stdout.buffer.write(item.encode("utf-8") + b"\0")
+PY_BASELINE_ARGV
+  mapfile -d '' -t baseline_argv <"$work_root/baseline-argv.nul"
+  [[ "${#baseline_argv[@]}" -gt 0 && "${#baseline_argv[@]}" -le 32 ]] || { echo "baseline command JSON produced an invalid argv" >&2; exit 2; }
+  : > "$artifact_root/baseline.stdout"
+  : > "$artifact_root/baseline.stderr"
+  set +e
+  python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+    --rootfs "$runtime_root_arg" \
+    --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
+    --result-json "$work_root/baseline-result.json" \
+    --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
+    -- "${baseline_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
+  baseline_helper_return=$?
+  set -e
+  if [[ -s "$work_root/baseline-result.json" ]]; then
+    baseline_status="$(python3 - "$work_root/baseline-result.json" <<'PY_BASELINE_STATUS'
+import json
+import sys
+value=json.load(open(sys.argv[1], encoding="utf-8"))
+target=value.get("targetStatus")
+helper=value.get("helperStatus")
+print(target if type(target) is int else helper if type(helper) is int else 125)
+PY_BASELINE_STATUS
+    )"
+  else
+    baseline_status=125
+  fi
+  cp "$work_root/baseline.stdout" "$artifact_root/baseline.stdout" 2>/dev/null || : >"$artifact_root/baseline.stdout"
+  cp "$work_root/baseline.stderr" "$artifact_root/baseline.stderr" 2>/dev/null || : >"$artifact_root/baseline.stderr"
+  if [[ "$baseline_helper_return" -ne 0 && ! -s "$work_root/baseline-result.json" ]]; then
+    baseline_status=125
+  fi
+  python3 - "$work_root/baseline-result.json" "$artifact_root/baseline-isolation.json" \
+    "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr" <<'PY_BASELINE_RECORD'
+import hashlib
+import json
+import pathlib
+import sys
+result_path, record_path, status, stdout_path, stderr_path = sys.argv[1:]
+try:
+    result = json.loads(pathlib.Path(result_path).read_text(encoding="utf-8"))
+except (OSError, UnicodeError, json.JSONDecodeError):
+    result = {}
+def digest(path):
+    try:
+        return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return hashlib.sha256(b"").hexdigest()
+target_signal = result.get("targetSignal")
+if type(target_signal) is not int or target_signal <= 0:
+    target_signal = None
+pathlib.Path(record_path).write_text(json.dumps({
+    "schemaVersion": 1,
+    "helperStatus": result.get("helperStatus") if type(result.get("helperStatus")) is int else None,
+    "targetStatus": result.get("targetStatus") if type(result.get("targetStatus")) is int else None,
+    "targetSignal": target_signal,
+    "effectiveStatus": int(status),
+    "stdoutSha256": digest(stdout_path),
+    "stderrSha256": digest(stderr_path),
+}, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_BASELINE_RECORD
+  write_real_sample_replay "$artifact_root/baseline-command.json" \
+    real-sample.baseline-isolation '["real-sample.baseline-isolation","<LOCKED-ARGV>"]' \
+    "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr"
+else
+  cp "$source_path" "$work_root/baseline"
+  chmod 0755 "$work_root/baseline"
+  set +e
+  "$work_root/baseline" >"$artifact_root/baseline.stdout" 2>"$artifact_root/baseline.stderr"
+  baseline_status=$?
+  set -e
+fi
 printf '%s\n' "$baseline_status" >"$artifact_root/baseline.status"
 
 native_helper="$repo_root/native/urprotect-runtime/build/native-image-handoff"
 helper_build_status=0
+handoff_build_stdout="$artifact_root/handoff-build.stdout"
+handoff_build_stderr="$artifact_root/handoff-build.stderr"
+if [[ -n "$real_sample_input" ]]; then
+  handoff_build_stdout="$work_root/handoff-build.stdout"
+  handoff_build_stderr="$work_root/handoff-build.stderr"
+  : > "$artifact_root/handoff-build.stdout"
+  : > "$artifact_root/handoff-build.stderr"
+  : > "$artifact_root/handoff.stdout"
+  : > "$artifact_root/handoff.stderr"
+fi
 if [[ "${URPROTECT_NATIVE_HANDOFF_PREBUILT:-0}" == '1' ]]; then
-  printf '%s\n' 'Native handoff helper prebuilt before parallel workers.' >"$artifact_root/handoff-build.stdout"
-  : >"$artifact_root/handoff-build.stderr"
+  printf '%s\n' 'Native handoff helper prebuilt before parallel workers.' >"$handoff_build_stdout"
+  : >"$handoff_build_stderr"
 else
-  make -C "$repo_root/native/urprotect-runtime" native-image-handoff >"$artifact_root/handoff-build.stdout" 2>"$artifact_root/handoff-build.stderr" || helper_build_status=$?
+  make -C "$repo_root/native/urprotect-runtime" native-image-handoff >"$handoff_build_stdout" 2>"$handoff_build_stderr" || helper_build_status=$?
 fi
 if [[ "$helper_build_status" -ne 0 || ! -x "$native_helper" ]]; then
   failure_stage='native-handoff'
@@ -423,13 +663,47 @@ else
     failure_reason="strict AArch64 native execution requires a native AArch64 host; observed ${architecture}"
     write_failure_records "$failure_stage" "$failure_reason"
   else
-    set +e
-    timeout --signal=TERM --kill-after=2s 30s "$native_helper" \
-      "$native_path" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" "$handoff_path" \
-      "$artifact_root/target.stdout" "$artifact_root/target.stderr" 1048576 \
-      -- "$work_root/baseline" >"$artifact_root/handoff.stdout" 2>"$artifact_root/handoff.stderr"
-    helper_status=$?
-    set -e
+    if [[ -n "$real_sample_input" ]]; then
+      target_evidence_root="$work_root/target-evidence"
+      target_runtime_bin="/opt/urprotect-e2e/${unit}"
+      mkdir -p "$target_evidence_root" "$runtime_root_arg${target_runtime_bin}"
+      cp --preserve=mode "$native_helper" "$runtime_root_arg${target_runtime_bin}/native-image-handoff"
+      cp --preserve=mode "$native_path" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
+      chmod 0755 "$runtime_root_arg${target_runtime_bin}/native-image-handoff" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
+      set +e
+      python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+        --rootfs "$runtime_root_arg" \
+        --write-bind "$target_evidence_root" /evidence \
+        --stdout "$work_root/handoff-isolation.stdout" \
+        --stderr "$work_root/handoff-isolation.stderr" \
+        --result-json "$work_root/handoff-isolation-result.json" \
+        --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
+        -- "$target_runtime_bin/native-image-handoff" \
+        "$target_runtime_bin/native-image.bin" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" \
+        /evidence/handoff.json /evidence/target.stdout /evidence/target.stderr 1048576 \
+        -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
+      helper_status=$?
+      set -e
+      write_real_sample_replay "$artifact_root/handoff-command.json" \
+        real-sample.native-image-handoff \
+        '["native-image-handoff","<NATIVE-IMAGE>","<LOCKED-ARGV>"]' \
+        "$helper_status" "$work_root/handoff.stdout" "$work_root/handoff.stderr"
+      for evidence_name in handoff.json target.stdout target.stderr; do
+        if [[ -f "$target_evidence_root/$evidence_name" ]]; then
+          cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
+        fi
+      done
+      [[ -f "$artifact_root/handoff.stdout" ]] || : > "$artifact_root/handoff.stdout"
+      [[ -f "$artifact_root/handoff.stderr" ]] || : > "$artifact_root/handoff.stderr"
+    else
+      set +e
+      timeout --signal=TERM --kill-after=2s 30s "$native_helper" \
+        "$native_path" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" "$handoff_path" \
+        "$artifact_root/target.stdout" "$artifact_root/target.stderr" 1048576 \
+        -- "$work_root/baseline" >"$artifact_root/handoff.stdout" 2>"$artifact_root/handoff.stderr"
+      helper_status=$?
+      set -e
+    fi
     if [[ "$helper_status" -ne 0 || ! -s "$handoff_path" ]]; then
       failure_stage='native-handoff'
       failure_reason="native handoff helper returned status ${helper_status}"
@@ -632,7 +906,11 @@ benchmark = {
 (root / "benchmark.json").write_text(json.dumps(benchmark, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
 if [[ -n "$failure_stage" ]]; then
-  printf '%s\n' "$failure_reason" >"$artifact_root/rehydration-run.stderr"
+  if [[ -n "$real_sample_input" ]]; then
+    : >"$artifact_root/rehydration-run.stderr"
+  else
+    printf '%s\n' "$failure_reason" >"$artifact_root/rehydration-run.stderr"
+  fi
   : >"$artifact_root/rehydration-run.stdout"
   python3 - "$artifact_root/benchmark.json" "$failure_stage" <<'PY'
 import json
@@ -656,6 +934,31 @@ if [[ -n "$failure_stage" ]]; then
 else
   python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit"
   checker_status=$?
+fi
+strict_checker_status=$checker_status
+if [[ -n "$real_sample_input" ]]; then
+  real_sample_sanitize
+  if [[ -n "$failure_stage" ]]; then
+    python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
+      --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+  else
+    python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
+      --tier "$tier" --runtime "$runtime" --unit "$unit" \
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+  fi
+  sanitized_checker_status=$?
+  set -e
+  rm -rf -- "$work_root"
+  trap - EXIT
+  if [[ "$strict_checker_status" -ne 0 || "$sanitized_checker_status" -ne 0 ]]; then
+    exit 2
+  fi
+  if [[ -n "$failure_stage" ]]; then
+    echo "rehydration first failure: ${failure_stage}: ${failure_reason}" >&2
+    exit 1
+  fi
+  exit 0
 fi
 set -e
 rm -rf -- "$work_root"

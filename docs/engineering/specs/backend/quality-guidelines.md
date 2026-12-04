@@ -671,6 +671,18 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
 - Raw archives, ELF files, extracted roots, and temporary runner paths are
   removed or sanitized before artifact upload. `raw-inputs-removed.txt` is a
   required postcondition for each schema-2 sample.
+- A selected real-sample end-to-end row has a terminal report contract. A
+  terminal rejection is retained evidence with its first-failure stage and
+  sanitized diagnostic; its producer process exit does not fail the lane by
+  itself. The row process exit is not a success signal either: aggregate and
+  evidence gates determine the lane result, and a rejected transform never
+  counts as a passed transformation. A missing terminal report or a report
+  that fails validation must fail the lane.
+- A row that claims end-to-end success must bind each Protected Image,
+  rehydration, and baseline/target behavior success to passing retained child
+  stage records. In sanitized real-sample evidence, baseline status and stream
+  hashes in behavior comparisons must match the retained
+  `baseline-isolation.json`; equality flags alone are not evidence of equality.
 
 #### 4. Validation & Error Matrix
 

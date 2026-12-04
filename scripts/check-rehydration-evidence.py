@@ -712,7 +712,43 @@ def _validate_stage_selector_identity_binding(
         fail("producer stage v2 coverage selector identities do not match requested function records")
 
 
-def check_producer(root: Path, unit: str) -> tuple[dict[str, Any], dict[str, Any], bytes | None, bytes | None]:
+def validate_sanitized_real_sample_payloads(root: Path) -> None:
+    """Require runner-private source and command output bytes to be absent."""
+    source_path = root / "source-image.bin"
+    if source_path.is_symlink() or source_path.exists():
+        fail("sanitized real-sample evidence retains the raw Source Image")
+    for name in (
+        "stdout.txt",
+        "stderr.txt",
+        "baseline.stdout",
+        "baseline.stderr",
+        "target.stdout",
+        "target.stderr",
+        "handoff.stdout",
+        "handoff.stderr",
+        "handoff-build.stdout",
+        "handoff-build.stderr",
+        "rehydration-command.stdout",
+        "rehydration-command.stderr",
+        "rehydration-run.stdout",
+        "rehydration-run.stderr",
+        "negative-command.stdout",
+        "negative-command.stderr",
+        "producer-check.stderr",
+    ):
+        path = root / name
+        if path.is_symlink():
+            fail(f"sanitized real-sample evidence contains a raw behavior stream symlink: {name}")
+        if path.exists() and (not path.is_file() or path.stat().st_size != 0):
+            fail(f"sanitized real-sample evidence retains a raw behavior stream: {name}")
+
+
+def check_producer(
+    root: Path,
+    unit: str,
+    *,
+    sanitized_source_sha256: str | None = None,
+) -> tuple[dict[str, Any], dict[str, Any], bytes | None, bytes | None]:
     stage = read_json(require_file(root, "stage.json"))
     schema_version = stage.get("schemaVersion")
     if type(schema_version) is not int or schema_version not in {1, 2} or stage.get("stage") != "protected-image-producer":
@@ -721,6 +757,12 @@ def check_producer(root: Path, unit: str) -> tuple[dict[str, Any], dict[str, Any
         fail("producer stage has an unsupported status")
     if stage.get("unitId") != unit:
         fail("producer stage unit does not match the requested unit")
+    sanitized_source = sanitized_source_sha256 is not None
+    if sanitized_source:
+        require_digest(sanitized_source_sha256, "sanitized real-sample source SHA-256")
+        validate_sanitized_real_sample_payloads(root)
+        if stage.get("sourceSha256") != sanitized_source_sha256:
+            fail("sanitized real-sample producer stage does not bind the locked source")
     if schema_version == 2:
         check_producer_stage_v2_coverage(stage)
     if stage.get("status") == "failed":
@@ -730,8 +772,11 @@ def check_producer(root: Path, unit: str) -> tuple[dict[str, Any], dict[str, Any
 
     role = read_json(require_file(root, "protected-image.json"))
     artifact = require_file(root, "protected-image.bin", max_bytes=16 * 1024 * 1024)
-    source_path = require_file(root, "source-image.bin", max_bytes=MAX_SOURCE_IMAGE_BYTES)
-    source_bytes = read_evidence_file(source_path, MAX_SOURCE_IMAGE_BYTES)
+    if sanitized_source:
+        source_bytes = None
+    else:
+        source_path = require_file(root, "source-image.bin", max_bytes=MAX_SOURCE_IMAGE_BYTES)
+        source_bytes = read_evidence_file(source_path, MAX_SOURCE_IMAGE_BYTES)
     artifact_bytes = read_evidence_file(artifact, MAX_PROTECTED_IMAGE_BYTES)
     if role.get("schemaVersion") != 1 or role.get("artifactRole") != "protected-image":
         fail("producer role is not a Protected Image v1 role record")
@@ -746,7 +791,10 @@ def check_producer(root: Path, unit: str) -> tuple[dict[str, Any], dict[str, Any
     for field in ("sourceSha256", "requestSha256", "producerBuildSha256", "artifactSha256"):
         if role.get(field) != stage.get(field):
             fail(f"producer role/stage {field} binding mismatch")
-    if digest(source_path) != role["sourceSha256"]:
+    if sanitized_source:
+        if role["sourceSha256"] != sanitized_source_sha256:
+            fail("sanitized real-sample role does not bind the locked source")
+    elif digest(source_path) != role["sourceSha256"]:
         fail("retained Source Image hash does not match the producer record")
     if digest(artifact) != role["artifactSha256"] or role.get("artifactSize") != len(artifact_bytes):
         fail("Protected Image bytes do not match the producer role")
@@ -768,6 +816,8 @@ def check_rehydration(
     role: dict[str, Any],
     source: bytes | None,
     protected: bytes | None,
+    *,
+    allow_sanitized_source: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
     record = read_json(require_file(root, "rehydration.json"))
     if record.get("schemaVersion") != 1 or record.get("stage") != "rehydration":
@@ -802,7 +852,12 @@ def check_rehydration(
             value = evidence.get(field)
             if not isinstance(value, list) or len(value) > 4096:
                 fail(f"rehydration layout evidence {field} is outside its bound")
-        if producer_stage.get("status") != "passed" or role == {} or source is None or protected is None:
+        if (
+            producer_stage.get("status") != "passed"
+            or role == {}
+            or (source is None and not allow_sanitized_source)
+            or protected is None
+        ):
             fail("rehydration passed without a passed producer and retained inputs")
         if record.get("firstFailureStage") is not None or record.get("materializationStatus") != "passed":
             fail("passed rehydration stage contains failure state")
@@ -900,6 +955,8 @@ def check_handoff(
     native_hash: str | None,
     expected_runtime: str,
     require_runtime_identity: bool,
+    *,
+    sanitized_streams: bool = False,
 ) -> tuple[dict[str, Any], str | None]:
     record = read_json(require_file(root, "handoff.json"))
     if record.get("schemaVersion") == 1 and record.get("stage") == "host-context-handoff":
@@ -961,12 +1018,19 @@ def check_handoff(
         target_status = record.get("targetStatus")
         if not isinstance(target_status, int) or not 0 <= target_status <= 255 or record.get("targetSignal") is not None:
             fail("native handoff target status is malformed")
-        stdout = read_evidence_file(require_file(root, "target.stdout", allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES)
-        stderr = read_evidence_file(require_file(root, "target.stderr", allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES)
-        if len(stdout) > MAX_STREAM_BYTES or len(stderr) > MAX_STREAM_BYTES:
-            fail("native handoff captured streams exceed their output bounds")
-        if record.get("stdoutBytes") != len(stdout) or record.get("stderrBytes") != len(stderr):
-            fail("native handoff stream byte counts do not match retained streams")
+        if sanitized_streams:
+            validate_sanitized_real_sample_payloads(root)
+            for field in ("stdoutBytes", "stderrBytes"):
+                value = record.get(field)
+                if type(value) is not int or value < 0 or value > MAX_STREAM_BYTES:
+                    fail(f"native handoff {field} is outside the bounded stream limit")
+        else:
+            stdout = read_evidence_file(require_file(root, "target.stdout", allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES)
+            stderr = read_evidence_file(require_file(root, "target.stderr", allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES)
+            if len(stdout) > MAX_STREAM_BYTES or len(stderr) > MAX_STREAM_BYTES:
+                fail("native handoff captured streams exceed their output bounds")
+            if record.get("stdoutBytes") != len(stdout) or record.get("stderrBytes") != len(stderr):
+                fail("native handoff stream byte counts do not match retained streams")
         if record.get("stdoutTruncated") is not False or record.get("stderrTruncated") is not False:
             fail("native handoff streams were truncated on a passing target")
         return record, native_hash
@@ -992,7 +1056,14 @@ def check_handoff(
     return record, None
 
 
-def check_target_loader(root: Path, handoff: dict[str, Any], handoff_hash: str | None, native_hash: str | None) -> dict[str, Any]:
+def check_target_loader(
+    root: Path,
+    handoff: dict[str, Any],
+    handoff_hash: str | None,
+    native_hash: str | None,
+    *,
+    sanitized_streams: bool = False,
+) -> dict[str, Any]:
     record = read_json(require_file(root, "target-loader.json"))
     if record.get("schemaVersion") != 1 or record.get("stage") != "target-loader":
         fail("target loader record schema or identity is unsupported")
@@ -1012,7 +1083,14 @@ def check_target_loader(root: Path, handoff: dict[str, Any], handoff_hash: str |
         if handoff.get("stage") == "host-context-handoff" and record.get("targetProcessStatus") != handoff.get("processStatus"):
             fail("target loader process status differs from the observed HostContext process status")
         for stream_name, field in (("target.stdout", "stdoutSha256"), ("target.stderr", "stderrSha256")):
-            if record.get(field) != digest(require_file(root, stream_name, allow_empty=True, max_bytes=MAX_STREAM_BYTES)):
+            if sanitized_streams:
+                if not isinstance(record.get(field), str) or not DIGEST.fullmatch(record[field]):
+                    fail(f"target loader {field} is not a sanitized stream digest")
+                if record.get("stdoutBytes" if stream_name.endswith("stdout") else "stderrBytes") != handoff.get(
+                    "stdoutBytes" if stream_name.endswith("stdout") else "stderrBytes"
+                ):
+                    fail(f"target loader {field} byte count differs from the handoff record")
+            elif record.get(field) != digest(require_file(root, stream_name, allow_empty=True, max_bytes=MAX_STREAM_BYTES)):
                 fail(f"target loader {field} does not bind its retained stream")
         return record
     if record.get("status") == "not-run" and handoff.get("status") == "passed":
@@ -1031,6 +1109,8 @@ def check_behavior(
     expected_entry_status: int | None = None,
     expected_runtime: str = "glibc",
     require_runtime_identity: bool = False,
+    *,
+    sanitized_streams: bool = False,
 ) -> dict[str, Any]:
     oracle = read_json(require_file(root, "behavioral-oracle.json"))
     if oracle.get("schemaVersion") != 1 or oracle.get("stage") != "behavioral-oracle":
@@ -1183,9 +1263,66 @@ def check_behavior(
         for field, value in (("sourceSha256", source_hash), ("nativeImageSha256", native_hash), ("oracleId", oracle["oracleId"])):
             if comparison.get(field) != value:
                 fail(f"behavior comparison {field} binding mismatch")
-        for baseline, target in (("baseline.stdout", "target.stdout"), ("baseline.stderr", "target.stderr")):
-            if read_evidence_file(require_file(root, baseline, allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES) != read_evidence_file(require_file(root, target, allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES):
-                fail("retained baseline and target streams differ")
+        if sanitized_streams:
+            validate_sanitized_real_sample_payloads(root)
+            baseline_isolation = read_json(require_file(root, "baseline-isolation.json"))
+            if baseline_isolation.get("schemaVersion") != 1:
+                fail("baseline-isolation record schema is unsupported")
+            baseline_effective_status = baseline_isolation.get("effectiveStatus")
+            if type(baseline_effective_status) is not int or not 0 <= baseline_effective_status <= 255:
+                fail("baseline-isolation effectiveStatus is malformed")
+            baseline_target_status = baseline_isolation.get("targetStatus")
+            baseline_helper_status = baseline_isolation.get("helperStatus")
+            for field, value in (("targetStatus", baseline_target_status), ("helperStatus", baseline_helper_status)):
+                if value is not None and (type(value) is not int or not 0 <= value <= 255):
+                    fail(f"baseline-isolation {field} is malformed")
+            baseline_target_signal = baseline_isolation.get("targetSignal")
+            if baseline_target_signal is not None and (type(baseline_target_signal) is not int or baseline_target_signal <= 0):
+                fail("baseline-isolation targetSignal is malformed")
+            expected_effective_status = (
+                baseline_target_status
+                if type(baseline_target_status) is int
+                else baseline_helper_status
+                if type(baseline_helper_status) is int
+                else 125
+            )
+            if baseline_effective_status != expected_effective_status:
+                fail("baseline-isolation effectiveStatus does not match its target/helper status")
+            for field in ("stdoutSha256", "stderrSha256"):
+                if not isinstance(baseline_isolation.get(field), str) or not DIGEST.fullmatch(baseline_isolation[field]):
+                    fail(f"baseline-isolation {field} is not a SHA-256 digest")
+            if comparison.get("baselineStatus") != baseline_effective_status:
+                fail("sanitized behavior baselineStatus differs from baseline-isolation effectiveStatus")
+            if comparison.get("baselineStdoutSha256") != baseline_isolation.get("stdoutSha256"):
+                fail("sanitized behavior baselineStdoutSha256 differs from baseline-isolation")
+            if comparison.get("baselineStderrSha256") != baseline_isolation.get("stderrSha256"):
+                fail("sanitized behavior baselineStderrSha256 differs from baseline-isolation")
+            for field in (
+                "baselineStdoutSha256", "targetStdoutSha256", "baselineStderrSha256", "targetStderrSha256"
+            ):
+                if not isinstance(comparison.get(field), str) or not DIGEST.fullmatch(comparison[field]):
+                    fail(f"sanitized behavior comparison {field} is not a SHA-256 digest")
+            if comparison["baselineStdoutSha256"] != comparison["targetStdoutSha256"]:
+                fail("sanitized baseline and target stdout hashes differ")
+            if comparison["baselineStderrSha256"] != comparison["targetStderrSha256"]:
+                fail("sanitized baseline and target stderr hashes differ")
+            if (
+                comparison.get("statusEqual") is not True
+                or comparison.get("stdoutEqual") is not True
+                or comparison.get("stderrEqual") is not True
+            ):
+                fail("sanitized behavior comparison does not prove status and stream equality")
+            if (
+                target_loader.get("stdoutSha256") != comparison["targetStdoutSha256"]
+                or target_loader.get("stderrSha256") != comparison["targetStderrSha256"]
+            ):
+                fail("sanitized behavior comparison differs from target-loader stream hashes")
+            if oracle.get("stdoutEqual") is not True or oracle.get("stderrEqual") is not True:
+                fail("sanitized behavior oracle does not preserve stream equality")
+        else:
+            for baseline, target in (("baseline.stdout", "target.stdout"), ("baseline.stderr", "target.stderr")):
+                if read_evidence_file(require_file(root, baseline, allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES) != read_evidence_file(require_file(root, target, allow_empty=True, max_bytes=MAX_STREAM_BYTES), MAX_STREAM_BYTES):
+                    fail("retained baseline and target streams differ")
         if not all(comparison.get(field) is True for field in ("statusEqual", "stdoutEqual", "stderrEqual")):
             fail("behavior comparison failed equivalence")
     elif oracle.get("status") == "not-run" and target_loader.get("status") == "passed":
@@ -1283,14 +1420,32 @@ def main() -> None:
     parser.add_argument("--require-runtime-identity", action="store_true")
     parser.add_argument("--unit", required=True)
     parser.add_argument("--expect-failure", action="store_true")
+    parser.add_argument(
+        "--sanitized-real-sample",
+        action="store_true",
+        help="recheck retained real-sample child evidence after source and raw streams were removed",
+    )
+    parser.add_argument("--source-sha256")
     args = parser.parse_args()
     if not UNIT_PATTERN.fullmatch(args.unit):
         fail("rehydration unit is not a safe bounded identifier")
+    if args.sanitized_real_sample:
+        if not args.unit.startswith("real-sample.") or args.runtime != "glibc":
+            fail("sanitized real-sample mode is restricted to the locked glibc pilot unit")
+        require_digest(args.source_sha256, "sanitized real-sample source SHA-256")
+    elif args.source_sha256 is not None:
+        fail("--source-sha256 requires --sanitized-real-sample")
     root = Path(os.path.abspath(args.artifact_root))
     if root.name != args.unit:
         fail("rehydration evidence root does not end in the selected unit")
+    if args.sanitized_real_sample:
+        validate_sanitized_real_sample_payloads(root)
     manifest_entries = check_closed_manifest(root)
-    producer_stage, role, source, protected = check_producer(root, args.unit)
+    producer_stage, role, source, protected = check_producer(
+        root,
+        args.unit,
+        sanitized_source_sha256=args.source_sha256 if args.sanitized_real_sample else None,
+    )
     if producer_stage.get("status") == "passed":
         for name in ("stdout.txt", "stderr.txt"):
             require_file(root, name, allow_empty=True)
@@ -1300,13 +1455,22 @@ def main() -> None:
         for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr"):
             require_file(root, name, allow_empty=True)
 
-    rehydration, native_hash = check_rehydration(root, args.unit, producer_stage, role, source, protected)
+    rehydration, native_hash = check_rehydration(
+        root,
+        args.unit,
+        producer_stage,
+        role,
+        source,
+        protected,
+        allow_sanitized_source=args.sanitized_real_sample,
+    )
     handoff, passed_handoff_hash = check_handoff(
         root,
         rehydration,
         native_hash,
         args.runtime,
         args.require_runtime_identity,
+        sanitized_streams=args.sanitized_real_sample,
     )
     handoff_hash = digest(root / "handoff.json") if handoff.get("status") == "passed" else None
     target_loader = check_target_loader(root, handoff, handoff_hash, native_hash if handoff.get("status") == "passed" else None)
@@ -1322,6 +1486,7 @@ def main() -> None:
         expected_tls_entry_status,
         args.runtime,
         args.require_runtime_identity,
+        sanitized_streams=args.sanitized_real_sample,
     )
     if producer_stage.get("status") == "passed" and rehydration.get("status") == "passed":
         check_negative_witness(root, args.unit)

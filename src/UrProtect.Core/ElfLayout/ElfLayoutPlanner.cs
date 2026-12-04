@@ -181,14 +181,11 @@ public static class ElfLayoutPlanner
             var sourceHeaders = sourceFile.ProgramHeaders.ToArray();
             var plannedHeaders = sourceHeaders.ToList();
             var programHeaderCount = sourceHeaders.Length;
-            var sourceLoadAlignment = sourceHeaders
-                .Where(header => header.Type == ElfConstants.PtLoad)
-                .Select(header => header.Alignment)
-                .DefaultIfEmpty(1UL)
-                .Max();
-            var segmentAlignment = Math.Max(
-                options.TargetPageSize,
-                Math.Max(options.SegmentAlignment, sourceLoadAlignment));
+            // PT_LOAD alignment belongs to each segment. A large alignment on
+            // an existing source load does not constrain this independent
+            // generated mapping; it must meet its own configured and target
+            // page alignment.
+            var segmentAlignment = Math.Max(options.TargetPageSize, options.SegmentAlignment);
             var segmentFileStart = 0UL;
             var segmentVirtualStart = 0UL;
             var codeFileStart = 0UL;
@@ -251,13 +248,22 @@ public static class ElfLayoutPlanner
             }
             else
             {
-                if (!TryGetAlignedPlacement(
+                var placementAvailable = isRelocation
+                    ? TryGetRelocatedProgramHeaderPlacement(
                         sourceFile,
                         sourceLength,
                         segmentAlignment,
                         out segmentFileStart,
                         out segmentVirtualStart,
-                        diagnostics))
+                        diagnostics)
+                    : TryGetAlignedPlacement(
+                        sourceFile,
+                        sourceLength,
+                        segmentAlignment,
+                        out segmentFileStart,
+                        out segmentVirtualStart,
+                        diagnostics);
+                if (!placementAvailable)
                 {
                     rejected = diagnostics.ToArray();
                     return false;
@@ -1278,6 +1284,40 @@ public static class ElfLayoutPlanner
 
         if (plan.Strategy == ElfLayoutStrategy.RelocatedProgramHeaderTable)
         {
+            var firstLoad = plannedHeaders.FirstOrDefault(header => header.Type == ElfConstants.PtLoad);
+            var expectedKernelPhdrAddress = firstLoad.Type == ElfConstants.PtLoad
+                ? (Int128)plan.NewProgramHeaderTable.FileOffset.Value
+                    + firstLoad.VirtualAddress
+                    - firstLoad.Offset
+                : (Int128)(-1);
+            if (!plan.NewProgramHeaderTable.HasVirtualAddress
+                || firstLoad.Type != ElfConstants.PtLoad
+                || expectedKernelPhdrAddress < 0
+                || expectedKernelPhdrAddress > ulong.MaxValue
+                || expectedKernelPhdrAddress != (Int128)plan.NewProgramHeaderTable.VirtualAddress.Value)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.ElfLayoutMalformed,
+                    "The relocated program-header table virtual address does not match the kernel AT_PHDR derivation.",
+                    plan.NewProgramHeaderTable.FileOffset.Value);
+                return false;
+            }
+
+            foreach (var relocatedPhdr in plannedHeaders.Where(header => header.Type == ElfConstants.PtPhdr))
+            {
+                if (relocatedPhdr.Offset != plan.NewProgramHeaderTable.FileOffset.Value
+                    || relocatedPhdr.VirtualAddress != plan.NewProgramHeaderTable.VirtualAddress.Value
+                    || relocatedPhdr.FileSize != plan.NewProgramHeaderTable.Size
+                    || relocatedPhdr.MemorySize != plan.NewProgramHeaderTable.Size)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.ElfLayoutMalformed,
+                        "PT_PHDR does not describe the relocated table at the kernel AT_PHDR address.",
+                        relocatedPhdr.Offset);
+                    return false;
+                }
+            }
+
             var tableFileEnd = checked(plan.NewProgramHeaderTable.FileOffset.Value + plan.NewProgramHeaderTable.Size);
             var tableVirtualEnd = checked(plan.NewProgramHeaderTable.VirtualAddress.Value + plan.NewProgramHeaderTable.Size);
             var owningLoad = plannedHeaders.FirstOrDefault(header =>
@@ -3635,6 +3675,74 @@ public static class ElfLayoutPlanner
         if (fileOffset % segmentAlignment != virtualAddress % segmentAlignment)
         {
             diagnostics.Error(DiagnosticCode.InvalidAlignment, "The generated file and virtual placements are not congruent.");
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool TryGetRelocatedProgramHeaderPlacement(
+        ElfFile sourceFile,
+        ulong sourceLength,
+        ulong segmentAlignment,
+        out ulong fileOffset,
+        out ulong virtualAddress,
+        DiagnosticBag diagnostics)
+    {
+        fileOffset = 0;
+        virtualAddress = 0;
+        var firstLoad = sourceFile.ProgramHeaders.FirstOrDefault(header => header.Type == ElfConstants.PtLoad);
+        if (firstLoad.Type != ElfConstants.PtLoad)
+        {
+            diagnostics.Error(
+                DiagnosticCode.RehydrationLayoutUnavailable,
+                "The relocated program-header table needs a bounded PT_LOAD load bias.");
+            return false;
+        }
+
+        var loadBiasDelta = (Int128)firstLoad.VirtualAddress - firstLoad.Offset;
+        if (loadBiasDelta % segmentAlignment != 0)
+        {
+            diagnostics.Error(
+                DiagnosticCode.RehydrationLayoutUnavailable,
+                $"No relocated program-header placement satisfies Linux AT_PHDR: the source PT_LOAD load bias (0x{loadBiasDelta:X}) is incongruent with the 0x{segmentAlignment:X}-byte generated PT_LOAD alignment.",
+                firstLoad.Offset);
+            return false;
+        }
+
+        ulong highestVirtualEnd = 0;
+        foreach (var header in sourceFile.ProgramHeaders.Where(header => header.Type == ElfConstants.PtLoad))
+        {
+            if (!TryAdd(header.VirtualAddress, header.MemorySize, out var end))
+            {
+                diagnostics.Error(DiagnosticCode.AddressOverflow, "An existing PT_LOAD virtual range overflowed.", header.VirtualAddress);
+                return false;
+            }
+
+            highestVirtualEnd = Math.Max(highestVirtualEnd, end);
+        }
+
+        var requiredFileOffset = Int128.Max(
+            sourceLength,
+            (Int128)highestVirtualEnd - loadBiasDelta);
+        if (requiredFileOffset < 0 || requiredFileOffset > ulong.MaxValue
+            || !TryAlignUp((ulong)requiredFileOffset, segmentAlignment, out fileOffset))
+        {
+            diagnostics.Error(DiagnosticCode.AddressOverflow, "The relocated program-header file placement overflowed.");
+            return false;
+        }
+
+        var relocatedAddress = (Int128)fileOffset + loadBiasDelta;
+        if (relocatedAddress < highestVirtualEnd || relocatedAddress < 0 || relocatedAddress > ulong.MaxValue)
+        {
+            diagnostics.Error(DiagnosticCode.AddressOverflow, "The relocated program-header virtual placement overflowed.");
+            return false;
+        }
+
+        virtualAddress = (ulong)relocatedAddress;
+        if (fileOffset % segmentAlignment != virtualAddress % segmentAlignment)
+        {
+            diagnostics.Error(DiagnosticCode.InvalidAlignment, "The relocated program-header placements are not congruent.");
             return false;
         }
 

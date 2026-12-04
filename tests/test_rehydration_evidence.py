@@ -900,6 +900,44 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         ):
             self.assertIn(marker, self.checker)
 
+    def test_real_sample_rehydration_mode_uses_the_locked_runtime_closure(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        for marker in (
+            "--real-sample-input",
+            "--runtime-root",
+            "--baseline-argv-json",
+            "--write-bind",
+            "--sanitized-real-sample",
+            "--source-sha256",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+
+    def test_real_sample_handoff_retention_does_not_dereference_symlinks(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn(
+            'cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"',
+            runner,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="rehydration-handoff-copy-symlink-") as directory:
+            root = Path(directory)
+            secret = root / "outside-secret"
+            secret.write_text("must not be copied through a link\n", encoding="utf-8")
+            source = root / "target.stdout"
+            source.symlink_to(secret)
+            destination = root / "retained-target.stdout"
+
+            result = subprocess.run(
+                ["cp", "--no-dereference", "--", str(source), str(destination)],
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(0, result.returncode, result.stderr.decode(errors="replace"))
+            self.assertTrue(destination.is_symlink())
+            self.assertEqual(str(secret), os.readlink(destination))
+
     def test_producer_v2_stage_reconciles_function_and_pass_coverage(self) -> None:
         unit = "producer-stage-coverage-test"
 
@@ -1033,6 +1071,95 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         stage["selectors"] = ["table=symtab, index=21", "table=symtab, index=23"]
         with self.assertRaisesRegex(SystemExit, "selector identities"):
             REHYDRATION_PRIVATE_CHECKER.check_producer_stage_v2_coverage(stage)
+
+    def test_sanitized_real_sample_requires_source_and_raw_streams_to_be_removed(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-sanitized-real-sample-") as directory:
+            root = Path(directory)
+            (root / "source-image.bin").write_bytes(b"raw-source")
+            stream_paths = [
+                root / name
+                for name in (
+                    "baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr",
+                    "negative-command.stdout", "negative-command.stderr",
+                )
+            ]
+            for path in stream_paths:
+                path.write_bytes(b"")
+            with self.assertRaisesRegex(SystemExit, "raw Source Image"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            (root / "source-image.bin").unlink()
+            stream_paths[2].write_bytes(b"raw target output")
+            with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            stream_paths[2].write_bytes(b"")
+            REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+            stream_paths[4].write_bytes(b"raw rejected-command diagnostic")
+            with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
+                REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+
+    def test_sanitized_behavior_rejects_baseline_claims_unbound_to_isolation_record(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
+            root = Path(directory)
+            for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            baseline_stdout = "b" * 64
+            baseline_stderr = "c" * 64
+            target_loader = {
+                "status": "passed",
+                "stdoutSha256": baseline_stdout,
+                "stderrSha256": baseline_stderr,
+            }
+            comparison = {
+                "schemaVersion": 1,
+                "unitId": "real-sample.gnu-bash",
+                "oracleId": "fixture.process-oracle.v1",
+                "sourceSha256": "a" * 64,
+                "nativeImageSha256": "d" * 64,
+                "baselineStatus": 0,
+                "targetStatus": 0,
+                "baselineStdoutSha256": baseline_stdout,
+                "targetStdoutSha256": baseline_stdout,
+                "baselineStderrSha256": baseline_stderr,
+                "targetStderrSha256": baseline_stderr,
+                "statusEqual": True,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+            }
+            comparison_path = root / "behavior-comparison.json"
+            comparison_bytes = (json.dumps(comparison, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            comparison_path.write_bytes(comparison_bytes)
+            (root / "baseline-isolation.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "helperStatus": None,
+                "targetStatus": 7,
+                "targetSignal": None,
+                "effectiveStatus": 7,
+                "stdoutSha256": "e" * 64,
+                "stderrSha256": baseline_stderr,
+            }) + "\n", encoding="utf-8")
+            (root / "behavioral-oracle.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "stage": "behavioral-oracle",
+                "status": "passed",
+                "oracleId": "fixture.process-oracle.v1",
+                "sourceSha256": "a" * 64,
+                "nativeImageSha256": "d" * 64,
+                "comparisonSha256": _sha(comparison_bytes),
+                "baselineStatus": 0,
+                "targetStatus": 0,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+            }) + "\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(SystemExit, "baseline-isolation"):
+                REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                    root,
+                    {"status": "passed"},
+                    target_loader,
+                    "a" * 64,
+                    "d" * 64,
+                    sanitized_streams=True,
+                )
 
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")
@@ -2626,7 +2753,18 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             identity_path = positive / "runtime-identity" / role / "identity.json"
             identity = json.loads(identity_path.read_text(encoding="utf-8"))
             maps_path = positive / identity["maps"]["retainedPath"]
-            maps = maps_path.read_bytes().replace(b"0000000000101000", b"0000000000102000", 1)
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            lines = maps_path.read_text(encoding="ascii").splitlines()
+            for index, line in enumerate(lines):
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[5] == "/evidence/host-context-image-handoff":
+                    start = int(fields[0].split("-", 1)[0], 16)
+                    fields[0] = f"{start:016x}-{start + 2 * page_size:016x}"
+                    lines[index] = " ".join(fields)
+                    break
+            else:
+                raise AssertionError("synthetic helper maps row was not found")
+            maps = ("\n".join(lines) + "\n").encode("ascii")
             maps_path.write_bytes(maps)
             identity["maps"]["sha256"] = _sha(maps)
             _write_json(identity_path, identity)
@@ -2714,13 +2852,19 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             identity_path = positive / "runtime-identity" / role / "identity.json"
             identity = json.loads(identity_path.read_text(encoding="utf-8"))
             maps_path = positive / identity["maps"]["retainedPath"]
-            maps = maps_path.read_bytes().replace(
-                b"0000000000201000 r-xp 00000000 08:01 1002",
-                b"0000000000202000 r-xp 00000000 08:01 1002",
-                1,
-            )
-            if maps == maps_path.read_bytes():
+            page_size = os.sysconf("SC_PAGE_SIZE")
+            mapped_path = identity["libc"]["mappedPath"]
+            lines = maps_path.read_text(encoding="ascii").splitlines()
+            for index, line in enumerate(lines):
+                fields = line.split(None, 5)
+                if len(fields) == 6 and fields[5] == mapped_path:
+                    start = int(fields[0].split("-", 1)[0], 16)
+                    fields[0] = f"{start:016x}-{start + 2 * page_size:016x}"
+                    lines[index] = " ".join(fields)
+                    break
+            else:
                 raise AssertionError("synthetic libc maps row was not found")
+            maps = ("\n".join(lines) + "\n").encode("ascii")
             maps_path.write_bytes(maps)
             identity["maps"]["sha256"] = _sha(maps)
             _write_json(identity_path, identity)

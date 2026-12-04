@@ -8,7 +8,7 @@
   "projects": {
     "gnu-bash": {
       "selectors": [
-        "dynsym:2385"
+        "dynsym:260"
       ],
       "passes": [
         "control-flow-flattening"
@@ -17,7 +17,38 @@
       "memberPath": "bin/bash",
       "archiveSha256": "fdb470b5ec1773b90014138bfc1deda4505c1c23e7f5731e8b527c636ac03385",
       "sourceSha256": "f5918390c5b15392ad8835e8368a79c1ee9937fbb19f2349cccf5d4524183299",
-      "selectionStatus": "selected"
+      "selectionStatus": "selected",
+      "selectorAmendment": {
+        "previousSelector": "dynsym:2385",
+        "previousIdentity": {
+          "table": "dynsym",
+          "index": 2385,
+          "name": "main",
+          "address": "0x32b80",
+          "size": 6268
+        },
+        "previousOutcome": {
+          "classification": "PassUnsupported",
+          "diagnostic": {
+            "code": "ProtectionUnsupportedInstruction",
+            "message": "The selected function has no return instruction in its bounded CFG."
+          }
+        },
+        "investigationSelector": "dynsym:260",
+        "investigationIdentity": {
+          "table": "dynsym",
+          "index": 260,
+          "name": "test_binop",
+          "address": "0x86810",
+          "size": 256
+        },
+        "behaviorProbe": {
+          "name": "test-binop-numeric-greater-than",
+          "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+          "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs."
+        },
+        "reason": "Slice 2 investigation selector added after the original Slice 1 main selector returned PassUnsupported; the original outcome remains recorded above."
+      }
     },
     "caddy": {
       "selectors": [

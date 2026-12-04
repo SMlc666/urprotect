@@ -1,0 +1,296 @@
+"""Unit tests for normalized real-sample end-to-end outcomes."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+RUNNER = ROOT / "scripts/run-real-sample-protection-e2e.py"
+SPEC = importlib.util.spec_from_file_location("real_sample_protection_e2e", RUNNER)
+assert SPEC is not None and SPEC.loader is not None
+E2E = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(E2E)
+
+IDENTITY = {
+    "table": "dynsym",
+    "index": 2385,
+    "name": "main",
+    "address": "0x32b80",
+    "size": 6268,
+}
+SOURCE_SHA256 = "a" * 64
+CANDIDATE_SHA256 = "b" * 64
+
+
+class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_terminal_rejection_is_successful_row_evidence_production(self) -> None:
+        result = {
+            "projectId": "gnu-bash",
+            "tier": "pr",
+            "status": "rejected",
+            "endToEnd": {
+                "status": "rejected",
+                "firstFailure": {"stage": "candidate", "diagnostic": {"code": "PassUnsupported"}},
+            },
+        }
+
+        with patch.object(E2E, "parse_args", return_value=argparse.Namespace()), patch.object(
+            E2E, "run_row", return_value=result
+        ):
+            self.assertEqual(0, E2E.main())
+
+    def test_row_without_terminal_record_remains_a_process_failure(self) -> None:
+        with patch.object(E2E, "parse_args", return_value=argparse.Namespace()), patch.object(
+            E2E, "run_row", side_effect=E2E.RowError("row did not produce a terminal report")
+        ):
+            self.assertEqual(1, E2E.main())
+
+    def test_candidate_failure_projection_preserves_product_classification_and_diagnostic(self) -> None:
+        function = {
+            "outcome": "PassUnsupported",
+            "diagnostics": [{
+                "severity": "Error",
+                "code": "ProtectionUnsupportedInstruction",
+                "message": "The selected function has no return instruction in its bounded CFG.",
+            }],
+        }
+
+        self.assertEqual(
+            {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            },
+            E2E._normalized_producer_outcome(function),
+        )
+
+    def test_row_runner_uses_the_locked_selector_without_a_bash_symbol_guard(self) -> None:
+        source = RUNNER.read_text(encoding="utf-8")
+
+        self.assertIn("selector = selector_values[0]", source)
+        self.assertNotIn('selector != "dynsym:2385"', source)
+
+    def test_gnu_bash_test_binop_probe_is_used_for_baseline_and_target_behavior(self) -> None:
+        policy = json.loads(
+            (ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8")
+        )
+        baseline = ["/bin/bash", "--version"]
+
+        self.assertEqual(
+            ["/bin/bash", "-c", "test 7 -gt 4"],
+            E2E.select_behavior_argv("gnu-bash", "dynsym:260", policy["projects"]["gnu-bash"], baseline),
+        )
+        self.assertEqual(
+            baseline,
+            E2E.select_behavior_argv("gnu-bash", "dynsym:2385", policy["projects"]["gnu-bash"], baseline),
+        )
+
+    def test_row_runner_binds_rehydration_to_the_exact_protected_unit_root(self) -> None:
+        source = RUNNER.read_text(encoding="utf-8")
+        rehydration = (ROOT / "scripts/run-rehydration-e2e.sh").read_text(encoding="utf-8")
+
+        self.assertIn('runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(unit_root)', source)
+        self.assertNotIn('runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(protected_parent)', source)
+        self.assertIn('artifact_root="${PROTECTED_IMAGE_ARTIFACT_ROOT:-', rehydration)
+        self.assertIn('PROTECTED_IMAGE_ARTIFACT_ROOT="$producer_parent"', rehydration)
+
+    @staticmethod
+    def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
+        if len(function_bytes) != 4:
+            raise ValueError("synthetic function must have four bytes")
+        data = bytearray(512)
+        ident = b"\x7fELF\x02\x01\x01" + b"\0" * 9
+        struct.pack_into(
+            "<16sHHIQQQIHHHHHH", data, 0,
+            ident, 3, 183, 1, 0, 0, 192, 0, 64, 0, 0, 64, 5, 4,
+        )
+        data[64:68] = function_bytes
+        data[68:74] = b"\0main\0"
+        struct.pack_into("<IBBHQQ", data, 104, 1, 0x12, 0, 1, 0x1000, 4)
+        names = b"\0.text\0.dynstr\0.dynsym\0.shstrtab\0"
+        data[128 : 128 + len(names)] = names
+        section_headers = [
+            (0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            (1, 1, 6, 0x1000, 64, 4, 0, 0, 4, 0),
+            (7, 3, 0, 0, 68, 6, 0, 0, 1, 0),
+            (15, 11, 0, 0, 80, 48, 2, 1, 8, 24),
+            (23, 3, 0, 0, 128, len(names), 0, 0, 1, 0),
+        ]
+        for index, values in enumerate(section_headers):
+            struct.pack_into("<IIQQQQIIQQ", data, 192 + index * 64, *values)
+        path.write_bytes(data)
+
+    def test_bounded_process_allows_candidate_files_larger_than_output_limit(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-bounded-process-") as directory:
+            root = Path(directory)
+            candidate = root / "candidate.elf"
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "from pathlib import Path; import sys; Path(sys.argv[1]).write_bytes(b'x' * (2 * 1024 * 1024)); print('ok')",
+                    str(candidate),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+            )
+
+            self.assertEqual(0, status)
+            self.assertEqual(2 * 1024 * 1024, candidate.stat().st_size)
+            self.assertEqual("ok\n", stdout_path.read_text(encoding="utf-8"))
+
+    def test_bounded_process_terminates_and_caps_excessive_command_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-bounded-process-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'x' * (2 * 1024 * 1024))"],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+            )
+
+            self.assertEqual(125, status)
+            self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_COMMAND_OUTPUT_BYTES)
+            self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
+    def test_bounded_elf_symbol_reader_extracts_exact_aarch64_function_bytes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-elf-reader-") as directory:
+            original = Path(directory) / "original.elf"
+            candidate = Path(directory) / "candidate.elf"
+            self.write_minimal_aarch64_elf(original, b"\x01\x02\x03\x04")
+            self.write_minimal_aarch64_elf(candidate, b"\x05\x06\x07\x08")
+
+            identity, original_bytes = E2E.elf_function(original, "dynsym", index=1)
+            candidate_identity, candidate_bytes = E2E.elf_function(candidate, "dynsym", name="main")
+
+        self.assertEqual(
+            {"table": "dynsym", "index": 1, "name": "main", "address": "0x1000", "size": 4},
+            identity,
+        )
+        self.assertEqual(identity["name"], candidate_identity["name"])
+        self.assertNotEqual(original_bytes, candidate_bytes)
+
+    def test_empty_command_capture_hashes_as_empty_stream_but_is_not_a_valid_elf(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-empty-capture-") as directory:
+            empty_log = Path(directory) / "protect.stdout"
+            empty_log.write_bytes(b"")
+
+            self.assertEqual(hashlib.sha256(b"").hexdigest(), E2E._hash_log(empty_log))
+            with self.assertRaisesRegex(E2E.RowError, "bounded regular file"):
+                E2E.file_sha256(empty_log)
+
+    def test_successful_validation_is_credited_only_after_all_stages_pass(self) -> None:
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=True,
+            candidate_generated=True,
+            candidate_rejected=False,
+            end_to_end={"status": "passed", "firstFailure": None},
+        )
+
+        self.assertEqual("passed", outcome["validationStatus"])
+        self.assertIsNone(outcome["firstFailure"])
+
+    def test_missing_candidate_retains_candidate_generation_failure_without_credit(self) -> None:
+        failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateUnavailable", "message": "Candidate was not published."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=None,
+            phase1_transformed=False,
+            candidate_generated=False,
+            candidate_rejected=False,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("not-run", outcome["validationStatus"])
+        self.assertEqual("candidate-generation", outcome["firstFailure"]["stage"])
+        self.assertEqual(failure["diagnostic"], outcome["firstFailure"]["diagnostic"])
+
+    def test_published_but_rejected_candidate_is_not_independently_validated(self) -> None:
+        failure = {
+            "stage": "candidate",
+            "diagnostic": {"code": "CandidateRejected", "message": "Candidate was rejected."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=False,
+            candidate_generated=True,
+            candidate_rejected=True,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("not-run", outcome["validationStatus"])
+        self.assertTrue(outcome["rejected"])
+        self.assertEqual("candidate-rejection", outcome["firstFailure"]["stage"])
+
+    def test_later_chain_failure_is_retained_as_validation_failure(self) -> None:
+        failure = {
+            "stage": "baseline-target-behavior",
+            "diagnostic": {"code": "BehaviorMismatch", "message": "Baseline and target behavior differed."},
+        }
+        outcome = E2E.build_function_outcome(
+            IDENTITY,
+            SOURCE_SHA256,
+            candidate_sha256=CANDIDATE_SHA256,
+            phase1_transformed=True,
+            candidate_generated=True,
+            candidate_rejected=False,
+            end_to_end={"status": "rejected", "firstFailure": failure},
+        )
+
+        self.assertEqual("failed", outcome["validationStatus"])
+        self.assertEqual("independent-validation", outcome["firstFailure"]["stage"])
+        self.assertEqual(failure["diagnostic"], outcome["firstFailure"]["diagnostic"])
+
+    def test_row_failure_diagnostic_keeps_safe_reason_and_hides_unsafe_text(self) -> None:
+        safe = E2E.RowError("locked symbol inventory does not bind the acquired input")
+        unsafe = E2E.RowError("failed while reading /tmp/private/sample.bin")
+
+        self.assertEqual(
+            "locked symbol inventory does not bind the acquired input",
+            E2E.safe_failure_message(safe),
+        )
+        self.assertEqual("row validation failed (RowError)", E2E.safe_failure_message(unsafe))
+
+    def test_replay_record_rejects_path_leaks(self) -> None:
+        with self.assertRaisesRegex(ValueError, "sanitized"):
+            E2E.make_replay_record(
+                "urprotect.protect",
+                ["urprotect", "protect", "/tmp/private/input"],
+                1,
+                "c" * 64,
+                "d" * 64,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

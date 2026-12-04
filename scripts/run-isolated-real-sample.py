@@ -23,6 +23,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import secrets
 import selectors
@@ -53,6 +54,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--argv0", default=None)
     parser.add_argument("--dropper", default=None)
     parser.add_argument("--lock", default=None)
+    parser.add_argument(
+        "--write-bind",
+        action="append",
+        nargs=2,
+        metavar=("HOST_DIR", "CONTAINER_DIR"),
+        default=[],
+        help="bind one explicit runner-temporary output directory read-write in the isolated root",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser.parse_args()
 
@@ -173,6 +182,52 @@ def main() -> int:
     if bwrap is None:
         return finish_without_target(arguments, "environment-unavailable: bubblewrap is missing")
 
+    write_bind_arguments: list[str] = []
+    container_directory = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
+    for host_value, container_value in arguments.write_bind:
+        host_path = Path(host_value)
+        try:
+            resolved_host = host_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return finish_without_target(arguments, "environment-unavailable: write-bind host directory is unavailable")
+        if (
+            not host_path.is_absolute()
+            or host_path.is_symlink()
+            or resolved_host != host_path
+            or not resolved_host.is_dir()
+            or not container_directory.fullmatch(container_value)
+            or any(part in {".", ".."} for part in Path(container_value).parts)
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: invalid write-bind host or container directory",
+                helper_status=None,
+                return_status=2,
+            )
+        relative_parts = Path(container_value).parts[1:]
+        current = rootfs
+        create_arguments: list[str] = []
+        for index, part in enumerate(relative_parts, 1):
+            current = current / part
+            if current.is_symlink():
+                return finish_without_target(
+                    arguments,
+                    "usage: invalid write-bind destination type",
+                    helper_status=None,
+                    return_status=2,
+                )
+            if current.exists():
+                if not current.is_dir():
+                    return finish_without_target(
+                        arguments,
+                        "usage: invalid write-bind destination type",
+                        helper_status=None,
+                        return_status=2,
+                    )
+            else:
+                create_arguments.extend(["--dir", "/" + "/".join(relative_parts[:index])])
+        write_bind_arguments.extend([*create_arguments, "--bind", str(resolved_host), container_value])
+
     lock_file = None
     if arguments.lock is not None:
         try:
@@ -228,6 +283,7 @@ def main() -> int:
         "--cap-add", "CAP_SETUID",
         "--ro-bind", str(rootfs), "/",
         "--tmpfs", "/tmp",
+        *write_bind_arguments,
         *dropper_bind,
         "--proc", "/proc",
         "--dev", "/dev",
