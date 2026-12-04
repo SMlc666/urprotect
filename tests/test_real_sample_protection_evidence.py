@@ -770,7 +770,23 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         POLICY_VALIDATOR.validate(policy)
         self.assertEqual({"gnu-bash", "caddy", "alpine-7zip", "nodejs"}, set(policy["projects"]))
-        self.assertEqual("dynsym:2385", policy["projects"]["gnu-bash"]["selectors"][0])
+        self.assertEqual("dynsym:260", policy["projects"]["gnu-bash"]["selectors"][0])
+        bash_amendment = policy["projects"]["gnu-bash"]["selectorAmendment"]
+        self.assertEqual("dynsym:2385", bash_amendment["previousSelector"])
+        self.assertEqual(
+            {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "ProtectionUnsupportedInstruction",
+                    "message": "The selected function has no return instruction in its bounded CFG.",
+                },
+            },
+            bash_amendment["previousOutcome"],
+        )
+        self.assertEqual("dynsym:260", bash_amendment["investigationSelector"])
+        self.assertEqual("test_binop", bash_amendment["investigationIdentity"]["name"])
+        self.assertEqual("0x86810", bash_amendment["investigationIdentity"]["address"])
+        self.assertEqual(256, bash_amendment["investigationIdentity"]["size"])
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
@@ -783,6 +799,13 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
                 policy["projects"]["gnu-bash"]["selectors"] = [selector]
                 with self.assertRaises(SystemExit):
                     POLICY_VALIDATOR.validate(policy)
+
+    def test_bash_slice2_selector_amendment_cannot_rewrite_the_frozen_main_outcome(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        policy["projects"]["gnu-bash"]["selectorAmendment"]["previousSelector"] = "dynsym:260"
+
+        with self.assertRaisesRegex(SystemExit, "Slice 1 selector amendment history"):
+            POLICY_VALIDATOR.validate(policy)
 
     def test_bounded_inventory_reconciles_name_and_table_identity_aliases(self) -> None:
         output = """\

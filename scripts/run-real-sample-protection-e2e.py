@@ -680,9 +680,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         policy_row.get("runtime") != "glibc"
         or policy_row.get("memberPath") != project.get("provenance", {}).get("artifactPath")
         or policy_row.get("archiveSha256") != project.get("provenance", {}).get("archiveSha256")
-        or selector != "dynsym:2385"
     ):
-        raise RowError("first locked glibc candidate does not match the Slice 1 gnu-bash selector")
+        raise RowError("selected glibc candidate does not match the locked gnu-bash policy")
     source_sha256 = policy_row.get("sourceSha256")
     if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
         raise RowError("locked gnu-bash source digest is invalid")

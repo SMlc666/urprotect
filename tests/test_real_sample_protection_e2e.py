@@ -75,6 +75,12 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome(function),
         )
 
+    def test_row_runner_uses_the_locked_selector_without_a_bash_symbol_guard(self) -> None:
+        source = RUNNER.read_text(encoding="utf-8")
+
+        self.assertIn("selector = selector_values[0]", source)
+        self.assertNotIn('selector != "dynsym:2385"', source)
+
     @staticmethod
     def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
         if len(function_bytes) != 4:

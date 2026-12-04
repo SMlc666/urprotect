@@ -22,6 +22,35 @@ PILOT_CANDIDATES = {
     "alpine-7zip": ("usr/bin/7z", "musl"),
     "nodejs": ("data/data/com.termux/files/usr/bin/node", "bionic"),
 }
+BASH_SLICE2_SELECTOR_AMENDMENT = {
+    "previousSelector": "dynsym:2385",
+    "previousIdentity": {
+        "table": "dynsym",
+        "index": 2385,
+        "name": "main",
+        "address": "0x32b80",
+        "size": 6268,
+    },
+    "previousOutcome": {
+        "classification": "PassUnsupported",
+        "diagnostic": {
+            "code": "ProtectionUnsupportedInstruction",
+            "message": "The selected function has no return instruction in its bounded CFG.",
+        },
+    },
+    "investigationSelector": "dynsym:260",
+    "investigationIdentity": {
+        "table": "dynsym",
+        "index": 260,
+        "name": "test_binop",
+        "address": "0x86810",
+        "size": 256,
+    },
+    "reason": (
+        "Slice 2 investigation selector added after the original Slice 1 main selector returned "
+        "PassUnsupported; the original outcome remains recorded above."
+    ),
+}
 
 
 def fail(message: str) -> None:
@@ -136,6 +165,12 @@ def validate(policy: dict) -> None:
             or project_entry.get("passes") != entry.get("passes")
         ):
             fail(f"{project_id}: pilot selector/ineligibility lock differs from candidate metadata")
+    bash_policy = projects.get("gnu-bash", {})
+    if (
+        bash_policy.get("selectors") != [BASH_SLICE2_SELECTOR_AMENDMENT["investigationSelector"]]
+        or bash_policy.get("selectorAmendment") != BASH_SLICE2_SELECTOR_AMENDMENT
+    ):
+        fail("gnu-bash: Slice 1 selector amendment history or Slice 2 investigation selector is invalid")
     fixtures = policy.get("smokeFixtures")
     if not isinstance(fixtures, dict) or not fixtures:
         fail("protection policy must retain an explicit symbolized smoke fixture")
