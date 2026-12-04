@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import shlex
 import subprocess
 import sys
@@ -60,6 +62,271 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             producer.enumerate_registry_products(malformed)
         with self.assertRaisesRegex(SystemExit, "lifecycles"):
             checker.expected_rows(malformed)
+
+    def test_local_exec_host_context_current_thread_uses_its_own_fixture_and_selector(self) -> None:
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+        row_id = "local-exec.host-context-entry.glibc.current-thread"
+        configuration = producer.HOST_CONTEXT_CURRENT_THREAD_MODELS["local-exec"]
+
+        self.assertEqual(configuration["fixture"], producer.TLSLE_FIXTURE)
+        self.assertEqual(configuration["selector"], ("dynsym", "urp_entry"))
+        self.assertNotIn(row_id, producer.REQUIRED_ACCEPTED_ROWS)
+        self.assertNotIn(row_id, checker.ACCEPTED_ROWS)
+        self.assertNotIn(row_id, producer.REQUIRED_PROMOTED_ROWS)
+        self.assertNotIn(row_id, checker.PROMOTED_ROWS)
+
+        wrapper = (ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh").read_text(encoding="utf-8")
+        self.assertIn(
+            "local-exec) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsle-fixture ;;",
+            wrapper,
+        )
+
+    def test_local_exec_host_context_wrong_selector_fails_before_publication(self) -> None:
+        wrapper = ROOT / "scripts/run-tls-host-context-rehydration-e2e.sh"
+        fixture = ROOT / "native/urprotect-runtime/build/host-context-tlsle-fixture.so"
+        if not fixture.is_file():
+            self.skipTest("local-exec TLS fixture has not been built in this test environment")
+
+        with tempfile.TemporaryDirectory(prefix="tls-local-exec-selector-negative-") as temporary:
+            artifact_root = Path(temporary) / "out"
+            environment = os.environ.copy()
+            environment["TLS_EVIDENCE_ARTIFACT_ROOT"] = str(artifact_root)
+            result = subprocess.run(
+                [
+                    "bash", str(wrapper),
+                    "--tier", "release",
+                    "--unit", "local-exec.host-context-entry.glibc.current-thread",
+                    "--model", "local-exec",
+                    "--profile", "host-context-entry",
+                    "--runtime", "glibc",
+                    "--lifecycle", "current-thread",
+                    "--source", str(fixture),
+                    "--function-id", "symtab:0",
+                    "--entry-status", "43",
+                    "--producer-id", "gcc-aarch64-tlsle-fixture",
+                ],
+                cwd=ROOT,
+                env=environment,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("function selector does not belong", result.stderr)
+            self.assertFalse(artifact_root.exists())
+
+    def test_outer_current_thread_models_have_distinct_executables_and_outer_launcher(self) -> None:
+        producer = load_matrix_producer()
+        checker_source = MATRIX_CHECKER.read_text(encoding="utf-8")
+        producer_source = MATRIX_RUNNER.read_text(encoding="utf-8")
+        runner_path = ROOT / "scripts/run-tls-outer-execveat-e2e.sh"
+        row_ids = {
+            f"{model}.outer-execveat.glibc.current-thread"
+            for model in producer.REGISTRY_DIMENSIONS["models"]
+        }
+
+        self.assertEqual(set(producer.REQUIRED_OUTER_CURRENT_THREAD_ROWS), row_ids)
+        self.assertEqual(
+            {
+                model: configuration["fixture"].relative_to(ROOT).as_posix()
+                for model, configuration in producer.OUTER_EXECVEAT_CURRENT_THREAD_MODELS.items()
+            },
+            json.loads(REGISTRY.read_text(encoding="utf-8"))["outerSourceFixtures"],
+        )
+        self.assertEqual(
+            producer.OUTER_PATH_FIXTURE,
+            json.loads(REGISTRY.read_text(encoding="utf-8"))["outerPathFixture"],
+        )
+        fixtures = {
+            configuration["fixture"]
+            for configuration in producer.OUTER_EXECVEAT_CURRENT_THREAD_MODELS.values()
+        }
+        self.assertEqual(len(fixtures), 5)
+        self.assertTrue(all("outer-" in path.name for path in fixtures))
+        self.assertTrue(all(
+            configuration["selector"] == ("dynsym", "urp_entry")
+            for configuration in producer.OUTER_EXECVEAT_CURRENT_THREAD_MODELS.values()
+        ))
+        runner = runner_path.read_text(encoding="utf-8")
+        self.assertIn("--profile outer-execveat", runner)
+        self.assertIn("--path-preserving", runner)
+        self.assertIn("native/urprotect-launcher", runner)
+        self.assertIn("outer-path-preserving", runner)
+        self.assertIn("outer-process-isolation-preflight", runner)
+        self.assertIn("namespace-creation-denied", runner)
+        self.assertIn('environment["URPROTECT_PREBUILT_CLI"] = "1"', producer_source)
+        self.assertIn("if completed.returncode == 75:", producer_source)
+        self.assertIn("check_outer_behavioral_oracle", checker_source)
+
+    @unittest.skipUnless(platform.machine() in {"aarch64", "arm64"}, "outer TLS fixture execution requires native AArch64")
+    def test_outer_tls_executables_report_the_model_value_and_zero_process_status(self) -> None:
+        completed = subprocess.run(
+            ["make", "-C", str(ROOT / "native/urprotect-runtime"), "CC=cc", "tls-outer-fixtures"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+
+        producer = load_matrix_producer()
+        relocations = {
+            "local-exec": "R_AARCH64_TLSLE_",
+            "initial-exec": "R_AARCH64_TLSIE_",
+            "local-dynamic": "R_AARCH64_TLSLD_",
+            "general-dynamic": "R_AARCH64_TLSGD_",
+            "tlsdesc": "R_AARCH64_TLSDESC",
+        }
+        for model in ("local-exec", "initial-exec", "local-dynamic", "general-dynamic", "tlsdesc"):
+            with self.subTest(model=model):
+                executable = ROOT / "native/urprotect-runtime/build" / f"tls-outer-{model}-fixture"
+                result = subprocess.run([str(executable)], capture_output=True)
+                self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+                self.assertEqual(result.stdout, b"TLS:43\n")
+                self.assertEqual(result.stderr, b"")
+                self.assertRegex(
+                    producer.find_symbol_selector(executable, "dynsym", "urp_entry"),
+                    r"^dynsym:[1-9][0-9]*$",
+                )
+                relocation_result = subprocess.run(
+                    ["readelf", "-rW", str(executable)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn(relocations[model], relocation_result.stdout)
+                dynamic = subprocess.run(
+                    ["readelf", "-dW", str(executable)],
+                    check=True,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertIn("libtls-outer-path-provider.so", dynamic.stdout)
+                self.assertIn("RUNPATH", dynamic.stdout)
+
+    def test_outer_oracle_rejects_host_context_handoff_as_its_result(self) -> None:
+        checker = load_matrix_checker()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "handoff.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "stage": "host-context-handoff",
+                "status": "passed",
+            }), encoding="utf-8")
+            row = {
+                "rowId": "initial-exec.outer-execveat.glibc.current-thread",
+                "sourceSha256": "1" * 64,
+                "nativeSha256": "2" * 64,
+                "expectedEntryStatus": 43,
+                "behaviorComparisonSha256": "3" * 64,
+                "behavioralOracleSha256": "4" * 64,
+            }
+            with self.assertRaisesRegex(SystemExit, "HostContext handoff"):
+                checker.check_outer_behavioral_oracle(root, row, {
+                    "handoff.json": root / "handoff.json",
+                })
+
+    def test_outer_environment_unavailability_is_exact_and_remains_open(self) -> None:
+        checker = load_matrix_checker()
+        row_id = "local-exec.outer-execveat.glibc.current-thread"
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            row_root = root / row_id
+            row_root.mkdir(parents=True)
+            stdout_path = row_root / "outer-isolation-probe.stdout"
+            stderr_path = row_root / "outer-isolation-probe.stderr"
+            record_path = row_root / "outer-isolation-probe.json"
+            stdout_path.write_bytes(b"")
+            stderr = b"bwrap: Creating new namespace failed: Operation not permitted\n"
+            stderr_path.write_bytes(stderr)
+            record = {
+                "schemaVersion": 1,
+                "kind": "tls-outer-execveat-environment-probe",
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "stage": "outer-process-isolation-preflight",
+                "status": "environment-unavailable",
+                "failureCode": "namespace-creation-denied",
+                "commandId": "bubblewrap.namespace-probe.v1",
+                "command": [
+                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
+                ],
+                "exitStatus": 1,
+                "stdoutPath": f"{row_id}/outer-isolation-probe.stdout",
+                "stderrPath": f"{row_id}/outer-isolation-probe.stderr",
+                "stdoutSha256": hashlib.sha256(b"").hexdigest(),
+                "stderrSha256": hashlib.sha256(stderr).hexdigest(),
+                "diagnostic": stderr.decode(),
+            }
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            def close_row() -> None:
+                entries = []
+                for path in sorted(row_root.iterdir()):
+                    if path.name == "SHA256SUMS":
+                        continue
+                    entries.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}")
+                (row_root / "SHA256SUMS").write_text("\n".join(entries) + "\n", encoding="utf-8")
+
+            close_row()
+            row = {
+                "rowId": row_id,
+                "model": "local-exec",
+                "profile": "outer-execveat",
+                "runtime": "glibc",
+                "lifecycle": "current-thread",
+                "result": "environment-unavailable",
+                "reason": stderr.decode(),
+                "expectedEntryStatus": None,
+                "protectedSha256": None,
+                "nativeSha256": None,
+                "perThread": "not-run",
+                "zeroFill": "not-run",
+                "firstFailureStage": "environment",
+                "publicationResult": "not-published",
+                "rollbackResult": "not-applicable",
+            }
+            by_name = {
+                "outer-isolation-probe.json": record_path,
+                "outer-isolation-probe.stdout": stdout_path,
+                "outer-isolation-probe.stderr": stderr_path,
+            }
+            checker.check_outer_environment_unavailable(root, row, by_name)
+
+            bad_stderr = b"bwrap: invalid option -- unshare-pid\n"
+            stderr_path.write_bytes(bad_stderr)
+            record["diagnostic"] = bad_stderr.decode()
+            record["stderrSha256"] = hashlib.sha256(bad_stderr).hexdigest()
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            row["reason"] = record["diagnostic"]
+            close_row()
+            with self.assertRaisesRegex(SystemExit, "namespace creation denial"):
+                checker.check_outer_environment_unavailable(root, row, by_name)
+
+    def test_outer_executable_preflight_is_not_host_context_validation_evidence(self) -> None:
+        checker = load_matrix_checker()
+        row = {
+            "rowId": "local-exec.outer-execveat.glibc.current-thread",
+            "model": "local-exec",
+            "sourceFixture": "native/urprotect-runtime/build/tls-outer-local-exec-fixture",
+            "sourceSha256": "a" * 64,
+        }
+        native = {
+            "processStatus": 0,
+            "status": -2,
+            "rowId": row["rowId"],
+            "sourceFixture": row["sourceFixture"],
+            "sourceSha256": row["sourceSha256"],
+            "probeProfile": "host-context-entry",
+            "probeApplicable": False,
+            "probeDisposition": "not-applicable-to-outer-execveat",
+        }
+        checker.check_outer_native_preflight(row, native)
+        native["probeApplicable"] = True
+        with self.assertRaisesRegex(SystemExit, "must not serve as outer-execveat evidence"):
+            checker.check_outer_native_preflight(row, native)
 
     def test_every_outer_worker_row_has_checker_verified_profile_reason_and_evidence(self) -> None:
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
@@ -415,7 +682,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         ):
             self.assertIn(marker, runner if marker != "controlRow" else runner + checker)
         self.assertIn("EXPECTED_ROW_COUNT = 60", checker)
-        self.assertIn("promoted rows drifted", checker)
+        self.assertIn("accepted/S1 environment rows drifted", checker)
         self.assertIn("is not closed", checker)
         self.assertIn("sourceFixture", checker)
         self.assertIn("sourceSha256", checker)
@@ -579,6 +846,8 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         ):
             self.assertIn(marker, workflow)
             self.assertIn(marker, regression)
+        self.assertIn("Build native launcher for path-preserving TLS outer rows", workflow)
+        self.assertIn("TLS_OUTER_NATIVE_LAUNCHER_PATH", workflow)
 
 
 if __name__ == "__main__":

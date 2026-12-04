@@ -39,11 +39,12 @@ case "$runtime" in glibc) ;; *) echo "TLS transformed HostContext evidence requi
 case "$profile" in host-context-entry) ;; *) echo "TLS transformed evidence requires explicit profile host-context-entry" >&2; exit 2 ;; esac
 case "$lifecycle" in current-thread) ;; *) echo "TLS transformed evidence requires explicit lifecycle current-thread" >&2; exit 2 ;; esac
 case "$model" in
+  local-exec) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsle-fixture ;;
   initial-exec) selector_table=symtab; selector_name=urp_tls_read; expected_producer=gcc-c-tls-initial-exec ;;
   local-dynamic) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsld-fixture ;;
   general-dynamic) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsgd-fixture ;;
   tlsdesc) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsdesc-fixture ;;
-  *) echo "TLS transformed evidence requires one of the four promoted models" >&2; exit 2 ;;
+  *) echo "TLS transformed evidence requires a registered glibc current-thread model" >&2; exit 2 ;;
 esac
 [[ "$producer_id" == "$expected_producer" ]] || { echo "producer ID does not belong to TLS model $model" >&2; exit 2; }
 [[ "$expected_entry_status" == 43 ]] || { echo "TLS row expected entry status must be 43" >&2; exit 2; }

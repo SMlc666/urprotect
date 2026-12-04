@@ -87,6 +87,35 @@ public sealed class TlsLocalExecWorkflowTests
                 rehydration.NativeImage.Bytes.AsSpan(checked((int)outputOffset.Value), sizeof(uint))));
         }
     }
+
+    [Fact]
+    [Trait("Category", "TlsLocalExec")]
+    public void SelectedUrpEntryLocalExecFunctionFlowsThroughSnapshotAndRehydration()
+    {
+        var setup = CreateEmission(
+            ElfFixture.TlsLocalExecFunctionPie("urp_entry"),
+            unitId: "tls.local-exec.urp-entry",
+            functionName: "urp_entry");
+        var sourceFile = Assert.IsType<ElfFile>(ElfParser.Parse(setup.Source).File);
+        Assert.Contains(sourceFile.FunctionSymbols, symbol => symbol.Name == "urp_entry");
+
+        var planning = new FunctionProtectionService().Plan(setup.Source, setup.Request);
+        Assert.True(planning.IsSuccess, string.Join(Environment.NewLine, planning.Diagnostics));
+        var snapshot = Assert.IsType<SemanticPlanSnapshot>(planning.Plan!.SemanticSnapshot);
+        var binding = Assert.IsType<SemanticTlsBindingExtension>(Assert.Single(
+            snapshot.Extensions.OfType<SemanticTlsBindingExtension>())).Binding;
+        Assert.Equal(TlsAccessModel.LocalExec, binding.AccessModel);
+
+        var rehydration = GenericRehydrationEngine.Rehydrate(
+            setup.Source,
+            setup.Emission.ArtifactBytes!,
+            setup.RehydrationOptions);
+        Assert.True(rehydration.IsSuccess, string.Join(Environment.NewLine, rehydration.Diagnostics));
+        var outputFile = rehydration.NativeImage!.ParsedImage;
+        Assert.Equal(sourceFile.TlsMetadata.StaticRelocations, outputFile.TlsMetadata.StaticRelocations);
+        Assert.Equal(2, rehydration.NativeImage.LayoutEvidence!.TlsFixups.Count);
+    }
+
     [Fact]
     [Trait("Category", "TlsLocalDynamic")]
     public void SelectedLocalDynamicFunctionFlowsThroughSnapshotSharedLayoutResolverAndModuleOwnerPreservation()
