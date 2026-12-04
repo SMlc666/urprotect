@@ -91,9 +91,20 @@ Current parser coverage includes unknown CIE reference, record overrun, a trunca
 
 **Files:** scripts/run-cfi-host-context-e2e.sh; scripts/check-cfi-evidence.py; tests/test_cfi_evidence.py; fixtures/manifest.json; .github/workflows/ci.yml.
 
-- [ ] Replay runtime.cfi.transformed-backtrace.glibc.host-context-entry in a fresh native AArch64 root before changing schemas or feature status.
-- [ ] Verify the typed C++ token/catch, one cleanup, register-call frame, exact active-FDE post-BLR PC, signal observations, cancellation cleanup, malformed rollback diagnostic, and runtime/toolchain bindings.
-- [ ] Acceptance: the current feature row remains independently checker-valid and its existing bounded artifact is not overwritten or retagged as other runtimes/profiles.
+- [x] Replay runtime.cfi.transformed-backtrace.glibc.host-context-entry in a fresh native AArch64 root before changing schemas or feature status.
+- [x] Verify the typed C++ token/catch, one cleanup, register-call frame, exact active-FDE post-BLR PC, signal observations, cancellation cleanup, malformed rollback diagnostic, and runtime/toolchain bindings.
+- [x] Acceptance: the current feature row remains independently checker-valid and its existing bounded artifact is not overwritten or retagged as other runtimes/profiles.
+
+**Slice 1 verification record (2026-12-04):**
+
+- Replayed on `cnb-dgu-1k902sd4f-001.b1819801-a305-4e0d-9d6e-4992722da783-up7@cnb.space`: native AArch64, 65,536-byte pages, .NET SDK 8.0.424, glibc 2.36. The fresh row root is `.artifacts/cfi/pr/glibc/host-context-entry/runtime.cfi.transformed-backtrace.glibc.host-context-entry`.
+- Baseline and transformed runs both caught the specific C++ type with token `0x4346495f45584331`, one RAII cleanup, register-call attempted and unwound (`attempted=1`, `returned=0`), and nine throw-site frames. The post-BLR return symbol is `0x35fc` in `urp_cfi_invoke_with_registers` (`0x35b0..0x3620`) and is covered by its active FDE (`0x35b8..0x3620`).
+- Both runs observed signal status 42, ten signal frames, `signalFrameObserved=1`, and `signalBoundary=1`. Both reported `cancellationBoundary=1`; the native harness sets this only after successful thread create/join, the pthread cleanup handler ran, and the target did not return.
+- The malformed `.eh_frame` negative failed during `protected-image-producer` with `UnwindMetadataMalformed` at offset 608 (producer exit 4); `publicationComplete=false`, no Protected or Native Image was published, and the loader was not invoked.
+- Runtime/toolchain binding is retained in `cpp-runtime-identity.json` (SHA-256 `0e0b47ee275728d9db20f7cff9ae52ddaaf142217a2d67be1d4c9531538d0a0a`) and `glibc-runtime-identity.json` (identity SHA-256 `039f69d9ca819a4c31ce888f45a13c540430d4fb0fceda52c2bdc76ccefc3b50`). The measured compilers were AArch64 GCC/G++ 12.2.0; libstdc++ and libgcc unwinder identities, hashes, and build IDs are retained with them. Source, Protected Image, and Native Image SHA-256 values are bound in `cfi-behavior.json`.
+- The fresh root's 55-file checksum manifest and 36-file positive-row manifest validated. `check-cfi-evidence.py` and `check-rehydration-evidence.py` both passed against this root. `python3 tests/test_cfi_evidence.py` passed 24 tests; the AArch64 .NET parser/rewriter and ELF layout filter passed 37 tests; the Release CLI build completed with 0 warnings and 0 errors.
+- The row was already registered in the `protection-and-tls` CI lane and its feature audit is included before `ci-quality-gate`; no workflow or fixture-manifest change was needed. The feature status remains `validated`, with no schema change. `.artifacts/cfi/current` was absent in this checkout before and after the replay; it was never targeted. The local manifest artifact gate therefore could not run here because it requires `.artifacts/cfi/current/cpp-runtime-identity.json`; CI runs that gate after its existing producer creates the `current` root.
+- The runner originally failed to create a nested fresh row root because it only made the final directory. Slice 1 adds recursive creation and a regression test for nested roots; the test was observed failing before the fix and passing after it.
 
 ### Slice 2 — Cover actual parser/rewriter rejection families
 
