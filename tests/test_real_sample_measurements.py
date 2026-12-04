@@ -178,6 +178,23 @@ class RealSampleMeasurementTests(unittest.TestCase):
             with self.assertRaisesRegex(MEASUREMENTS.MeasurementError, "symlink"):
                 MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
 
+    def test_finalizer_does_not_follow_a_measurement_path_symlink(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            self._write_terminal_report(sample_root)
+            protected_root.mkdir(parents=True)
+            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+            outside_sentinel = root / "outside-sentinel.json"
+            outside_sentinel.write_text("leave-me-alone\n", encoding="utf-8")
+            (sample_root / "e2e-measurement.json").symlink_to(outside_sentinel)
+
+            with self.assertRaisesRegex(MEASUREMENTS.MeasurementError, "symlink"):
+                MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
+
+            self.assertEqual("leave-me-alone\n", outside_sentinel.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()
