@@ -913,6 +913,31 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
 
+    def test_real_sample_handoff_retention_does_not_dereference_symlinks(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn(
+            'cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"',
+            runner,
+        )
+
+        with tempfile.TemporaryDirectory(prefix="rehydration-handoff-copy-symlink-") as directory:
+            root = Path(directory)
+            secret = root / "outside-secret"
+            secret.write_text("must not be copied through a link\n", encoding="utf-8")
+            source = root / "target.stdout"
+            source.symlink_to(secret)
+            destination = root / "retained-target.stdout"
+
+            result = subprocess.run(
+                ["cp", "--no-dereference", "--", str(source), str(destination)],
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(0, result.returncode, result.stderr.decode(errors="replace"))
+            self.assertTrue(destination.is_symlink())
+            self.assertEqual(str(secret), os.readlink(destination))
+
     def test_producer_v2_stage_reconciles_function_and_pass_coverage(self) -> None:
         unit = "producer-stage-coverage-test"
 

@@ -690,7 +690,7 @@ else
         "$helper_status" "$work_root/handoff.stdout" "$work_root/handoff.stderr"
       for evidence_name in handoff.json target.stdout target.stderr; do
         if [[ -f "$target_evidence_root/$evidence_name" ]]; then
-          cp -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
+          cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
         fi
       done
       [[ -f "$artifact_root/handoff.stdout" ]] || : > "$artifact_root/handoff.stdout"
