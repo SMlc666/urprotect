@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import struct
@@ -573,6 +574,52 @@ class CfiEvidenceTests(unittest.TestCase):
 
     def test_normal_target_return_is_rejected_after_manifest_refresh(self) -> None:
         self.assert_semantic_mutation_rejected("cppTargetNormalReturned", 1, "normal-return")
+
+
+class CfiRunnerArtifactRootTests(unittest.TestCase):
+    def test_runner_creates_nested_fresh_artifact_root(self) -> None:
+        artifact_base = ROOT / ".artifacts" / "cfi"
+        artifact_base.mkdir(parents=True, exist_ok=True)
+
+        with tempfile.TemporaryDirectory(prefix="cfi-runner-root-", dir=artifact_base) as directory:
+            artifact_root = Path(directory) / "pr" / "glibc" / "host-context-entry"
+            fake_bin = Path(directory) / "fake-bin"
+            fake_bin.mkdir()
+            commands = {
+                "uname": "#!/bin/sh\nprintf 'aarch64\\n'\n",
+                "cfi-fake-cc": "#!/bin/sh\nexit 0\n",
+                "cfi-fake-cxx": "#!/bin/sh\nexit 0\n",
+                "make": "#!/bin/sh\nexit 91\n",
+            }
+            for name, contents in commands.items():
+                command = fake_bin / name
+                command.write_text(contents, encoding="utf-8")
+                command.chmod(0o755)
+
+            environment = os.environ.copy()
+            environment["PATH"] = f"{fake_bin}{os.pathsep}{environment['PATH']}"
+            environment["CC"] = "cfi-fake-cc"
+            environment["CXX"] = "cfi-fake-cxx"
+            result = subprocess.run(
+                [
+                    "bash",
+                    str(ROOT / "scripts" / "run-cfi-host-context-e2e.sh"),
+                    "--tier",
+                    "pr",
+                    "--artifact-root",
+                    str(artifact_root),
+                ],
+                cwd=ROOT,
+                env=environment,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertTrue(artifact_root.is_dir(), result.stdout + result.stderr)
+            self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+            self.assertTrue((artifact_root / "native-build.stdout").is_file())
+            self.assertTrue((artifact_root / "native-build.stderr").is_file())
 
 
 if __name__ == "__main__":
