@@ -266,6 +266,8 @@ jobs:
       # Additive producer evidence only: this stage is not a strict compatibility claim.
       - name: Test
         run: dotnet test UrProtect.sln --configuration Release --no-build --logger trx --collect:"XPlat Code Coverage"
+      - name: Run CFI evidence contract tests
+        run: python3 tests/test_cfi_evidence.py
       - name: Check coverage floor
         run: python3 scripts/check-coverage.py
       - name: Verify Push/PR dedup policy regressions
