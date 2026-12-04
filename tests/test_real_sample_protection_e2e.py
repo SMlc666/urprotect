@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 from pathlib import Path
 import struct
@@ -113,6 +114,15 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         )
         self.assertEqual(identity["name"], candidate_identity["name"])
         self.assertNotEqual(original_bytes, candidate_bytes)
+
+    def test_empty_command_capture_hashes_as_empty_stream_but_is_not_a_valid_elf(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-empty-capture-") as directory:
+            empty_log = Path(directory) / "protect.stdout"
+            empty_log.write_bytes(b"")
+
+            self.assertEqual(hashlib.sha256(b"").hexdigest(), E2E._hash_log(empty_log))
+            with self.assertRaisesRegex(E2E.RowError, "bounded regular file"):
+                E2E.file_sha256(empty_log)
 
     def test_successful_validation_is_credited_only_after_all_stages_pass(self) -> None:
         outcome = E2E.build_function_outcome(

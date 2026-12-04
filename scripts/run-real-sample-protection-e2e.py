@@ -73,18 +73,30 @@ def load_json(path: Path, label: str) -> Any:
         raise RowError(f"{label} is missing or malformed") from error
 
 
-def regular_file(path: Path, label: str, *, maximum: int = MAX_ELF_BYTES) -> os.stat_result:
+def regular_file(
+    path: Path,
+    label: str,
+    *,
+    maximum: int = MAX_ELF_BYTES,
+    allow_empty: bool = False,
+) -> os.stat_result:
     try:
         metadata = path.lstat()
     except OSError as error:
         raise RowError(f"{label} is unavailable") from error
-    if path.is_symlink() or not path.is_file() or metadata.st_size <= 0 or metadata.st_size > maximum:
+    if (
+        path.is_symlink()
+        or not path.is_file()
+        or metadata.st_size < 0
+        or (metadata.st_size == 0 and not allow_empty)
+        or metadata.st_size > maximum
+    ):
         raise RowError(f"{label} is not a bounded regular file")
     return metadata
 
 
-def file_sha256(path: Path, *, maximum: int = MAX_ELF_BYTES) -> str:
-    before = regular_file(path, str(path), maximum=maximum)
+def file_sha256(path: Path, *, maximum: int = MAX_ELF_BYTES, allow_empty: bool = False) -> str:
+    before = regular_file(path, str(path), maximum=maximum, allow_empty=allow_empty)
     flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
     descriptor = os.open(path, flags)
     try:
@@ -449,7 +461,7 @@ def _bounded_process(
 def _hash_log(path: Path) -> str:
     if not path.exists():
         return hashlib.sha256(b"").hexdigest()
-    return file_sha256(path, maximum=MAX_COMMAND_OUTPUT_BYTES)
+    return file_sha256(path, maximum=MAX_COMMAND_OUTPUT_BYTES, allow_empty=True)
 
 
 def _load_runtime_replay(root: Path, name: str, expected_command: str) -> dict[str, Any] | None:
