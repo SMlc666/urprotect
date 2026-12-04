@@ -848,9 +848,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 raise RowError("locked baseline argv is missing for gnu-bash")
             baseline_command = select_behavior_argv(project_id, selector, policy_row, baseline_command)
             argv_json = json.dumps(baseline_command, separators=(",", ":"))
-            protected_parent = unit_root.parent
             runner_env = _tool_environment()
-            runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(protected_parent)
+            runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(unit_root)
             runner_env["URPROTECT_PREBUILT_CLI"] = "1"
             runner_status = _bounded_process(
                 [

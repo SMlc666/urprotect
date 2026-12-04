@@ -97,6 +97,15 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E.select_behavior_argv("gnu-bash", "dynsym:2385", policy["projects"]["gnu-bash"], baseline),
         )
 
+    def test_row_runner_binds_rehydration_to_the_exact_protected_unit_root(self) -> None:
+        source = RUNNER.read_text(encoding="utf-8")
+        rehydration = (ROOT / "scripts/run-rehydration-e2e.sh").read_text(encoding="utf-8")
+
+        self.assertIn('runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(unit_root)', source)
+        self.assertNotIn('runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(protected_parent)', source)
+        self.assertIn('artifact_root="${PROTECTED_IMAGE_ARTIFACT_ROOT:-', rehydration)
+        self.assertIn('PROTECTED_IMAGE_ARTIFACT_ROOT="$producer_parent"', rehydration)
+
     @staticmethod
     def write_minimal_aarch64_elf(path: Path, function_bytes: bytes) -> None:
         if len(function_bytes) != 4:
