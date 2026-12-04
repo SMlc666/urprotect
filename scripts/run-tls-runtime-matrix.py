@@ -474,6 +474,47 @@ def finalize_outer_row(row_root: Path, row_id: str) -> None:
     (row_root / "SHA256SUMS").write_text("\n".join(entries) + "\n", encoding="utf-8")
 
 
+def classify_outer_probe_result(
+    runner_status: int,
+    probe: dict[str, Any],
+    stdout: bytes,
+    stderr: bytes,
+) -> str:
+    expected_denial = b"bwrap: Creating new namespace failed: Operation not permitted\n"
+    streams_bound = (
+        probe.get("stdoutSha256") == hashlib.sha256(stdout).hexdigest()
+        and probe.get("stderrSha256") == hashlib.sha256(stderr).hexdigest()
+        and probe.get("diagnostic") == stderr.decode("utf-8", errors="replace")
+    )
+    if (
+        runner_status == 75
+        and probe.get("status") == "environment-unavailable"
+        and probe.get("failureCode") == "namespace-creation-denied"
+        and type(probe.get("exitStatus")) is int
+        and probe.get("exitStatus") == 1
+        and streams_bound
+        and stdout == b""
+        and stderr == expected_denial
+    ):
+        return "environment-unavailable"
+    if (
+        runner_status == 0
+        and probe.get("status") == "passed"
+        and probe.get("failureCode") is None
+        and type(probe.get("exitStatus")) is int
+        and probe.get("exitStatus") == 0
+        and streams_bound
+        and stdout == b""
+        and stderr == b""
+    ):
+        return "available"
+    if runner_status == 75:
+        fail("outer TLS unavailable sentinel lacks an exact namespace creation denial")
+    if runner_status == 0:
+        fail("outer TLS successful runner lacks a passing probe")
+    fail(f"outer TLS runner returned unexpected outer runner status {runner_status}")
+
+
 def run_outer_evidence(
     *,
     artifact_root: Path,
@@ -542,16 +583,29 @@ def run_outer_evidence(
     row_root = artifact_root / row_id
     (row_root / "outer-runner.stdout").write_text(completed.stdout, encoding="utf-8")
     (row_root / "outer-runner.stderr").write_text(completed.stderr, encoding="utf-8")
-    if completed.returncode == 75:
-        probe_path = row_root / "outer-isolation-probe.json"
-        if not probe_path.is_file():
-            fail(f"outer TLS row {row_id} reported environment-unavailable without its exact probe record")
-        probe = json.loads(probe_path.read_text(encoding="utf-8"))
-        if probe.get("status") != "environment-unavailable":
-            fail(f"outer TLS row {row_id} returned the environment sentinel without an unavailable probe")
+    if completed.returncode not in {0, 75}:
+        fail(
+            f"native glibc outer TLS row {row_id} failed (exit {completed.returncode}); "
+            f"retained diagnostics: {row_root}; " + completed.stdout[-2048:] + completed.stderr[-2048:]
+        )
+    probe_path = row_root / "outer-isolation-probe.json"
+    if not probe_path.is_file():
+        fail(f"outer TLS row {row_id} completed without its isolation probe record")
+    probe = json.loads(probe_path.read_text(encoding="utf-8"))
+    probe_stdout_path = row_root / "outer-isolation-probe.stdout"
+    probe_stderr_path = row_root / "outer-isolation-probe.stderr"
+    if not probe_stdout_path.is_file() or not probe_stderr_path.is_file():
+        fail(f"outer TLS row {row_id} completed without its isolation probe streams")
+    probe_disposition = classify_outer_probe_result(
+        completed.returncode,
+        probe,
+        probe_stdout_path.read_bytes(),
+        probe_stderr_path.read_bytes(),
+    )
+    if probe_disposition == "environment-unavailable":
         row.update({
             "result": "environment-unavailable",
-            "reason": probe.get("diagnostic") or "bubblewrap is missing",
+            "reason": probe["diagnostic"],
             "managedStatus": "semantic-gate-passed",
             "loaderStatus": "environment-unavailable",
             "expectedEntryStatus": None,
@@ -575,11 +629,6 @@ def run_outer_evidence(
         })
         finalize_outer_row(row_root, row_id)
         return row
-    if completed.returncode != 0:
-        fail(
-            f"native glibc outer TLS row {row_id} failed (exit {completed.returncode}); "
-            f"retained diagnostics: {row_root}; " + completed.stdout[-2048:] + completed.stderr[-2048:]
-        )
     for artifact_name in ("protected-image.bin", "native-image.bin", "pt-tls-template.bin"):
         if artifact_name == "pt-tls-template.bin":
             continue

@@ -561,11 +561,12 @@ def check_outer_process_isolation_probe(
         if record["failureCode"] is not None or record["exitStatus"] != 0 or stdout or stderr:
             fail(f"{row_id}: successful outer process isolation probe has a failure observation")
         return
+    exact_denial = b"bwrap: Creating new namespace failed: Operation not permitted\n"
     if (
         record.get("failureCode") != "namespace-creation-denied"
-        or record["exitStatus"] == 0
-        or b"Creating new namespace failed" not in stderr
-        or b"Operation not permitted" not in stderr
+        or record["exitStatus"] != 1
+        or stdout != b""
+        or stderr != exact_denial
     ):
         fail(f"{row_id}: environment-unavailable probe lacks an exact namespace creation denial")
 

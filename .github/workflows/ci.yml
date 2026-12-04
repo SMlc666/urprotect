@@ -428,6 +428,15 @@ jobs:
           python3 scripts/check-tls-prerequisite-evidence.py \
             ".artifacts/tls-prerequisites/${tier}"
 
+      - name: Install bubblewrap for outer TLS preflight
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends bubblewrap
+          {
+            echo "bubblewrap=$(bwrap --version)"
+            dpkg-query -W -f='bubblewrap_package=${Version}\n' bubblewrap
+          } | tee -a .artifacts/environment/protection-and-tls.txt
+
       - name: Build native launcher for path-preserving TLS outer rows
         run: |
           make -C native/urprotect-launcher \

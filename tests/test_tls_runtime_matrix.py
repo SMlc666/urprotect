@@ -63,6 +63,44 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "lifecycles"):
             checker.expected_rows(malformed)
 
+    def test_outer_probe_classification_separates_denial_from_availability(self) -> None:
+        producer = load_matrix_producer()
+        denied_stderr = b"bwrap: Creating new namespace failed: Operation not permitted\n"
+        empty_stdout = b""
+
+        def probe(status: str, failure: str | None, exit_status: int, stderr: bytes) -> dict[str, object]:
+            return {
+                "status": status,
+                "failureCode": failure,
+                "exitStatus": exit_status,
+                "stdoutSha256": hashlib.sha256(empty_stdout).hexdigest(),
+                "stderrSha256": hashlib.sha256(stderr).hexdigest(),
+                "diagnostic": stderr.decode("utf-8"),
+            }
+
+        classify = producer.classify_outer_probe_result
+        denied = probe("environment-unavailable", "namespace-creation-denied", 1, denied_stderr)
+        self.assertEqual(classify(75, denied, empty_stdout, denied_stderr), "environment-unavailable")
+
+        available = probe("passed", None, 0, b"")
+        self.assertEqual(classify(0, available, empty_stdout, b""), "available")
+
+        missing = probe("failed", "bubblewrap-missing", 127, b"bubblewrap is missing\n")
+        with self.assertRaisesRegex(SystemExit, "exact namespace creation denial"):
+            classify(75, missing, empty_stdout, b"bubblewrap is missing\n")
+        with self.assertRaisesRegex(SystemExit, "successful runner lacks a passing probe"):
+            classify(0, denied, empty_stdout, denied_stderr)
+        with self.assertRaisesRegex(SystemExit, "unexpected outer runner status"):
+            classify(1, missing, empty_stdout, b"bubblewrap is missing\n")
+
+    def test_protection_tls_ci_installs_bubblewrap_before_the_outer_matrix(self) -> None:
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        install = "Install bubblewrap for outer TLS preflight"
+        matrix = "Run independent transformed TLS runtime matrix"
+        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap", workflow)
+        self.assertIn("bwrap --version", workflow)
+        self.assertLess(workflow.index(install), workflow.index(matrix))
+
     def test_local_exec_host_context_current_thread_uses_its_own_fixture_and_selector(self) -> None:
         producer = load_matrix_producer()
         checker = load_matrix_checker()
@@ -230,7 +268,11 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn("outer-process-isolation-preflight", runner)
         self.assertIn("namespace-creation-denied", runner)
         self.assertIn('environment["URPROTECT_PREBUILT_CLI"] = "1"', producer_source)
-        self.assertIn("if completed.returncode == 75:", producer_source)
+        self.assertIn("classify_outer_probe_result(", producer_source)
+        self.assertIn('if probe_disposition == "environment-unavailable":', producer_source)
+        self.assertIn("if completed.returncode not in {0, 75}:", producer_source)
+        self.assertIn('"outer-behavioral-oracle.json"', producer_source)
+        self.assertIn("children/nearest-negative/real-sample.", producer_source)
         self.assertIn("check_outer_behavioral_oracle", checker_source)
         self.assertIn("outer-profile-invocation.json", runner)
         self.assertIn("check_outer_profile_invocation", checker_source)
@@ -422,6 +464,32 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     checker.check_outer_environment_unavailable(root, row, by_name)
 
             stderr_path.write_bytes(stderr)
+            record["diagnostic"] = stderr.decode()
+            record["stderrSha256"] = hashlib.sha256(stderr).hexdigest()
+            record["exitStatus"] = 127
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            row["reason"] = record["diagnostic"]
+            close_row()
+            with mock.patch.object(checker.subprocess, "run", return_value=readelf):
+                with self.assertRaisesRegex(SystemExit, "namespace creation denial"):
+                    checker.check_outer_environment_unavailable(root, row, by_name)
+
+            missing_stderr = b"bubblewrap is missing\n"
+            stderr_path.write_bytes(missing_stderr)
+            record["failureCode"] = "bubblewrap-missing"
+            record["exitStatus"] = 127
+            record["diagnostic"] = missing_stderr.decode()
+            record["stderrSha256"] = hashlib.sha256(missing_stderr).hexdigest()
+            record_path.write_text(json.dumps(record), encoding="utf-8")
+            row["reason"] = record["diagnostic"]
+            close_row()
+            with mock.patch.object(checker.subprocess, "run", return_value=readelf):
+                with self.assertRaisesRegex(SystemExit, "namespace creation denial"):
+                    checker.check_outer_environment_unavailable(root, row, by_name)
+
+            stderr_path.write_bytes(stderr)
+            record["failureCode"] = "namespace-creation-denied"
+            record["exitStatus"] = 1
             record["diagnostic"] = stderr.decode()
             record["stderrSha256"] = hashlib.sha256(stderr).hexdigest()
             record_path.write_text(json.dumps(record), encoding="utf-8")

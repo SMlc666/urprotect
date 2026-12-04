@@ -119,7 +119,9 @@ else
   probe_status=$?
   set -e
   if [[ "$probe_status" -ne 0 ]]; then
-    if grep -Fq 'Creating new namespace failed: Operation not permitted' "$probe_stderr"; then
+    if [[ "$probe_status" -eq 1 && ! -s "$probe_stdout" ]] \
+      && printf '%s\n' 'bwrap: Creating new namespace failed: Operation not permitted' \
+        | cmp -s - "$probe_stderr"; then
       probe_failure_code='namespace-creation-denied'
     else
       probe_failure_code='unexpected-probe-failure'
@@ -132,7 +134,7 @@ output,unit,model,status,failure_code,*command=sys.argv[1:]
 root=pathlib.Path(output).parent
 stdout=root/"outer-isolation-probe.stdout"; stderr=root/"outer-isolation-probe.stderr"
 stdout_data=stdout.read_bytes(); stderr_data=stderr.read_bytes()
-unavailable=failure_code in {"bubblewrap-missing","namespace-creation-denied"}
+unavailable=failure_code == "namespace-creation-denied"
 record={
   "schemaVersion":1,"kind":"tls-outer-execveat-environment-probe","rowId":unit,
   "model":model,"profile":"outer-execveat","runtime":"glibc","lifecycle":"current-thread",
@@ -149,9 +151,13 @@ record={
 pathlib.Path(output).write_text(json.dumps(record,indent=2,sort_keys=True)+"\n",encoding="utf-8")
 PY
 if [[ "$probe_status" -ne 0 ]]; then
-  if [[ "$probe_failure_code" == 'namespace-creation-denied' || "$probe_failure_code" == 'bubblewrap-missing' ]]; then
+  if [[ "$probe_failure_code" == 'namespace-creation-denied' ]]; then
     echo "environment-unavailable: outer process isolation preflight: $(cat "$probe_stderr")" >&2
     exit 75
+  fi
+  if [[ "$probe_failure_code" == 'bubblewrap-missing' ]]; then
+    echo 'outer process isolation preflight cannot run because bubblewrap is missing' >&2
+    exit 1
   fi
   echo "outer process isolation preflight failed unexpectedly (status $probe_status)" >&2
   exit 1
