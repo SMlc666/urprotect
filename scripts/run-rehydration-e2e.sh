@@ -129,6 +129,15 @@ retain_isolation_helper_diagnostic() {
     --isolation-stdout "$isolation_stdout_path" --isolation-stderr "$isolation_stderr_path"
 }
 
+close_manifest() {
+  (
+    cd "$artifact_root"
+    find . -type f ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.tmp' -printf '%P\n' \
+      | LC_ALL=C sort \
+      | while IFS= read -r path; do sha256sum "$path"; done
+  ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
+}
+
 real_sample_sanitize() {
   [[ -n "$real_sample_input" ]] || return 0
   rm -f -- "$source_path"
@@ -326,14 +335,6 @@ if not (root / "benchmark.json").is_file():
     "maxRssBytes": None, "targetStatus": None, "firstFailureStage": stage,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-}
-close_manifest() {
-  (
-    cd "$artifact_root"
-    find . -type f ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.tmp' -printf '%P\n' \
-      | LC_ALL=C sort \
-      | while IFS= read -r path; do sha256sum "$path"; done
-  ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
 }
 write_real_sample_replay() {
   local path="$1" command_id="$2" argv_json="$3" status="$4" stdout_file="$5" stderr_file="$6"

@@ -396,6 +396,13 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn("host-context-entry", self.runner)
         self.assertIn("execveat", self.runner)
 
+    def test_real_sample_exit_cleanup_defines_manifest_closer_before_prerequisite_guard(self) -> None:
+        definition = self.runner.index("\nclose_manifest() {")
+        sanitizer = self.runner.index("\nreal_sample_sanitize() {")
+        prerequisite_guard = self.runner.index("if ! command -v musl-gcc")
+        self.assertLess(definition, sanitizer)
+        self.assertLess(definition, prerequisite_guard)
+
     def test_workflow_runs_the_managed_tls_initial_exec_evidence_lane(self) -> None:
         self.assertIn("run-tls-host-context-rehydration-e2e.sh", self.workflow)
         self.assertIn("tls.initial-exec.glibc.host-context-entry", self.workflow)
