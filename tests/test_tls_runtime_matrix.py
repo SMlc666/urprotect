@@ -752,10 +752,18 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn("outer-profile-invocation.json", runner)
         self.assertIn("check_outer_profile_invocation", checker_source)
 
+    def test_outer_tlsdesc_build_reserves_and_patches_loader_tags(self) -> None:
+        makefile = (ROOT / "native/urprotect-runtime/Makefile").read_text(encoding="utf-8")
+        target = makefile.split("$(BUILD_DIR)/tls-outer-tlsdesc-fixture:", 1)[1].split(
+            "$(TLS_OUTER_DESC_ENTRY_OBJECT):", 1
+        )[0]
+        self.assertIn("--spare-dynamic-tags=2", target)
+        self.assertIn("patch_tlsdesc_dynamic_tags.py", target)
+
     @unittest.skipUnless(platform.machine() in {"aarch64", "arm64"}, "outer TLS fixture execution requires native AArch64")
     def test_outer_tls_executables_report_the_model_value_and_zero_process_status(self) -> None:
         completed = subprocess.run(
-            ["make", "-C", str(ROOT / "native/urprotect-runtime"), "CC=cc", "tls-outer-fixtures"],
+            ["make", "-B", "-C", str(ROOT / "native/urprotect-runtime"), "CC=cc", "tls-outer-fixtures"],
             cwd=ROOT,
             text=True,
             capture_output=True,

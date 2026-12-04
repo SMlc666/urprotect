@@ -430,9 +430,10 @@ $(BUILD_DIR)/tls-outer-general-dynamic-fixture: tls_outer_executable.c $(TLS_OUT
 	@mkdir -p "$(BUILD_DIR)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_GD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
 
-$(BUILD_DIR)/tls-outer-tlsdesc-fixture: tls_outer_executable.c $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+$(BUILD_DIR)/tls-outer-tlsdesc-fixture: tls_outer_executable.c $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER) patch_tlsdesc_dynamic_tags.py
 	@mkdir -p "$(BUILD_DIR)"
-	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_TLSDESC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_TLSDESC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none,--spare-dynamic-tags=2 -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+	$(PYTHON) patch_tlsdesc_dynamic_tags.py "$@"
 
 $(TLS_OUTER_LD_ENTRY_OBJECT): tls_outer_local_dynamic_entry.S
 	@mkdir -p "$(BUILD_DIR)"
