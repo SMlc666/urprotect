@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,32 @@ HELPER = ROOT / "scripts/run-isolated-real-sample.py"
 
 
 class IsolatedRealSampleTests(unittest.TestCase):
+    def compile_dropper(self, directory: Path) -> Path:
+        compiler = shutil.which("cc")
+        if compiler is None:
+            self.skipTest("a C compiler is required for the isolation dropper contract")
+        executable = directory / "dropper"
+        compiled = subprocess.run(
+            [
+                compiler,
+                "-std=c11",
+                "-O2",
+                "-Wall",
+                "-Wextra",
+                "-Werror",
+                "-Wshadow",
+                "-Wconversion",
+                str(ROOT / "scripts/isolation-dropper.c"),
+                "-o",
+                str(executable),
+            ],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(compiled.returncode, 0, compiled.stdout + compiled.stderr)
+        return executable
+
     def run_helper(
         self,
         bwrap_body: str,
@@ -21,8 +48,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
         timeout: int = 1,
         *,
         dropper: bool = False,
-        fake_sudo: bool = False,
         write_bind: tuple[Path, str] | None = None,
+        preserve_root_identity: bool = False,
     ) -> tuple[subprocess.CompletedProcess[str], float]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -30,10 +57,38 @@ class IsolatedRealSampleTests(unittest.TestCase):
             fake_bin = root / "bin"
             fake_bin.mkdir()
             bwrap = fake_bin / "bwrap"
-            bwrap.write_text("#!/bin/sh\n" + bwrap_body + "\n", encoding="utf-8")
+            bwrap_arguments = root / "bwrap.arguments"
+            bwrap.write_text(
+                "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$FAKE_BWRAP_ARGUMENTS\"\n" + bwrap_body + "\n",
+                encoding="utf-8",
+            )
             bwrap.chmod(0o755)
+            sudo_arguments = root / "sudo.arguments"
+            sudo = fake_bin / "sudo"
+            sudo.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\0' \"$@\" > \"$FAKE_SUDO_ARGUMENTS\"\n"
+                "[ \"$1\" = -n ] || exit 97\n"
+                "shift\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            sudo.chmod(0o755)
+            setpriv_arguments = root / "setpriv.arguments"
+            setpriv = fake_bin / "setpriv"
+            setpriv.write_text(
+                "#!/bin/sh\n"
+                "printf '%s\\0' \"$@\" > \"$FAKE_SETPRIV_ARGUMENTS\"\n"
+                "while [ \"$#\" -gt 0 ] && [ \"$1\" != -- ]; do shift; done\n"
+                "[ \"$#\" -gt 0 ] || exit 98\n"
+                "shift\n"
+                "exec \"$@\"\n",
+                encoding="utf-8",
+            )
+            setpriv.chmod(0o755)
             rootfs = root / "rootfs"
             rootfs.mkdir()
+            self.rootfs = rootfs
             stdout = root / "stdout"
             stderr = root / "stderr"
             result_json = root / "result.json"
@@ -48,36 +103,27 @@ class IsolatedRealSampleTests(unittest.TestCase):
                     encoding="utf-8",
                 )
                 dropper_path.chmod(0o755)
-            sudo_log = root / "sudo.log"
-            if fake_sudo:
-                sudo_path = fake_bin / "sudo"
-                sudo_path.write_text(
-                    "#!/bin/sh\n"
-                    "[ \"$1\" = -n ] && shift\n"
-                    "exec 3>&-\n"
-                    "printf '%s\\n' \"$*\" > \"$FAKE_SUDO_LOG\"\n"
-                    "exec \"$@\"\n",
-                    encoding="utf-8",
-                )
-                sudo_path.chmod(0o755)
             environment = os.environ.copy()
             environment["PATH"] = f"{fake_bin}:{environment.get('PATH', '')}"
             environment["FAKE_ROOTFS_PATH"] = str(rootfs)
-            if fake_sudo:
-                environment["FAKE_SUDO_LOG"] = str(sudo_log)
+            environment["FAKE_BWRAP_ARGUMENTS"] = str(bwrap_arguments)
+            environment["FAKE_SUDO_ARGUMENTS"] = str(sudo_arguments)
+            environment["FAKE_SETPRIV_ARGUMENTS"] = str(setpriv_arguments)
             started = time.monotonic()
             helper_command = ["python3", str(HELPER)]
-            if fake_sudo:
-                force_sudo = root / "force-sudo.py"
-                force_sudo.write_text(
+            if os.geteuid() == 0 and not preserve_root_identity:
+                force_unprivileged = root / "force-unprivileged.py"
+                force_unprivileged.write_text(
                     "import os, runpy, sys\n"
                     f"sys.path.insert(0, {str(HELPER.parent)!r})\n"
                     "os.geteuid = lambda: 1000\n"
+                    "os.getuid = lambda: 1000\n"
+                    "os.getgid = lambda: 1000\n"
                     f"runpy.run_path({str(HELPER)!r}, run_name='__main__')\n",
                     encoding="utf-8",
                 )
-                force_sudo.chmod(0o755)
-                helper_command = ["python3", str(force_sudo)]
+                force_unprivileged.chmod(0o755)
+                helper_command = ["python3", str(force_unprivileged)]
 
             completed = subprocess.run(
                 [
@@ -117,9 +163,107 @@ class IsolatedRealSampleTests(unittest.TestCase):
                 if result_json.exists()
                 else None
             )
-            self.sudo_was_used = sudo_log.exists()
-            self.sudo_arguments = sudo_log.read_text(encoding="utf-8") if sudo_log.exists() else ""
+            self.bwrap_arguments = (
+                bwrap_arguments.read_bytes().decode("utf-8").split("\0")[:-1]
+                if bwrap_arguments.exists()
+                else []
+            )
+            self.sudo_arguments = (
+                sudo_arguments.read_bytes().decode("utf-8").split("\0")[:-1]
+                if sudo_arguments.exists()
+                else []
+            )
+            self.setpriv_arguments = (
+                setpriv_arguments.read_bytes().decode("utf-8").split("\0")[:-1]
+                if setpriv_arguments.exists()
+                else []
+            )
             return completed, elapsed
+
+    @unittest.skipUnless(os.geteuid() == 0, "root caller guard is exercised only in root-run test environments")
+    def test_privileged_caller_is_rejected_before_bubblewrap(self) -> None:
+        result, _ = self.run_helper(
+            'exit 99',
+            ["/bin/true"],
+            dropper=True,
+            preserve_root_identity=True,
+        )
+        self.assertEqual(result.returncode, 125)
+        self.assertIn("requires an unprivileged caller", result.stderr)
+        self.assertEqual(self.bwrap_arguments, [])
+        self.assertEqual(self.sudo_arguments, [])
+        self.assertFalse(self.helper_result["attempted"])
+
+    def test_compiled_dropper_rejects_a_caller_without_the_sandbox_identity(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolation-dropper-identity-") as directory:
+            executable = self.compile_dropper(Path(directory))
+            environment = os.environ.copy()
+            environment.update({
+                "URP_EXPECTED_PARENT_UID": "1000",
+                "URP_EXPECTED_PARENT_GID": "1000",
+                "URP_READY_TOKEN": "a" * 64,
+            })
+            result = subprocess.run(
+                [str(executable), "/bin/true"],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+        self.assertEqual(result.returncode, 125)
+        self.assertIn("did not apply the requested sandbox uid/gid", result.stderr)
+        self.assertNotIn("__URP_ISOLATION_READY__", result.stderr)
+
+    @unittest.skipUnless(os.geteuid() == 0, "credential transitions are exercised only in root-run test environments")
+    def test_compiled_dropper_requires_supplementary_groups_to_be_cleared(self) -> None:
+        setpriv = shutil.which("setpriv")
+        if setpriv is None:
+            self.skipTest("setpriv is required for the isolation credential contract")
+        with tempfile.TemporaryDirectory(prefix="isolation-dropper-groups-") as directory:
+            executable = self.compile_dropper(Path(directory))
+            environment = os.environ.copy()
+            environment.update({
+                "URP_EXPECTED_PARENT_UID": "1000",
+                "URP_EXPECTED_PARENT_GID": "1000",
+                "URP_READY_TOKEN": "a" * 64,
+            })
+            ungrouped = subprocess.run(
+                [
+                    setpriv,
+                    "--reuid", "65533",
+                    "--regid", "65533",
+                    "--clear-groups",
+                    "--no-new-privs",
+                    "--",
+                    str(executable),
+                    "/bin/true",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+            self.assertEqual(ungrouped.returncode, 0, ungrouped.stdout + ungrouped.stderr)
+            self.assertIn("__URP_ISOLATION_READY__", ungrouped.stderr)
+            grouped = subprocess.run(
+                [
+                    setpriv,
+                    "--reuid", "65533",
+                    "--regid", "65533",
+                    "--groups", "65534",
+                    "--no-new-privs",
+                    "--",
+                    str(executable),
+                    "/bin/true",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+        self.assertEqual(grouped.returncode, 125)
+        self.assertIn("supplementary groups were not cleared", grouped.stderr)
+        self.assertNotIn("__URP_ISOLATION_READY__", grouped.stderr)
 
     def test_timeout_is_enforced_after_target_closes_both_streams(self) -> None:
         result, elapsed = self.run_helper(
@@ -197,7 +341,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
         self.assertEqual(self.helper_result["targetStatus"], 7)
         self.assertIn(b"bwrap: setup failed\n", self.captured_stderr)
 
-    def test_dropper_readiness_marker_survives_sudo_descriptor_closing(self) -> None:
+    def test_helper_clears_groups_before_rootless_single_identity_mapping(self) -> None:
         result, _ = self.run_helper(
             'source=""; '
             'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
@@ -209,13 +353,31 @@ class IsolatedRealSampleTests(unittest.TestCase):
             'exec "$@"',
             ["/bin/sh", "-c", "exit 7"],
             dropper=True,
-            fake_sudo=True,
         )
         self.assertEqual(result.returncode, 7, result.stderr)
-        self.assertTrue(self.sudo_was_used)
+        self.assertEqual(self.sudo_arguments[0], "-n")
+        self.assertTrue(self.sudo_arguments[1].endswith("/setpriv"))
+        self.assertEqual(
+            self.setpriv_arguments[:7],
+            ["--reuid", "1000", "--regid", "1000", "--clear-groups", "--no-new-privs", "--"],
+        )
+        self.assertTrue(self.setpriv_arguments[7].endswith("/bwrap"))
         self.assertTrue(self.helper_result["attempted"])
         self.assertEqual(self.helper_result["targetStatus"], 7)
-        self.assertNotIn("--preserve-fds", self.sudo_arguments)
+        self.assertIn("--unshare-user", self.bwrap_arguments)
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--uid") + 1], "65533")
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--gid") + 1], "65533")
+        self.assertEqual(
+            self.bwrap_arguments[self.bwrap_arguments.index("--ro-bind") + 1 : self.bwrap_arguments.index("--ro-bind") + 3],
+            [str(self.rootfs), "/"],
+        )
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--tmpfs") + 1], "/tmp")
+        for namespace in ("--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts"):
+            self.assertIn(namespace, self.bwrap_arguments)
+        self.assertIn("--cap-drop", self.bwrap_arguments)
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--cap-drop") + 1], "ALL")
+        self.assertNotIn("--cap-add", self.bwrap_arguments)
+        self.assertNotIn("--bind", self.bwrap_arguments)
         self.assertNotIn(b"__URP_ISOLATION_READY__", self.captured_stderr)
 
     def test_target_exit_124_after_readiness_is_a_target_status(self) -> None:

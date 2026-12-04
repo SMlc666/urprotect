@@ -17,7 +17,6 @@ treating the helper's process exit status as the target status.
 from __future__ import annotations
 
 import argparse
-import ctypes
 import errno
 import fcntl
 import json
@@ -71,18 +70,8 @@ def bounded_preexec(
     memory_bytes: int,
     process_limit: int,
     output_limit: int,
-    *,
-    set_no_new_privs: bool,
 ) -> None:
     os.setsid()
-    # PR_SET_NO_NEW_PRIVS=38, PR_SET_NO_NEW_PRIVS_ON=1.  Keep this in the
-    # child before bubblewrap starts so the target cannot gain privileges even
-    # on hosts whose bubblewrap predates --disable-setuid.
-    if set_no_new_privs:
-        libc = ctypes.CDLL(None, use_errno=True)
-        if libc.prctl(38, 1, 0, 0, 0) != 0:
-            error = ctypes.get_errno()
-            raise OSError(error, "prctl(PR_SET_NO_NEW_PRIVS) failed")
     resource.setrlimit(resource.RLIMIT_CPU, (timeout_seconds + 1, timeout_seconds + 1))
     resource.setrlimit(resource.RLIMIT_AS, (memory_bytes, memory_bytes))
     resource.setrlimit(resource.RLIMIT_NPROC, (process_limit, process_limit))
@@ -181,6 +170,18 @@ def main() -> int:
     bwrap = shutil.which("bwrap")
     if bwrap is None:
         return finish_without_target(arguments, "environment-unavailable: bubblewrap is missing")
+    if os.geteuid() == 0 or os.getuid() == 0:
+        return finish_without_target(
+            arguments,
+            "environment-unavailable: isolation requires an unprivileged caller for the single-identity user namespace",
+        )
+    sudo = shutil.which("sudo")
+    setpriv = shutil.which("setpriv")
+    if sudo is None or setpriv is None:
+        return finish_without_target(
+            arguments,
+            "environment-unavailable: sudo and setpriv are required to clear supplementary groups before isolation",
+        )
 
     write_bind_arguments: list[str] = []
     container_directory = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
@@ -260,7 +261,11 @@ def main() -> int:
                 lock_file.close()
             return finish_without_target(arguments, "environment-unavailable: isolation dropper is missing")
         dropper_bind = ["--dir", "/tmp/urp", "--ro-bind", str(dropper.parent), "/tmp/urp"]
-        dropper_env = ["--setenv", "URP_ARGV0", arguments.argv0 or command[0]]
+        dropper_env = [
+            "--setenv", "URP_ARGV0", arguments.argv0 or command[0],
+            "--setenv", "URP_EXPECTED_PARENT_UID", str(os.getuid()),
+            "--setenv", "URP_EXPECTED_PARENT_GID", str(os.getgid()),
+        ]
         argv0 = []
         target_command = [f"/tmp/urp/{dropper.name}", *command]
     ready_expected = True
@@ -272,23 +277,33 @@ def main() -> int:
     )
     if ready_token is not None:
         dropper_env.extend(["--setenv", "URP_READY_TOKEN", ready_token])
-    # sudo can close unknown descriptors. The static dropper therefore emits
-    # a per-run readiness marker on stderr only after bubblewrap has completed
-    # namespace setup; the marker is removed before stderr is retained.
-    sudo = shutil.which("sudo") if os.geteuid() != 0 else None
-
-    wrapped = ([sudo, "-n"] if sudo else []) + [
+    # Use sudo only to run setpriv's credential normalization: it drops back to
+    # the unprivileged caller, clears supplementary groups, and sets NNP before
+    # bubblewrap starts. A rootless user namespace maps only the caller's uid
+    # and primary gid; setgid/setuid to host nobody inside the dropper targets
+    # unmapped IDs and fails with EPERM. 65533 differs from the common overflow
+    # ID 65534 so an unmapped owner/group cannot match the target credentials.
+    wrapped = [
+        sudo,
+        "-n",
+        setpriv,
+        "--reuid", str(os.getuid()),
+        "--regid", str(os.getgid()),
+        "--clear-groups",
+        "--no-new-privs",
+        "--",
         bwrap,
         "--die-with-parent",
         "--new-session",
+        "--unshare-user",
         "--unshare-net",
         "--unshare-pid",
         "--unshare-ipc",
         "--unshare-uts",
         "--clearenv",
         "--cap-drop", "ALL",
-        "--cap-add", "CAP_SETGID",
-        "--cap-add", "CAP_SETUID",
+        "--uid", "65533",
+        "--gid", "65533",
         "--ro-bind", str(rootfs), "/",
         "--tmpfs", "/tmp",
         *write_bind_arguments,
@@ -314,7 +329,6 @@ def main() -> int:
             arguments.memory_bytes,
             arguments.process_limit,
             arguments.output_limit,
-            set_no_new_privs=sudo is None,
         )
 
     try:
