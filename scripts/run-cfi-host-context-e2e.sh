@@ -37,6 +37,10 @@ case "$artifact_root" in
   "$artifact_base"/*) ;;
   *) echo "CFI artifact root must remain under $artifact_base" >&2; exit 2 ;;
 esac
+mkdir -p -- "$artifact_base" || { echo "could not create CFI artifact base" >&2; exit 2; }
+command -v flock >/dev/null 2>&1 || { echo "CFI runner requires flock for artifact-root lifecycle serialization" >&2; exit 2; }
+exec 9<"$artifact_base" || { echo "could not open CFI artifact base for lifecycle locking" >&2; exit 2; }
+flock -x 9 || { echo "could not acquire CFI artifact-root lifecycle lock" >&2; exit 2; }
 ancestor="$(dirname -- "$artifact_root")"
 while [[ "$ancestor" == "$artifact_base" || "$ancestor" == "$artifact_base/"* ]]; do
   if [[ -f "$ancestor/SHA256SUMS" || -L "$ancestor/SHA256SUMS" ]]; then
@@ -50,9 +54,24 @@ if [[ -e "$artifact_root" || -L "$artifact_root" ]]; then
   echo "CFI artifact root already exists; refusing to overwrite: $artifact_root" >&2
   exit 2
 fi
-mkdir -p -- "$artifact_base"
 mkdir -p -- "$(dirname -- "$artifact_root")" || { echo "could not create fresh CFI artifact root parent" >&2; exit 2; }
 mkdir -- "$artifact_root" || { echo "could not create fresh CFI artifact root" >&2; exit 2; }
+write_artifact_manifest() {
+  (
+    cd "$artifact_root" &&
+      find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum
+  ) >"$artifact_root/SHA256SUMS"
+}
+finish_artifact_root() {
+  local original_status=$?
+  trap - EXIT
+  if [[ -d "$artifact_root" ]] && ! write_artifact_manifest; then
+    echo "could not close CFI artifact root manifest: $artifact_root" >&2
+    [[ "$original_status" -ne 0 ]] || original_status=1
+  fi
+  exit "$original_status"
+}
+trap finish_artifact_root EXIT
 
 cc_command="${CC:-cc}"
 cxx_command="${CXX:-g++}"
@@ -357,7 +376,7 @@ pathlib.Path(sys.argv[1],"negative-result.json").write_text(json.dumps({
  "expectedDiagnosticFamily":"UnwindMetadataMalformed","firstFailureStage":"protect-image"
 },indent=2,sort_keys=True)+"\n")
 PY
-(cd "$artifact_root" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum) >"$artifact_root/SHA256SUMS"
+write_artifact_manifest || { echo "could not close CFI artifact root manifest: $artifact_root" >&2; exit 1; }
 python3 "$repo_root/scripts/check-cfi-evidence.py" "$artifact_root" --tier "$tier" --runtime glibc --unit "$unit"
 python3 "$repo_root/scripts/check-rehydration-evidence.py" "$positive" --tier "$tier" --runtime glibc --unit "$unit"
 printf 'CFI transformed HostContext evidence: PASS\n'
