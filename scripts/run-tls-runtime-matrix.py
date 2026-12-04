@@ -474,6 +474,110 @@ def finalize_outer_row(row_root: Path, row_id: str) -> None:
     (row_root / "SHA256SUMS").write_text("\n".join(entries) + "\n", encoding="utf-8")
 
 
+def record_unexpected_outer_row_failure(
+    *,
+    artifact_root: Path,
+    managed_gate_path: Path,
+    model: str,
+    row_id: str,
+    source_fixture_id: str,
+    runtime_identity: dict[str, Any],
+    configuration: dict[str, Any],
+    error: BaseException,
+) -> dict[str, Any]:
+    fixture = Path(configuration["fixture"])
+    message = str(error).strip() or f"{type(error).__name__} without a diagnostic"
+    diagnostic = f"{type(error).__name__}: {message}"
+    diagnostic_bytes = diagnostic.encode("utf-8", errors="replace")
+    if len(diagnostic_bytes) > 512:
+        diagnostic = diagnostic_bytes[:509].decode("utf-8", errors="ignore") + "..."
+
+    row = base_row(
+        artifact_root,
+        row_id,
+        model,
+        fixture,
+        source_fixture_id,
+        "outer-execveat",
+        "glibc",
+        "current-thread",
+        "runtime-failure",
+        diagnostic,
+        tls_facts(fixture),
+        managed_gate_path,
+        runtime_identity,
+        managed_status="semantic-gate-passed",
+        loader_status="runtime-failure",
+        toolchain="gcc/binutils native AArch64",
+        loader="kernel.execveat-at-empty-path via static path-preserving native launcher",
+        first_failure="outer-row-execution",
+        publication="not-published",
+        rollback="not-applicable",
+        per_thread="not-run",
+        zero_fill="not-run",
+        lifecycle_order="outer-execveat-row-execution-terminal-failure",
+        expected_entry_status=configuration["entry_status"],
+    )
+    row_root = artifact_root / row_id
+    stage = "outer-row-execution"
+    probe_path = row_root / "outer-isolation-probe.json"
+    if probe_path.is_file() and not probe_path.is_symlink():
+        try:
+            probe = json.loads(probe_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            probe = None
+        if isinstance(probe, dict) and probe.get("stage") == "outer-process-isolation-preflight":
+            stage = "outer-process-isolation-preflight"
+    row["firstFailureStage"] = stage
+    retained_names = (
+        "path-provider.so",
+        "outer-profile-invocation.json",
+        "outer-isolation-probe.json",
+        "outer-isolation-probe.stdout",
+        "outer-isolation-probe.stderr",
+        "outer-runner.stdout",
+        "outer-runner.stderr",
+    )
+    for name in retained_names:
+        candidate = row_root / name
+        if candidate.is_file() and not candidate.is_symlink():
+            relative = f"{row_id}/{name}"
+            if relative not in row["evidencePaths"]:
+                row["evidencePaths"].append(relative)
+
+    retained_evidence = []
+    for relative in sorted(row["evidencePaths"]):
+        evidence_path = artifact_root / relative
+        if evidence_path.is_symlink() or not evidence_path.is_file():
+            fail(f"cannot retain terminal TLS row failure evidence: {relative}")
+        retained_evidence.append({"path": relative, "sha256": sha256(evidence_path)})
+    exit_status = error.code if isinstance(error, SystemExit) and type(error.code) is int else None
+    failure = {
+        "schemaVersion": 1,
+        "kind": "tls-runtime-row-failure",
+        "rowId": row_id,
+        "model": model,
+        "profile": "outer-execveat",
+        "runtime": "glibc",
+        "lifecycle": "current-thread",
+        "result": "runtime-failure",
+        "firstFailureStage": stage,
+        "exceptionType": type(error).__name__,
+        "exitStatus": exit_status,
+        "diagnostic": diagnostic,
+        "sourceSha256": row["sourceSha256"],
+        "runtimeIdentitySha256": runtime_identity["identitySha256"],
+        "retainedEvidence": retained_evidence,
+    }
+    (row_root / "row-failure.json").write_text(
+        json.dumps(failure, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
+    )
+    row["evidencePaths"].append(f"{row_id}/row-failure.json")
+    finalize_outer_row(row_root, row_id)
+    return row
+
+
 def classify_outer_probe_result(
     runner_status: int,
     probe: dict[str, Any],
@@ -1042,8 +1146,8 @@ def main() -> None:
                 continue
             if row_id in required_outer_rows:
                 configuration = OUTER_EXECVEAT_CURRENT_THREAD_MODELS[model]
-                rows.append(
-                    run_outer_evidence(
+                try:
+                    outer_row = run_outer_evidence(
                         artifact_root=artifact_root,
                         managed_gate_path=managed_gate_path,
                         tier=args.tier,
@@ -1053,7 +1157,18 @@ def main() -> None:
                         runtime_identity=runtime_identity,
                         configuration=configuration,
                     )
-                )
+                except (Exception, SystemExit) as error:
+                    outer_row = record_unexpected_outer_row_failure(
+                        artifact_root=artifact_root,
+                        managed_gate_path=managed_gate_path,
+                        model=model,
+                        row_id=row_id,
+                        source_fixture_id=registry["outerSourceFixtures"][model],
+                        runtime_identity=runtime_identity,
+                        configuration=configuration,
+                        error=error,
+                    )
+                rows.append(outer_row)
                 continue
             configuration = ROW_FIXTURES[model]
             source_fixture = Path(configuration["fixture"])

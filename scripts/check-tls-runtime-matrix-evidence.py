@@ -185,6 +185,15 @@ def expected_rows(registry: dict[str, Any]) -> dict[str, tuple[str, str, str, st
     return rows
 
 
+def require_outer_row_dispositions(accepted_outer: set[str], unavailable_outer: set[str]) -> None:
+    failed_outer = set(OUTER_CURRENT_THREAD_ROWS) - accepted_outer - unavailable_outer
+    if accepted_outer & unavailable_outer or accepted_outer | unavailable_outer != set(OUTER_CURRENT_THREAD_ROWS):
+        fail(
+            "TLS outer current-thread rows require accepted evidence or exact namespace denial; "
+            f"runtime-failure rows: {sorted(failed_outer)}"
+        )
+
+
 def read_json_bounded(path: Path, label: str) -> dict[str, Any]:
     if path.stat().st_size > MAX_RECORD_BYTES:
         fail(f"{label} exceeds its bounded JSON size")
@@ -671,6 +680,104 @@ def check_outer_environment_unavailable(
     if row_root.is_symlink() or not row_root.is_dir():
         fail(f"{row_id}: environment-unavailable outer row root is missing or unsafe")
     check_closed_manifest(row_root)
+
+
+def check_outer_runtime_failure(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+    runtime_identity: dict[str, Any],
+) -> None:
+    row_id = row["rowId"]
+    failure_path = by_name.get("row-failure.json")
+    if failure_path is None:
+        fail(f"{row_id}: outer runtime-failure lacks its terminal row record")
+    failure = read_json_bounded(failure_path, f"{row_id}.row-failure")
+    expected_fields = {
+        "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
+        "result", "firstFailureStage", "exceptionType", "exitStatus", "diagnostic",
+        "sourceSha256", "runtimeIdentitySha256", "retainedEvidence",
+    }
+    if (
+        set(failure) != expected_fields
+        or failure.get("schemaVersion") != 1
+        or failure.get("kind") != "tls-runtime-row-failure"
+        or failure.get("rowId") != row_id
+        or failure.get("model") != row["model"]
+        or failure.get("profile") != "outer-execveat"
+        or failure.get("runtime") != "glibc"
+        or failure.get("lifecycle") != "current-thread"
+        or failure.get("result") != "runtime-failure"
+        or not isinstance(failure.get("firstFailureStage"), str)
+        or failure.get("firstFailureStage") in {"", "environment"}
+        or not isinstance(failure.get("exceptionType"), str)
+        or not failure["exceptionType"]
+        or len(failure["exceptionType"].encode("utf-8")) > 128
+        or (failure.get("exitStatus") is not None and type(failure.get("exitStatus")) is not int)
+        or not isinstance(failure.get("diagnostic"), str)
+        or not failure["diagnostic"]
+        or len(failure["diagnostic"].encode("utf-8")) > 512
+        or failure.get("sourceSha256") != row.get("sourceSha256")
+        or failure.get("runtimeIdentitySha256") != runtime_identity.get("identitySha256")
+        or row.get("result") != "runtime-failure"
+        or row.get("firstFailureStage") != failure.get("firstFailureStage")
+        or row.get("reason") != failure.get("diagnostic")
+        or row.get("expectedEntryStatus") != 43
+        or row.get("protectedSha256") is not None
+        or row.get("nativeSha256") is not None
+        or row.get("perThread") != "not-run"
+        or row.get("zeroFill") != "not-run"
+        or row.get("publicationResult") != "not-published"
+        or row.get("rollbackResult") != "not-applicable"
+    ):
+        fail(f"{row_id}: outer runtime-failure terminal record is not tuple/status bound")
+
+    retained = failure.get("retainedEvidence")
+    if not isinstance(retained, list) or len(retained) > 32:
+        fail(f"{row_id}: outer runtime-failure retained evidence is outside its bound")
+    expected_retained = []
+    failure_relative = f"{row_id}/row-failure.json"
+    for relative in row["evidencePaths"]:
+        if relative == failure_relative:
+            continue
+        path = safe_path(root, relative, f"{row_id}.row-failure.retainedEvidence")
+        expected_retained.append({"path": relative, "sha256": digest(path)})
+    expected_retained.sort(key=lambda item: item["path"])
+    if retained != expected_retained or failure_relative not in row["evidencePaths"]:
+        fail(f"{row_id}: outer runtime-failure record does not hash-bind its retained files")
+
+    row_root = root / row_id
+    if row_root.is_symlink() or not row_root.is_dir():
+        fail(f"{row_id}: outer runtime-failure row root is missing or unsafe")
+    check_closed_manifest(row_root)
+    if failure.get("firstFailureStage") == "outer-process-isolation-preflight":
+        if not {"outer-profile-invocation.json", "source-image.bin", "path-provider.so"} <= set(by_name):
+            fail(f"{row_id}: outer preflight failure lacks its exact profile invocation")
+        check_outer_profile_invocation(root, row, by_name)
+        probe_path = by_name.get("outer-isolation-probe.json")
+        stdout_path = by_name.get("outer-isolation-probe.stdout")
+        stderr_path = by_name.get("outer-isolation-probe.stderr")
+        if probe_path is None or stdout_path is None or stderr_path is None:
+            fail(f"{row_id}: outer preflight failure lacks its probe record and streams")
+        probe = read_json_bounded(probe_path, f"{row_id}.outer-isolation-probe")
+        stdout = stdout_path.read_bytes()
+        stderr = stderr_path.read_bytes()
+        if (
+            probe.get("rowId") != row_id
+            or probe.get("model") != row["model"]
+            or probe.get("profile") != "outer-execveat"
+            or probe.get("runtime") != "glibc"
+            or probe.get("lifecycle") != "current-thread"
+            or probe.get("stage") != "outer-process-isolation-preflight"
+            or probe.get("status") != "failed"
+            or probe.get("failureCode") != "unexpected-probe-failure"
+            or type(probe.get("exitStatus")) is not int
+            or probe["exitStatus"] == 0
+            or probe.get("stdoutSha256") != hashlib.sha256(stdout).hexdigest()
+            or probe.get("stderrSha256") != hashlib.sha256(stderr).hexdigest()
+            or probe.get("diagnostic") != stderr.decode("utf-8", errors="replace")
+        ):
+            fail(f"{row_id}: unexpected outer preflight failure differs from its retained probe output")
 
 
 def check_outer_native_preflight(row: dict[str, Any], native: dict[str, Any]) -> None:
@@ -1177,7 +1284,6 @@ def check_row(
         OUTER_SOURCE_FIXTURES[model]
         if profile == "outer-execveat"
         and row_id in OUTER_CURRENT_THREAD_ROWS
-        and row.get("result") in {"accepted-and-runs", "environment-unavailable"}
         else SOURCE_FIXTURES[model]
     )
     if row["sourceFixture"] != expected_source_fixture:
@@ -1361,7 +1467,14 @@ def check_row(
     else:
         if row["firstFailureStage"] in {None, "environment"}:
             fail(f"{row_id}: runtime-failure lacks a runtime failure stage")
-        if row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS:
+        if row_id in OUTER_CURRENT_THREAD_ROWS:
+            check_outer_runtime_failure(
+                root,
+                row,
+                {path.name: path for path in evidence_paths},
+                runtime_identity,
+            )
+        elif row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS:
             check_host_context_local_exec_runtime_failure(
                 root,
                 row,
@@ -1458,9 +1571,9 @@ def main() -> None:
     }
     if (
         accepted != set(PROMOTED_ROWS) | accepted_outer | accepted_host_context
-        or accepted_outer | unavailable_outer != set(OUTER_CURRENT_THREAD_ROWS)
     ):
-        fail(f"TLS runtime matrix accepted/S1 environment rows drifted: accepted={sorted(accepted)} unavailable={sorted(unavailable_outer)}")
+        fail(f"TLS runtime matrix accepted rows drifted: accepted={sorted(accepted)}")
+    require_outer_row_dispositions(accepted_outer, unavailable_outer)
     profile_inapplicable = {
         row_id
         for row_id, (_, profile, _, lifecycle) in expected_rows_cache.items()
