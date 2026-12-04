@@ -103,6 +103,41 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn("and source_entry_status == expected_entry_status", runner)
         self.assertIn("and target_entry_status == expected_entry_status", runner)
 
+    @unittest.skipUnless(platform.machine() in {"aarch64", "arm64"}, "HostContext local-exec fixture requires native AArch64")
+    def test_host_context_local_exec_fixture_reads_the_main_initial_tls_template(self) -> None:
+        native_root = ROOT / "native/urprotect-runtime"
+        fixture = native_root / "build/host-context-tlsle-fixture.so"
+        handoff = native_root / "build/host-context-image-handoff"
+        build = subprocess.run(
+            ["make", "-C", str(native_root), "CC=cc", "tlsle-fixture", "host-context-image-handoff"],
+            cwd=ROOT,
+            text=True,
+            capture_output=True,
+        )
+        self.assertEqual(build.returncode, 0, build.stdout + build.stderr)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            record_path = Path(temporary) / "host-context-local-exec.json"
+            completed = subprocess.run(
+                [str(handoff), str(fixture), "urp_entry", str(record_path)],
+                cwd=ROOT,
+                text=True,
+                capture_output=True,
+            )
+            record = json.loads(record_path.read_text(encoding="utf-8"))
+            self.assertEqual(record["entryStatus"], 43, completed.stdout + completed.stderr)
+            self.assertEqual(record["processStatus"], 43)
+            self.assertEqual(record["loaderId"], "host-context.sealed-memfd.dlopen")
+
+        program_headers = subprocess.run(
+            ["readelf", "-lW", str(handoff)], check=True, capture_output=True, text=True
+        ).stdout
+        symbols = subprocess.run(
+            ["readelf", "-sW", str(handoff)], check=True, capture_output=True, text=True
+        ).stdout
+        self.assertRegex(program_headers, r"(?m)^\s*TLS\s")
+        self.assertRegex(symbols, r"(?m)^\s*\d+:\s+[0-9a-fA-F]+\s+4\s+TLS\s+GLOBAL\s+DEFAULT\s+\d+\s+urp_tlsle_host_anchor$")
+
     def test_host_context_runtime_failure_requires_successful_protected_image_checker(self) -> None:
         checker = load_matrix_checker()
         row_id = "local-exec.host-context-entry.glibc.current-thread"
