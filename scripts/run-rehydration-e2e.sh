@@ -178,6 +178,24 @@ else
 fi
 producer_runner_status=$?
 set -e
+isolation_dropper=''
+if [[ -n "$real_sample_input" ]]; then
+  isolation_dropper_source="$repo_root/scripts/isolation-dropper.c"
+  isolation_dropper_dir="$work_root/isolation-dropper"
+  isolation_dropper="$isolation_dropper_dir/urp-dropper"
+  mkdir -p "$isolation_dropper_dir"
+  chmod 711 "$work_root"
+  chmod 755 "$isolation_dropper_dir"
+  if ! command -v musl-gcc >/dev/null 2>&1; then
+    echo 'real-sample rehydration requires musl-gcc for the launch-boundary dropper' >&2
+    exit 2
+  fi
+  if ! musl-gcc -static -O2 -s "$isolation_dropper_source" -o "$isolation_dropper"; then
+    echo 'could not build the real-sample launch-boundary dropper' >&2
+    exit 2
+  fi
+  chmod 755 "$isolation_dropper"
+fi
 rm -f -- "$native_path" "$native_role_path" "$rehydration_path" "$handoff_path" \
   "$target_loader_path" "$behavior_path" "$artifact_root/behavior-comparison.json" \
   "$artifact_root/baseline.stdout" "$artifact_root/baseline.stderr" "$artifact_root/baseline.status" \
@@ -584,6 +602,7 @@ PY_BASELINE_ARGV
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
+    --dropper "$isolation_dropper" \
     -- "${baseline_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
   baseline_helper_return=$?
   set -e
@@ -702,6 +721,7 @@ else
         --stderr "$work_root/handoff-isolation.stderr" \
         --result-json "$work_root/handoff-isolation-result.json" \
         --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
+        --dropper "$isolation_dropper" \
         -- "$target_runtime_bin/native-image-handoff" \
         "$target_runtime_bin/native-image.bin" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" \
         /evidence/handoff.json /evidence/target.stdout /evidence/target.stderr 1048576 \

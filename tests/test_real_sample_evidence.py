@@ -116,6 +116,13 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
+    def test_real_sample_matrix_uses_the_shared_launch_boundary_dropper(self) -> None:
+        runner = (ROOT / "scripts/run-real-sample-matrix.sh").read_text(encoding="utf-8")
+        self.assertIn('isolation_dropper_source="${repo_root}/scripts/isolation-dropper.c"', runner)
+        self.assertIn('musl-gcc -static -O2 -s "${isolation_dropper_source}" -o "${isolation_dropper}"', runner)
+        self.assertIn('--dropper "${isolation_dropper}"', runner)
+        self.assertNotIn('cat > "${isolation_dropper_dir}/urp-dropper.c"', runner)
+
     def run_gate(
         self,
         root: Path,

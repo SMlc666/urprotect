@@ -934,6 +934,12 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 self.assertIn(marker, runner)
         self.assertIn("check_isolation_helper_diagnostics", checker)
 
+    def test_real_sample_rehydration_uses_the_shared_launch_boundary_dropper(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn('isolation_dropper_source="$repo_root/scripts/isolation-dropper.c"', runner)
+        self.assertIn('musl-gcc -static -O2 -s "$isolation_dropper_source" -o "$isolation_dropper"', runner)
+        self.assertEqual(runner.count('--dropper "$isolation_dropper"'), 2)
+
     def test_prelaunch_isolation_failure_retains_protocol_and_bwrap_streams(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
         self.addCleanup(

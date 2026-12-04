@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--process-limit", required=True, type=int)
     parser.add_argument("--output-limit", required=True, type=int)
     parser.add_argument("--argv0", default=None)
-    parser.add_argument("--dropper", default=None)
+    parser.add_argument("--dropper", required=True)
     parser.add_argument("--lock", default=None)
     parser.add_argument(
         "--write-bind",
@@ -255,7 +255,7 @@ def main() -> int:
         dropper_env = ["--setenv", "URP_ARGV0", arguments.argv0 or command[0]]
         argv0 = []
         target_command = [f"/tmp/urp/{dropper.name}", *command]
-    ready_expected = arguments.dropper is not None
+    ready_expected = True
     ready_token = secrets.token_hex(32) if ready_expected else None
     ready_marker = (
         f"__URP_ISOLATION_READY__:{ready_token}__".encode("ascii")
@@ -387,18 +387,10 @@ def main() -> int:
     ready_seen = ready_marker is not None and ready_marker in captured_stderr
     if ready_marker is not None:
         captured_stderr = captured_stderr.replace(ready_marker, b"")
-    stderr_text = captured_stderr.lower()
-    bwrap_setup_markers = (
-        b"bubblewrap",
-        b"bwrap:",
-        b"setting up namespace",
-        b"setting up uid map",
-        b"creating new namespace",
-        b"failed to set up",
-    )
-    setup_failed = not timed_out and not output_limited and not ready_seen and (
-        ready_expected or any(marker in stderr_text for marker in bwrap_setup_markers)
-    )
+    # The dropper emits a per-run marker only after bubblewrap has completed
+    # setup. Without that boundary, a target can print bwrap-like diagnostics
+    # and be misclassified as a pre-launch environment failure.
+    setup_failed = not timed_out and not output_limited and not ready_seen
 
     arguments.stdout.write_bytes(bytes(buffers["stdout"]))
     arguments.stderr.write_bytes(captured_stderr)

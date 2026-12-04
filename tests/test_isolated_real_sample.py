@@ -40,7 +40,11 @@ class IsolatedRealSampleTests(unittest.TestCase):
             dropper_path = root / "dropper"
             if dropper:
                 dropper_path.write_text(
-                    "#!/bin/sh\nprintf '__URP_ISOLATION_READY__:%s__' \"$URP_READY_TOKEN\" >&2\nexec \"$@\"\n",
+                    "#!/bin/sh\n"
+                    "token=\"$URP_READY_TOKEN\"\n"
+                    "printf '__URP_ISOLATION_READY__:%s__' \"$token\" >&2\n"
+                    "unset URP_READY_TOKEN\n"
+                    "exec \"$@\"\n",
                     encoding="utf-8",
                 )
                 dropper_path.chmod(0o755)
@@ -148,13 +152,49 @@ class IsolatedRealSampleTests(unittest.TestCase):
 
     def test_target_exit_status_is_preserved(self) -> None:
         result, _ = self.run_helper(
-            'set -- "$@"; while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+            'source=""; '
+            'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; '
+            'else shift; fi; done; '
+            'shift; '
+            'if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
             ["/bin/sh", "-c", "exit 7"],
+            dropper=True,
         )
         self.assertEqual(result.returncode, 7, result.stderr)
         self.assertTrue(self.helper_result["attempted"])
         self.assertIsNone(self.helper_result["helperStatus"])
         self.assertEqual(self.helper_result["targetStatus"], 7)
+
+    def test_readiness_dropper_is_required_before_target_output_can_be_classified(self) -> None:
+        result, _ = self.run_helper(
+            'set -- "$@"; while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
+            ["/bin/sh", "-c", "printf 'bwrap: setup failed\\n' >&2; exit 125"],
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("required: --dropper", result.stderr)
+        self.assertIsNone(self.helper_result)
+
+    def test_target_setup_marker_after_readiness_remains_a_target_exit(self) -> None:
+        result, _ = self.run_helper(
+            'source=""; '
+            'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; '
+            'else shift; fi; done; '
+            'shift; '
+            'if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
+            ["/bin/sh", "-c", "printf 'bwrap: setup failed\\n' >&2; exit 7"],
+            dropper=True,
+        )
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertTrue(self.helper_result["attempted"])
+        self.assertEqual(self.helper_result["outcome"], "target-exit")
+        self.assertEqual(self.helper_result["targetStatus"], 7)
+        self.assertIn(b"bwrap: setup failed\n", self.captured_stderr)
 
     def test_dropper_readiness_marker_survives_sudo_descriptor_closing(self) -> None:
         result, _ = self.run_helper(
@@ -220,9 +260,18 @@ class IsolatedRealSampleTests(unittest.TestCase):
             output_root = Path(directory) / "output"
             output_root.mkdir()
             result, _ = self.run_helper(
+                'source=""; seen=0; '
                 'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
-                'if [ "$1" = "--bind" ] && [ "$3" = "/evidence" ]; then exit 0; fi; shift; done; exit 1',
+                'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+                'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; '
+                'elif [ "$1" = "--bind" ]; then '
+                '[ "$3" = "/evidence" ] || exit 1; seen=1; shift 3; '
+                'else shift; fi; done; '
+                '[ "$seen" -eq 1 ] || exit 1; shift; '
+                'if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+                'exec "$@"',
                 ["/bin/sh", "-c", "exit 0"],
+                dropper=True,
                 write_bind=(output_root, "/evidence"),
             )
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -234,6 +283,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
             result, _ = self.run_helper(
                 'while [ "$1" != "--" ]; do shift; done; shift; exec "$@"',
                 ["/bin/true"],
+                dropper=True,
                 write_bind=(output_root, "/evidence/../root"),
             )
         self.assertNotEqual(result.returncode, 0)
