@@ -116,6 +116,19 @@ target_loader_path="$artifact_root/target-loader.json"
 behavior_path="$artifact_root/behavioral-oracle.json"
 producer_parent="$(dirname "$artifact_root")"
 
+retain_isolation_helper_diagnostic() {
+  local side="$1"
+  local result_path="$2"
+  local wrapper_stdout_path="$3"
+  local wrapper_stderr_path="$4"
+  local isolation_stdout_path="$5"
+  local isolation_stderr_path="$6"
+  python3 "$repo_root/scripts/rehydration-isolation-diagnostics.py" \
+    --root "$artifact_root" --side "$side" --result "$result_path" \
+    --wrapper-stdout "$wrapper_stdout_path" --wrapper-stderr "$wrapper_stderr_path" \
+    --isolation-stdout "$isolation_stdout_path" --isolation-stderr "$isolation_stderr_path"
+}
+
 real_sample_sanitize() {
   [[ -n "$real_sample_input" ]] || return 0
   rm -f -- "$source_path"
@@ -621,6 +634,17 @@ pathlib.Path(record_path).write_text(json.dumps({
     "stderrSha256": digest(stderr_path),
 }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY_BASELINE_RECORD
+  if baseline_isolation_diagnostic="$(retain_isolation_helper_diagnostic \
+    baseline "$work_root/baseline-result.json" \
+    "$work_root/baseline-helper.stdout" "$work_root/baseline-helper.stderr" \
+    "$work_root/baseline.stdout" "$work_root/baseline.stderr" 2>/dev/null)"; then
+    if [[ -n "$baseline_isolation_diagnostic" ]]; then
+      printf '%s\n' "$baseline_isolation_diagnostic" >&2
+    fi
+  else
+    baseline_isolation_diagnostic='could not retain baseline isolation helper diagnostics'
+    printf '%s\n' "$baseline_isolation_diagnostic" >&2
+  fi
   write_real_sample_replay "$artifact_root/baseline-command.json" \
     real-sample.baseline-isolation '["real-sample.baseline-isolation","<LOCKED-ARGV>"]' \
     "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr"
@@ -684,6 +708,17 @@ else
         -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
       helper_status=$?
       set -e
+      if handoff_isolation_diagnostic="$(retain_isolation_helper_diagnostic \
+        handoff "$work_root/handoff-isolation-result.json" \
+        "$work_root/handoff.stdout" "$work_root/handoff.stderr" \
+        "$work_root/handoff-isolation.stdout" "$work_root/handoff-isolation.stderr" 2>/dev/null)"; then
+        if [[ -n "$handoff_isolation_diagnostic" ]]; then
+          printf '%s\n' "$handoff_isolation_diagnostic" >&2
+        fi
+      else
+        handoff_isolation_diagnostic='could not retain handoff isolation helper diagnostics'
+        printf '%s\n' "$handoff_isolation_diagnostic" >&2
+      fi
       write_real_sample_replay "$artifact_root/handoff-command.json" \
         real-sample.native-image-handoff \
         '["native-image-handoff","<NATIVE-IMAGE>","<LOCKED-ARGV>"]' \
@@ -706,7 +741,11 @@ else
     fi
     if [[ "$helper_status" -ne 0 || ! -s "$handoff_path" ]]; then
       failure_stage='native-handoff'
-      failure_reason="native handoff helper returned status ${helper_status}"
+      if [[ -n "${handoff_isolation_diagnostic:-}" ]]; then
+        failure_reason="$handoff_isolation_diagnostic"
+      else
+        failure_reason="native handoff helper returned status ${helper_status}"
+      fi
       if [[ ! -s "$handoff_path" ]]; then
         write_failure_records "$failure_stage" "$failure_reason"
       fi

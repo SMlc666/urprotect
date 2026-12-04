@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RUNNER = ROOT / "scripts/run-rehydration-e2e.sh"
 CHECKER = ROOT / "scripts/check-rehydration-evidence.py"
+ISOLATION_DIAGNOSTICS = ROOT / "scripts/rehydration-isolation-diagnostics.py"
 INDIRECT_RUNNER = ROOT / "scripts/run-indirect-control-e2e.sh"
 HANDOFF = ROOT / "native/urprotect-runtime/native_image_handoff.c"
 INDIRECT_CHECKER = ROOT / "scripts/check-indirect-control-evidence.py"
@@ -47,6 +48,13 @@ if REHYDRATION_CHECKER_SPEC is None or REHYDRATION_CHECKER_SPEC.loader is None:
     raise RuntimeError("could not import rehydration checker by explicit file path")
 REHYDRATION_PRIVATE_CHECKER = importlib.util.module_from_spec(REHYDRATION_CHECKER_SPEC)
 REHYDRATION_CHECKER_SPEC.loader.exec_module(REHYDRATION_PRIVATE_CHECKER)
+ISOLATION_DIAGNOSTICS_SPEC = importlib.util.spec_from_file_location(
+    "rehydration_test_isolation_diagnostics", ISOLATION_DIAGNOSTICS
+)
+if ISOLATION_DIAGNOSTICS_SPEC is None or ISOLATION_DIAGNOSTICS_SPEC.loader is None:
+    raise RuntimeError("could not import isolation diagnostic helper by explicit file path")
+ISOLATION_DIAGNOSTICS_MODULE = importlib.util.module_from_spec(ISOLATION_DIAGNOSTICS_SPEC)
+ISOLATION_DIAGNOSTICS_SPEC.loader.exec_module(ISOLATION_DIAGNOSTICS_MODULE)
 
 
 def _sha(data: bytes) -> str:
@@ -912,6 +920,111 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
+
+    def test_real_sample_isolation_helper_failures_keep_their_own_protocol_diagnostics(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        checker = CHECKER.read_text(encoding="utf-8")
+        for marker in (
+            "rehydration-isolation-diagnostics.py",
+            '--side "$side"',
+            "baseline \"$work_root/baseline-result.json\"",
+            "handoff \"$work_root/handoff-isolation-result.json\"",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+        self.assertIn("check_isolation_helper_diagnostics", checker)
+
+    def test_prelaunch_isolation_failure_retains_protocol_and_bwrap_streams(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-diagnostic-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 1,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+            })
+            wrapper_stdout = inputs / "wrapper.stdout"
+            wrapper_stdout.write_bytes(b"")
+            wrapper_stderr = inputs / "wrapper.stderr"
+            wrapper_stderr.write_bytes(b"environment-unavailable: bubblewrap setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed: Operation not permitted\n")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root,
+                "handoff",
+                result_path,
+                wrapper_stdout,
+                wrapper_stderr,
+                isolation_stdout,
+                isolation_stderr,
+            )
+
+            self.assertIsNotNone(record)
+            assert record is not None
+            self.assertEqual("helper-environment", record["outcome"])
+            self.assertIs(False, record["attempted"])
+            self.assertIsNone(record["targetStatus"])
+            self.assertEqual(
+                b"bwrap: Creating new namespace failed: Operation not permitted\n",
+                (root / "handoff-isolation.stderr").read_bytes(),
+            )
+            self.assertIn("handoff target was not invoked", ISOLATION_DIAGNOSTICS_MODULE.describe_helper_failure(record))
+            def close_manifest() -> None:
+                entries = []
+                for path in sorted(root.iterdir()):
+                    if path.name == "SHA256SUMS":
+                        continue
+                    entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+                (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            (root / "handoff-isolation.stderr").write_bytes(b"changed\n")
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "helper diagnostic hash mismatch"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+    def test_isolation_helper_diagnostics_never_retain_attempted_target_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-target-output-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 1,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 7,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+            })
+            paths = []
+            for name in ("wrapper.stdout", "wrapper.stderr", "isolation.stdout", "isolation.stderr"):
+                path = inputs / name
+                path.write_bytes(b"possible target output\n")
+                paths.append(path)
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root, "handoff", result_path, *paths
+            )
+
+            self.assertIsNone(record)
+            self.assertEqual([], list(root.iterdir()))
 
     def test_real_sample_handoff_retention_does_not_dereference_symlinks(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")

@@ -446,6 +446,101 @@ def check_closed_manifest(root: Path) -> dict[str, str]:
     return entries
 
 
+def check_isolation_helper_diagnostics(root: Path) -> None:
+    """Validate helper-environment records without treating target output as safe."""
+    outcomes = {"helper-environment", "helper-protocol", "helper-timeout"}
+    for side in ("baseline", "handoff"):
+        stem = f"{side}-isolation"
+        record_path = root / f"{stem}-diagnostic.json"
+        companion_paths = (
+            root / f"{stem}-result.json",
+            root / f"{stem}-helper.stdout",
+            root / f"{stem}-helper.stderr",
+            root / f"{stem}.stdout",
+            root / f"{stem}.stderr",
+        )
+        if record_path.is_symlink():
+            fail(f"{side} isolation diagnostic must not be a symlink")
+        if not record_path.exists():
+            if any(path.exists() or path.is_symlink() for path in companion_paths):
+                fail(f"{side} isolation diagnostic has orphaned retained files")
+            continue
+
+        record = read_json(record_path)
+        expected_fields = {
+            "schemaVersion", "kind", "side", "outcome", "attempted",
+            "helperStatus", "targetStatus", "resultPath", "resultSha256",
+            "helperStdoutPath", "helperStdoutSha256", "helperStderrPath",
+            "helperStderrSha256", "isolationStdoutPath", "isolationStdoutSha256",
+            "isolationStderrPath", "isolationStderrSha256",
+        }
+        if set(record) != expected_fields:
+            fail(f"{side} isolation diagnostic fields are unsupported")
+        if (
+            record.get("schemaVersion") != 1
+            or record.get("kind") != "rehydration-isolation-helper-diagnostic"
+            or record.get("side") != side
+            or record.get("outcome") not in outcomes
+            or record.get("attempted") is not False
+            or record.get("targetStatus") is not None
+        ):
+            fail(f"{side} isolation diagnostic does not prove a pre-launch helper failure")
+        helper_status = record.get("helperStatus")
+        if record["outcome"] in {"helper-environment", "helper-timeout"}:
+            expected_status = 125 if record["outcome"] == "helper-environment" else 124
+            if type(helper_status) is not int or helper_status != expected_status:
+                fail(f"{side} isolation diagnostic status does not match its outcome")
+        elif helper_status is not None:
+            fail(f"{side} helper-protocol diagnostic must not claim a helper status")
+
+        expected_paths = {
+            "resultPath": f"{stem}-result.json",
+            "helperStdoutPath": f"{stem}-helper.stdout",
+            "helperStderrPath": f"{stem}-helper.stderr",
+            "isolationStdoutPath": f"{stem}.stdout",
+            "isolationStderrPath": f"{stem}.stderr",
+        }
+        for path_field, expected_name in expected_paths.items():
+            if record.get(path_field) != expected_name:
+                fail(f"{side} isolation diagnostic {path_field} is not the exact retained path")
+        result_path, stdout_path, stderr_path, isolation_stdout_path, isolation_stderr_path = companion_paths
+        if any(path.is_symlink() or not path.is_file() for path in companion_paths):
+            fail(f"{side} isolation diagnostic is missing a retained helper file")
+        result_bytes = read_evidence_file(result_path, 1024 * 1024)
+        try:
+            result = json.loads(result_bytes.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            fail(f"{side} isolation helper result is malformed: {error}")
+        if not isinstance(result, dict):
+            fail(f"{side} isolation helper result is not an object")
+        if set(result) != {
+            "schemaVersion", "producer", "attempted", "helperStatus", "targetStatus",
+            "readinessSeen", "outcome",
+        }:
+            fail(f"{side} isolation helper result fields are unsupported")
+        if (
+            result.get("schemaVersion") != 1
+            or result.get("producer") != "run-isolated-real-sample.py"
+            or result.get("attempted") is not False
+            or result.get("readinessSeen") is not False
+            or result.get("outcome") != record.get("outcome")
+            or result.get("helperStatus") != helper_status
+            or result.get("targetStatus") is not None
+        ):
+            fail(f"{side} isolation diagnostic differs from the retained helper result")
+        retained = (
+            (result_path, record.get("resultSha256")),
+            (stdout_path, record.get("helperStdoutSha256")),
+            (stderr_path, record.get("helperStderrSha256")),
+            (isolation_stdout_path, record.get("isolationStdoutSha256")),
+            (isolation_stderr_path, record.get("isolationStderrSha256")),
+        )
+        for path, expected_digest in retained:
+            require_digest(expected_digest, f"{side} isolation {path.name} SHA-256")
+            if digest(path) != expected_digest:
+                fail(f"{side} isolation helper diagnostic hash mismatch: {path.name}")
+
+
 def require_digest(value: Any, label: str, *, optional: bool = False) -> None:
     if optional and value is None:
         return
@@ -1441,6 +1536,7 @@ def main() -> None:
     if args.sanitized_real_sample:
         validate_sanitized_real_sample_payloads(root)
     manifest_entries = check_closed_manifest(root)
+    check_isolation_helper_diagnostics(root)
     producer_stage, role, source, protected = check_producer(
         root,
         args.unit,
