@@ -206,8 +206,7 @@ def main() -> int:
             )
         relative_parts = Path(container_value).parts[1:]
         current = rootfs
-        create_arguments: list[str] = []
-        for index, part in enumerate(relative_parts, 1):
+        for part in relative_parts:
             current = current / part
             if current.is_symlink():
                 return finish_without_target(
@@ -225,8 +224,17 @@ def main() -> int:
                         return_status=2,
                     )
             else:
-                create_arguments.extend(["--dir", "/" + "/".join(relative_parts[:index])])
-        write_bind_arguments.extend([*create_arguments, "--bind", str(resolved_host), container_value])
+                try:
+                    # The rootfs is mounted read-only before write binds are
+                    # applied. Create the mountpoint in the extracted tree so
+                    # bubblewrap can bind over it after that read-only mount.
+                    current.mkdir(mode=0o755)
+                except OSError:
+                    return finish_without_target(
+                        arguments,
+                        "environment-unavailable: write-bind mountpoint could not be created in rootfs",
+                    )
+        write_bind_arguments.extend(["--bind", str(resolved_host), container_value])
 
     lock_file = None
     if arguments.lock is not None:

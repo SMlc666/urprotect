@@ -62,6 +62,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
                 sudo_path.chmod(0o755)
             environment = os.environ.copy()
             environment["PATH"] = f"{fake_bin}:{environment.get('PATH', '')}"
+            environment["FAKE_ROOTFS_PATH"] = str(rootfs)
             if fake_sudo:
                 environment["FAKE_SUDO_LOG"] = str(sudo_log)
             started = time.monotonic()
@@ -271,6 +272,27 @@ class IsolatedRealSampleTests(unittest.TestCase):
                 'if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
                 'exec "$@"',
                 ["/bin/sh", "-c", "exit 0"],
+                dropper=True,
+                write_bind=(output_root, "/evidence"),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_write_bind_mountpoint_exists_in_read_only_root_before_bwrap_setup(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolated-real-sample-write-bind-rootfs-") as directory:
+            output_root = Path(directory) / "output"
+            output_root.mkdir()
+            result, _ = self.run_helper(
+                'rootfs=""; dropper_root=""; '
+                'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+                'if [ "$1" = "--ro-bind" ]; then '
+                'if [ "$3" = "/" ]; then rootfs="$2"; else dropper_root="$2"; fi; shift 3; '
+                'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; '
+                'else shift; fi; done; '
+                'test -d "$rootfs/evidence" || { '
+                'echo "missing write-bind mountpoint in rootfs" >&2; exit 42; }; '
+                'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; '
+                'exec "$dropper_root/dropper" "$@"; fi; exec "$@"',
+                ["/bin/true"],
                 dropper=True,
                 write_bind=(output_root, "/evidence"),
             )
