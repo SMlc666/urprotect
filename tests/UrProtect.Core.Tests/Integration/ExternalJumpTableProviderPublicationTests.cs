@@ -932,11 +932,31 @@ public sealed class ExternalJumpTableProviderPublicationTests
                 ? "final external consumer instruction/reference chain" : "proven unchanged in-consumer GOT slot", StringComparison.Ordinal));
     }
 
-    [Theory]
-    [InlineData(0x4000UL)]
-    [InlineData(0x100000UL)]
-    public void PublicationPreservesSeparateLayoutNeutralAndSourceAddressDomainsForRebasedConsumers(ulong sourceBaseDelta)
+    [Fact]
+    public void PublicationRejectsSixteenKiBRebaseThatCannotMeetPortablePhdrAlignment()
     {
+        const ulong sourceBaseDelta = 0x4000;
+        using var scenario = new PublicationScenario(sourceBaseDelta);
+        Assert.True(scenario.Proof.SelectedFunction.Value >= sourceBaseDelta);
+        Assert.True(scenario.Proof.GotSlotAddress.Value >= sourceBaseDelta);
+        var firstLoad = scenario.SourceFile.ProgramHeaders.First(header => header.Type == ElfConstants.PtLoad);
+        Assert.Equal(0UL, firstLoad.Offset);
+        Assert.Equal(sourceBaseDelta, firstLoad.VirtualAddress);
+        Assert.Equal(0x1000UL, firstLoad.Alignment);
+        Assert.Equal(0x10000UL, RehydrationLimits.PortableTargetPageSize);
+
+        var result = scenario.Rehydrate(scenario.Artifact);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.InvalidAlignment
+            && diagnostic.Message == "The source PT_LOAD load bias (0x4000) is incongruent with the 0x10000-byte relocated program-header alignment required to map Linux AT_PHDR.");
+    }
+
+    [Fact]
+    public void PublicationPreservesSeparateLayoutNeutralAndSourceAddressDomainsForRebasedConsumers()
+    {
+        const ulong sourceBaseDelta = 0x100000;
         using var scenario = new PublicationScenario(sourceBaseDelta);
         Assert.True(scenario.Proof.SelectedFunction.Value >= sourceBaseDelta);
         Assert.True(scenario.Proof.GotSlotAddress.Value >= sourceBaseDelta);

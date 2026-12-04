@@ -3708,7 +3708,7 @@ public static class ElfLayoutPlanner
         {
             diagnostics.Error(
                 DiagnosticCode.InvalidAlignment,
-                "The source PT_LOAD load bias is incongruent with the relocated program-header alignment.",
+                $"The source PT_LOAD load bias (0x{loadBiasDelta:X}) is incongruent with the 0x{segmentAlignment:X}-byte relocated program-header alignment required to map Linux AT_PHDR.",
                 firstLoad.Offset);
             return false;
         }
