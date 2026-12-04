@@ -1265,6 +1265,38 @@ def check_behavior(
                 fail(f"behavior comparison {field} binding mismatch")
         if sanitized_streams:
             validate_sanitized_real_sample_payloads(root)
+            baseline_isolation = read_json(require_file(root, "baseline-isolation.json"))
+            if baseline_isolation.get("schemaVersion") != 1:
+                fail("baseline-isolation record schema is unsupported")
+            baseline_effective_status = baseline_isolation.get("effectiveStatus")
+            if type(baseline_effective_status) is not int or not 0 <= baseline_effective_status <= 255:
+                fail("baseline-isolation effectiveStatus is malformed")
+            baseline_target_status = baseline_isolation.get("targetStatus")
+            baseline_helper_status = baseline_isolation.get("helperStatus")
+            for field, value in (("targetStatus", baseline_target_status), ("helperStatus", baseline_helper_status)):
+                if value is not None and (type(value) is not int or not 0 <= value <= 255):
+                    fail(f"baseline-isolation {field} is malformed")
+            baseline_target_signal = baseline_isolation.get("targetSignal")
+            if baseline_target_signal is not None and (type(baseline_target_signal) is not int or baseline_target_signal <= 0):
+                fail("baseline-isolation targetSignal is malformed")
+            expected_effective_status = (
+                baseline_target_status
+                if type(baseline_target_status) is int
+                else baseline_helper_status
+                if type(baseline_helper_status) is int
+                else 125
+            )
+            if baseline_effective_status != expected_effective_status:
+                fail("baseline-isolation effectiveStatus does not match its target/helper status")
+            for field in ("stdoutSha256", "stderrSha256"):
+                if not isinstance(baseline_isolation.get(field), str) or not DIGEST.fullmatch(baseline_isolation[field]):
+                    fail(f"baseline-isolation {field} is not a SHA-256 digest")
+            if comparison.get("baselineStatus") != baseline_effective_status:
+                fail("sanitized behavior baselineStatus differs from baseline-isolation effectiveStatus")
+            if comparison.get("baselineStdoutSha256") != baseline_isolation.get("stdoutSha256"):
+                fail("sanitized behavior baselineStdoutSha256 differs from baseline-isolation")
+            if comparison.get("baselineStderrSha256") != baseline_isolation.get("stderrSha256"):
+                fail("sanitized behavior baselineStderrSha256 differs from baseline-isolation")
             for field in (
                 "baselineStdoutSha256", "targetStdoutSha256", "baselineStderrSha256", "targetStderrSha256"
             ):

@@ -2571,14 +2571,37 @@ def check_real_sample_child_evidence(
     except (OSError, subprocess.TimeoutExpired):
         errors.append(f"{project_id}: independent Protected Image checker could not complete")
 
-    child_statuses: list[str] = []
+    child_statuses: dict[str, str] = {}
     for name in ("stage.json", "rehydration.json", "handoff.json", "target-loader.json", "behavioral-oracle.json"):
         try:
             record = read_json(child_root / name, f"{project_id} child {name}")
         except EvidenceError:
-            child_statuses.append("missing")
+            child_statuses[name] = "missing"
             continue
-        child_statuses.append(record.get("status") if isinstance(record, dict) else "malformed")
+        child_statuses[name] = record.get("status") if isinstance(record, dict) else "malformed"
+
+    row_child_bindings = (
+        ("protected-image", "stage.json"),
+        ("rehydrated-native-image", "rehydration.json"),
+        ("baseline-target-behavior", "behavioral-oracle.json"),
+    )
+    for row_stage_name, child_record_name in row_child_bindings:
+        row_stage = next(
+            (item for item in stages if isinstance(item, dict) and item.get("name") == row_stage_name),
+            None,
+        ) if isinstance(stages, list) else None
+        if row_stage is not None and row_stage.get("status") == "passed":
+            child_status = child_statuses.get(child_record_name, "missing")
+            if child_status != "passed":
+                errors.append(
+                    f"{project_id}: row stage {row_stage_name} passed but child {child_record_name} status is {child_status}"
+                )
+    if end_to_end.get("status") == "passed":
+        for name, status in child_statuses.items():
+            if status != "passed":
+                errors.append(
+                    f"{project_id}: passed end-to-end row requires child {name} to pass; observed {status}"
+                )
     rehydration_argv = [
         sys.executable,
         str(SCRIPT_DIR / "check-rehydration-evidence.py"),
@@ -2589,7 +2612,7 @@ def check_real_sample_child_evidence(
         "--sanitized-real-sample",
         "--source-sha256", source_sha256,
     ]
-    if not child_statuses or any(status != "passed" for status in child_statuses):
+    if not child_statuses or any(status != "passed" for status in child_statuses.values()):
         rehydration_argv.append("--expect-failure")
     try:
         result = subprocess.run(

@@ -1097,6 +1097,70 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
                 REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
 
+    def test_sanitized_behavior_rejects_baseline_claims_unbound_to_isolation_record(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
+            root = Path(directory)
+            for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            baseline_stdout = "b" * 64
+            baseline_stderr = "c" * 64
+            target_loader = {
+                "status": "passed",
+                "stdoutSha256": baseline_stdout,
+                "stderrSha256": baseline_stderr,
+            }
+            comparison = {
+                "schemaVersion": 1,
+                "unitId": "real-sample.gnu-bash",
+                "oracleId": "fixture.process-oracle.v1",
+                "sourceSha256": "a" * 64,
+                "nativeImageSha256": "d" * 64,
+                "baselineStatus": 0,
+                "targetStatus": 0,
+                "baselineStdoutSha256": baseline_stdout,
+                "targetStdoutSha256": baseline_stdout,
+                "baselineStderrSha256": baseline_stderr,
+                "targetStderrSha256": baseline_stderr,
+                "statusEqual": True,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+            }
+            comparison_path = root / "behavior-comparison.json"
+            comparison_bytes = (json.dumps(comparison, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            comparison_path.write_bytes(comparison_bytes)
+            (root / "baseline-isolation.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "helperStatus": None,
+                "targetStatus": 7,
+                "targetSignal": None,
+                "effectiveStatus": 7,
+                "stdoutSha256": "e" * 64,
+                "stderrSha256": baseline_stderr,
+            }) + "\n", encoding="utf-8")
+            (root / "behavioral-oracle.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "stage": "behavioral-oracle",
+                "status": "passed",
+                "oracleId": "fixture.process-oracle.v1",
+                "sourceSha256": "a" * 64,
+                "nativeImageSha256": "d" * 64,
+                "comparisonSha256": _sha(comparison_bytes),
+                "baselineStatus": 0,
+                "targetStatus": 0,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+            }) + "\n", encoding="utf-8")
+
+            with self.assertRaisesRegex(SystemExit, "baseline-isolation"):
+                REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                    root,
+                    {"status": "passed"},
+                    target_loader,
+                    "a" * 64,
+                    "d" * 64,
+                    sanitized_streams=True,
+                )
+
     def test_native_helper_uses_sealed_memfd_and_execveat(self) -> None:
         handoff = HANDOFF.read_text(encoding="utf-8")
         for marker in ("memfd_create", "F_ADD_SEALS", "fsync", "execveat", "AT_EMPTY_PATH"):

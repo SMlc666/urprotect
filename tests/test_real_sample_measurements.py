@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,6 +166,52 @@ class RealSampleMeasurementTests(unittest.TestCase):
             )
 
             self.assertEqual([], errors)
+
+    def test_passed_row_rejects_failed_child_behavior_stage(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-child-forged-pass-") as directory:
+            artifacts_root = Path(directory) / ".artifacts"
+            sample_root = artifacts_root / "real-samples" / "pr" / "gnu-bash"
+            child_root = artifacts_root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            sample_root.mkdir(parents=True)
+            child_root.mkdir(parents=True)
+            for name, status in (
+                ("stage.json", "passed"),
+                ("rehydration.json", "passed"),
+                ("handoff.json", "passed"),
+                ("target-loader.json", "passed"),
+                ("behavioral-oracle.json", "failed"),
+            ):
+                (child_root / name).write_text(json.dumps({"status": status}) + "\n", encoding="utf-8")
+            end_to_end = {
+                "status": "passed",
+                "stages": [
+                    {"name": "original-input", "status": "passed"},
+                    {"name": "candidate", "status": "passed"},
+                    {"name": "protected-image", "status": "passed"},
+                    {"name": "rehydrated-native-image", "status": "passed"},
+                    {"name": "baseline-target-behavior", "status": "passed"},
+                    {"name": "byte-dependent-source-checks", "status": "passed"},
+                ],
+            }
+
+            with mock.patch.object(
+                GATE.subprocess,
+                "run",
+                return_value=subprocess.CompletedProcess([], 0, "", ""),
+            ):
+                errors = GATE.check_real_sample_child_evidence(
+                    sample_root,
+                    artifacts_root,
+                    project_id="gnu-bash",
+                    tier="pr",
+                    source_sha256="a" * 64,
+                    end_to_end=end_to_end,
+                )
+
+            self.assertTrue(
+                any("behavioral-oracle" in error and "passed" in error for error in errors),
+                errors,
+            )
 
     def test_measurement_rejects_symlinks_in_counted_evidence(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
