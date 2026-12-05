@@ -275,6 +275,7 @@ for function in document.get("functions", []):
 path.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY_SANITIZE_STAGE
   fi
+  python3 "$repo_root/scripts/normalize-protected-image-stage.py" "$stage_path" "$role_path" "$manifest_path"
   (
     cd "$artifact_root"
     find . -type f ! -name 'SHA256SUMS*' -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum
@@ -387,6 +388,8 @@ set -e
 if [[ ! -s "$stage_path" ]]; then
   write_failure_stage "protect-image command exited ${producer_status} without a stage record"
 fi
+
+python3 "$repo_root/scripts/normalize-protected-image-stage.py" "$stage_path" "$role_path" "$manifest_path"
 
 # The CLI's publisher atomically writes artifact, role, stage, and the initial
 # producer manifest. Add the retained command streams and close the evidence tree

@@ -28,6 +28,23 @@ class ProtectedImageWorkflowTests(unittest.TestCase):
         self.assertIn(".artifacts/protected-image/", block)
         self.assertIn("include-hidden-files: true", block)
 
+    def test_real_sample_producer_normalizes_runner_paths_before_retaining_stage(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        producer = runner.index('if [[ -n "$sample_input" ]]; then', runner.index("for required_command"))
+        next_producer = runner.index("cc=()", producer)
+        real_sample_path = runner[producer:next_producer]
+        self.assertIn("normalize-protected-image-stage.py", real_sample_path)
+        self.assertLess(
+            real_sample_path.index("normalize-protected-image-stage.py"),
+            real_sample_path.rindex("find . -type f"),
+        )
+        fixture_path = runner[runner.index("cc=()") :]
+        self.assertEqual(2, runner.count("normalize-protected-image-stage.py"))
+        self.assertLess(
+            fixture_path.index("normalize-protected-image-stage.py"),
+            fixture_path.rindex("find . -type f"),
+        )
+
     def test_shard_verifier_requires_actual_product_units(self) -> None:
         start = self.workflow.index("  independent-evaluator:")
         end = self.workflow.index("  ci-quality-gate:", start)
