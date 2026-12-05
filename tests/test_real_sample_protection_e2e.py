@@ -202,8 +202,27 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
     def test_row_runner_uses_the_locked_selector_without_a_bash_symbol_guard(self) -> None:
         source = RUNNER.read_text(encoding="utf-8")
 
-        self.assertIn("selector = selector_values[0]", source)
+        self.assertIn("def resolve_selected_row_policy(", source)
+        self.assertIn("len(selectors) != 1", source)
         self.assertNotIn('selector != "dynsym:2385"', source)
+
+    def test_selected_glibc_rows_are_admitted_without_qualifying_bionic_or_musl(self) -> None:
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
+
+        runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
+            "perl", project_by_id["perl"], policy
+        )
+        self.assertEqual(("glibc", "dynsym:289"), (runtime, selector))
+
+        runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
+            "nodejs", project_by_id["nodejs"], policy
+        )
+        self.assertEqual(("bionic", "dynsym:20826"), (runtime, selector))
+
+        with self.assertRaisesRegex(E2E.RowError, "measured-ineligible"):
+            E2E.resolve_selected_row_policy("alpine-7zip", project_by_id["alpine-7zip"], policy)
 
     def test_gnu_bash_test_binop_probe_is_used_for_baseline_and_target_behavior(self) -> None:
         policy = json.loads(

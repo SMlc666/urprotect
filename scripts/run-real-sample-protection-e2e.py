@@ -573,6 +573,45 @@ def select_behavior_argv(
     return list(locked_baseline_command)
 
 
+def resolve_selected_row_policy(
+    project_id: str,
+    project: dict[str, Any],
+    policy: dict[str, Any],
+) -> tuple[str, str, dict[str, Any]]:
+    """Resolve one explicitly selected glibc row or the frozen Node.js row."""
+    candidates = policy.get("pilotCandidates")
+    candidate = candidates.get(project_id) if isinstance(candidates, dict) else None
+    projects = policy.get("projects")
+    policy_row = projects.get(project_id) if isinstance(projects, dict) else None
+    target = project.get("target")
+    provenance = project.get("provenance")
+    runtime = target.get("runtime") if isinstance(target, dict) else None
+    if not isinstance(candidate, dict) or not isinstance(policy_row, dict):
+        raise RowError("project is not in the locked function-protection tranche")
+    if policy_row.get("selectionStatus", "selected") == "ineligible":
+        raise RowError("measured-ineligible project must not run a selected-function candidate")
+    if policy_row.get("selectionStatus", "selected") != "selected":
+        raise RowError("project has an unsupported function-selection status")
+    if runtime not in {"glibc", "bionic"} or (runtime == "bionic" and project_id != "nodejs"):
+        raise RowError("end-to-end protection is limited to glibc rows and the frozen Node.js Bionic row")
+    if (
+        candidate.get("runtime") != runtime
+        or candidate.get("memberPath") != (provenance.get("artifactPath") if isinstance(provenance, dict) else None)
+        or policy_row.get("runtime") != runtime
+        or policy_row.get("memberPath") != (provenance.get("artifactPath") if isinstance(provenance, dict) else None)
+        or policy_row.get("archiveSha256") != (provenance.get("archiveSha256") if isinstance(provenance, dict) else None)
+        or policy_row.get("passes") != candidate.get("passes")
+    ):
+        raise RowError("selected candidate does not match its locked project/runtime policy")
+    selectors = policy_row.get("selectors")
+    if not isinstance(selectors, list) or len(selectors) != 1 or not isinstance(selectors[0], str):
+        raise RowError("selected project must have exactly one locked selector")
+    passes = policy_row.get("passes")
+    if not isinstance(passes, list) or not passes:
+        raise RowError("selected project has no locked protection pass")
+    return runtime, selectors[0], policy_row
+
+
 def _stage(name: str, status: str, **fields: Any) -> dict[str, Any]:
     result = {"name": name, "status": status}
     result.update(fields)
@@ -695,30 +734,17 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
     project_id = arguments.project_id
     tier = arguments.tier
     unit = f"real-sample.{project_id}"
-    if project_id not in {"gnu-bash", "nodejs"} or tier not in {"pr", "nightly", "release"}:
-        raise RowError("end-to-end protection is restricted to the locked glibc and Bionic pilot rows")
+    if tier not in {"pr", "nightly", "release"}:
+        raise RowError("end-to-end protection tier is unsupported")
 
     manifest = load_json(arguments.manifest, "real-sample manifest")
     policy = load_json(arguments.protection_policy, "protection policy")
     project_rows = manifest.get("corpus", {}).get("projects", []) if isinstance(manifest, dict) else []
     project = next((item for item in project_rows if item.get("projectId") == project_id), None)
-    policy_row = policy.get("projects", {}).get(project_id) if isinstance(policy, dict) else None
-    if not isinstance(project, dict) or not isinstance(policy_row, dict):
+    if not isinstance(project, dict):
         raise RowError("selected real-sample project is missing from the locked manifest or policy")
-    selector_values = policy_row.get("selectors")
-    if not isinstance(selector_values, list) or len(selector_values) != 1:
-        raise RowError("selected pilot row must have exactly one locked selector")
-    selector = selector_values[0]
+    expected_runtime, selector, policy_row = resolve_selected_row_policy(project_id, project, policy)
     target = project.get("target", {})
-    runtime = target.get("runtime") if isinstance(target, dict) else None
-    expected_runtime = {"gnu-bash": "glibc", "nodejs": "bionic"}[project_id]
-    if (
-        runtime != expected_runtime
-        or policy_row.get("runtime") != expected_runtime
-        or policy_row.get("memberPath") != project.get("provenance", {}).get("artifactPath")
-        or policy_row.get("archiveSha256") != project.get("provenance", {}).get("archiveSha256")
-    ):
-        raise RowError("selected candidate does not match its locked project/runtime policy")
     source_sha256 = policy_row.get("sourceSha256")
     if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
         raise RowError("locked pilot source digest is invalid")
@@ -1099,7 +1125,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             checker_env = runner_env.copy()
             protected_check_argv = [
                 "python3", str(repo_root / "scripts/check-protected-image-evidence.py"), str(unit_root),
-                "--tier", tier, "--runtime", "glibc", "--unit", unit,
+                "--tier", tier, "--runtime", expected_runtime, "--unit", unit,
             ]
             if producer_stage.get("status") != "passed":
                 protected_check_argv.append("--expect-failure")
@@ -1110,7 +1136,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             )
             rehydration_check_argv = [
                 "python3", str(repo_root / "scripts/check-rehydration-evidence.py"), str(unit_root),
-                "--tier", tier, "--runtime", "glibc", "--unit", unit,
+                "--tier", tier, "--runtime", expected_runtime, "--unit", unit,
                 "--sanitized-real-sample", "--source-sha256", source_sha256,
             ]
             if not child_chain_passed:
