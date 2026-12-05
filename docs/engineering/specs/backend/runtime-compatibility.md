@@ -94,11 +94,22 @@ Both profiles use a frame-relative encoded offset.
 The managed/native standalone handoff uses this sequence:
 
 ```text
-memfd_create(name, MFD_CLOEXEC)
+memfd_create(name, MFD_CLOEXEC | MFD_EXEC)
 -> write and flush verified source bytes
 -> fchmod(fd, 0700)
 -> execveat(fd, "", argv, envp, AT_EMPTY_PATH)
 ```
+
+When `MFD_EXEC` is rejected with `EINVAL`, the handoff may retry with
+`MFD_CLOEXEC` for kernels that predate the flag. It must not retry after any
+other error. Retain the final `memfd_create` and `execveat` errno values when
+the operation fails; for the native rehydration helper also retain the
+observed `/proc/sys/vm/memfd_noexec` scope when readable. This makes an
+executable-memfd policy denial distinguishable from an ELF or TLS loader
+failure without weakening the kernel policy.
+
+The native rehydration helper additionally requests `MFD_ALLOW_SEALING` and
+applies its required seals before the same executable `execveat` handoff.
 
 The HostContext system-loader adapter uses a separate sealed-image sequence:
 
