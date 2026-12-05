@@ -54,10 +54,14 @@ must use the same explicit wrapper contract; test the actual invocation tokens.
   row path escape and existing failure directories. These are failure
   diagnostics, not a successful matrix or published runtime-failure row; no
   successful matrix inventory is manufactured.
-- Canonical promotion is exactly the registry's `promotedRows`. Currently four
-  models (`initial-exec`, `local-dynamic`, `general-dynamic`, `tlsdesc`) have
-  native AArch64 glibc HostContext current-thread evidence. Other tuples remain
-  unpromoted, including local-exec, workers, outer TLS, musl, and bionic.
+- Canonical promotion is exactly the registry's `promotedRows`. Four models
+  (`initial-exec`, `local-dynamic`, `general-dynamic`, `tlsdesc`) have native
+  AArch64 glibc HostContext current-thread evidence. Separately, six Phase 3 S1
+  rows are accepted-and-runs without being canonical promotions: HostContext
+  local-exec and all five outer-execveat models. Thus the exact-head inventory
+  artifact from run `47495804895` on head `9e02388` has 10 accepted rows (4
+  promoted, 6 accepted-but-unpromoted), 15 profile-inapplicable rows, and 35
+  open rows. Tuples outside those ten remain unpromoted.
 - Matrix-level results use the registry vocabulary `accepted-and-runs`,
   `environment-unavailable`, `runtime-failure`, and `not-applicable`. Only
   `accepted-and-runs` with both independently checked child roots is a positive
@@ -66,9 +70,10 @@ must use the same explicit wrapper contract; test the actual invocation tokens.
   does not close a row; closure requires a tuple-specific registered scope rule,
   matching reason, and checker-verified row-bound evidence. In the current 60-row
   inventory, exactly 15 outer-execveat/registered-worker tuples are closed by
-  the profile-inapplicability rule; the four promoted rows are accepted, and
-  the other 41 remain open. HostContext registered-worker placeholders remain
-  open and cannot borrow the outer-profile rule.
+  the profile-inapplicability rule; the four promoted and six accepted-but-
+  unpromoted rows are accepted, and the other 35 remain open. HostContext
+  registered-worker placeholders remain open and cannot borrow the outer-
+  profile rule.
 - Each accepted row binds `stage.json` `tlsEvidence` model/runtime/profile/
   lifecycle, `expectedEntryStatus`, source/protected/native paths and hashes,
   runtime identity, and the corresponding matrix row. Paths stay within the

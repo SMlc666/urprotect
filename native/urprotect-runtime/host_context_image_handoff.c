@@ -14,6 +14,16 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/*
+ * The HostContext local-exec fixture uses a fixed AArch64 TPREL +16 access.
+ * Its entry is dlopened, so that access reads the host executable's initial
+ * PT_TLS block; it cannot name the DSO's dynamically allocated TLS block.
+ * Keep the matching initialized slot in this handoff executable for both the
+ * source and rehydrated entry paths.
+ */
+__thread volatile int32_t urp_tlsle_host_anchor
+    __attribute__((tls_model("local-exec"))) = 43;
+
 #if defined(__BIONIC__) || defined(__ANDROID__)
 #define RUNTIME_IDENTITY_CARRIER_SCHEMA_VERSION 2
 #else

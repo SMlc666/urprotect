@@ -38,6 +38,15 @@ from real_sample_schema import (
     ISOLATION_PRODUCER,
     ISOLATION_PROTOCOL_VERSION,
     ISOLATION_TIMEOUT_STATUS,
+    MAX_ISOLATION_MODE_PROBE_BYTES,
+    ROOT_MODE_PROBE_DENIALS,
+    ROOT_MODE_PROBE_SUCCESS,
+)
+
+DEFAULT_LD_LIBRARY_PATH = (
+    "/lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:"
+    "/usr/lib/aarch64-linux-gnu/blas:/usr/lib/aarch64-linux-gnu/lapack:"
+    "/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf"
 )
 
 
@@ -47,12 +56,19 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stdout", required=True, type=Path)
     parser.add_argument("--stderr", required=True, type=Path)
     parser.add_argument("--result-json", required=True, type=Path)
+    parser.add_argument("--mode", required=True, choices=("root", "auto"))
+    parser.add_argument(
+        "--require-mode",
+        choices=("root",),
+        default=None,
+        help="refuse automatic fallback to rootless when this stage requires root-mode execution",
+    )
     parser.add_argument("--timeout", required=True, type=int)
     parser.add_argument("--memory-bytes", required=True, type=int)
     parser.add_argument("--process-limit", required=True, type=int)
     parser.add_argument("--output-limit", required=True, type=int)
     parser.add_argument("--argv0", default=None)
-    parser.add_argument("--dropper", default=None)
+    parser.add_argument("--dropper", required=True)
     parser.add_argument("--lock", default=None)
     parser.add_argument(
         "--write-bind",
@@ -61,6 +77,21 @@ def parse_args() -> argparse.Namespace:
         metavar=("HOST_DIR", "CONTAINER_DIR"),
         default=[],
         help="bind one explicit runner-temporary output directory read-write in the isolated root",
+    )
+    parser.add_argument(
+        "--read-bind",
+        action="append",
+        nargs=2,
+        metavar=("HOST_DIR", "CONTAINER_DIR"),
+        default=[],
+        help="bind one explicit runner-owned input directory read-only under the isolated root's /tmp",
+    )
+    parser.add_argument(
+        "--library-path-dir",
+        action="append",
+        default=[],
+        metavar="CONTAINER_DIR",
+        help="prepend one explicitly read-bound directory to the isolated target's library search path",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser.parse_args()
@@ -75,9 +106,6 @@ def bounded_preexec(
     set_no_new_privs: bool,
 ) -> None:
     os.setsid()
-    # PR_SET_NO_NEW_PRIVS=38, PR_SET_NO_NEW_PRIVS_ON=1.  Keep this in the
-    # child before bubblewrap starts so the target cannot gain privileges even
-    # on hosts whose bubblewrap predates --disable-setuid.
     if set_no_new_privs:
         libc = ctypes.CDLL(None, use_errno=True)
         if libc.prctl(38, 1, 0, 0, 0) != 0:
@@ -107,6 +135,7 @@ def write_result(
     helper_status: int | None,
     target_status: int | None,
     readiness_seen: bool,
+    mode_selection: dict[str, object],
     signal_number: int | None = None,
 ) -> None:
     if helper_status == ISOLATION_TIMEOUT_STATUS:
@@ -125,6 +154,7 @@ def write_result(
         "targetStatus": target_status,
         "readinessSeen": readiness_seen,
         "outcome": outcome,
+        "modeSelection": mode_selection,
     }
     if signal_number is not None:
         record["targetSignal"] = signal_number
@@ -145,6 +175,7 @@ def finish_without_target(
     *,
     helper_status: int | None = ISOLATION_ENVIRONMENT_STATUS,
     return_status: int | None = None,
+    mode_selection: dict[str, object] | None = None,
 ) -> int:
     print(message, file=sys.stderr)
     write_result(
@@ -153,8 +184,162 @@ def finish_without_target(
         helper_status=helper_status,
         target_status=None,
         readiness_seen=False,
+        mode_selection=mode_selection or {
+            "requestedMode": arguments.mode,
+            "mode": None,
+            "criterion": "preflight-not-reached",
+            "callerEuid": os.geteuid(),
+            "credentialPath": None,
+            "rootProbe": None,
+        },
     )
     return helper_status if return_status is None else return_status
+
+
+def build_bwrap_command(
+    *,
+    bwrap: str,
+    mode: str,
+    rootfs: Path,
+    write_bind_arguments: list[str],
+    read_bind_arguments: list[str],
+    library_path_dirs: list[str],
+    dropper_bind: list[str],
+    dropper_env: list[str],
+    argv0: list[str],
+    target_command: list[str],
+) -> list[str]:
+    command = [bwrap, "--die-with-parent", "--new-session"]
+    if mode == "rootless":
+        command.append("--unshare-user")
+    command.extend([
+        "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "--clearenv", "--cap-drop", "ALL",
+    ])
+    if mode == "root":
+        command.extend(["--cap-add", "CAP_SETGID", "--cap-add", "CAP_SETUID"])
+    elif mode == "rootless":
+        command.extend(["--uid", "65533", "--gid", "65533"])
+    else:
+        raise ValueError("unsupported isolation mode")
+    command.extend([
+        "--ro-bind", str(rootfs), "/",
+        "--tmpfs", "/tmp",
+        *write_bind_arguments,
+        *read_bind_arguments,
+        *dropper_bind,
+        "--proc", "/proc",
+        "--dev", "/dev",
+        "--chdir", "/tmp",
+        "--setenv", "PATH", "/bin:/usr/bin:/sbin:/usr/sbin",
+        "--setenv", "HOME", "/tmp",
+        "--setenv", "TERM", "xterm",
+        "--setenv", "LANG", "C.UTF-8",
+        "--setenv", "LC_ALL", "C.UTF-8",
+        "--setenv", "LD_LIBRARY_PATH", ":".join([*library_path_dirs, DEFAULT_LD_LIBRARY_PATH]),
+        *dropper_env,
+        *argv0,
+        "--",
+        *target_command,
+    ])
+    return command
+
+
+def root_probe_record(status: int, stdout: bytes, stderr: bytes) -> dict[str, object]:
+    return {
+        "status": status,
+        "stdoutHex": stdout[:MAX_ISOLATION_MODE_PROBE_BYTES].hex(),
+        "stderrHex": stderr[:MAX_ISOLATION_MODE_PROBE_BYTES].hex(),
+        "stdoutTruncated": len(stdout) > MAX_ISOLATION_MODE_PROBE_BYTES,
+        "stderrTruncated": len(stderr) > MAX_ISOLATION_MODE_PROBE_BYTES,
+    }
+
+
+def select_mode(
+    arguments: argparse.Namespace,
+    *,
+    bwrap: str,
+    rootfs: Path,
+    dropper: Path,
+) -> tuple[dict[str, object], str | None, str | None, str | None]:
+    """Keep the real-sample root contract explicit; probe before rootless fallback."""
+    caller_euid = os.geteuid()
+    sudo = shutil.which("sudo") if caller_euid != 0 else None
+    setpriv = shutil.which("setpriv")
+    credential_path = "direct-root" if caller_euid == 0 else "sudo-root" if sudo else None
+    selection: dict[str, object] = {
+        "requestedMode": arguments.mode,
+        "mode": None,
+        "criterion": "preflight-not-reached",
+        "callerEuid": caller_euid,
+        "credentialPath": credential_path,
+        "rootProbe": None,
+    }
+    if arguments.mode == "root":
+        if caller_euid != 0 and sudo is None:
+            selection["criterion"] = "root-mode-requested-without-root-credentials"
+            return selection, None, sudo, setpriv
+        selection["mode"] = "root"
+        selection["criterion"] = "explicit-root-policy"
+        return selection, "root", sudo, setpriv
+
+    if caller_euid != 0 and sudo is None:
+        selection["criterion"] = "root-mode-unavailable-without-sudo"
+        return selection, None, sudo, setpriv
+
+    probe_command = build_bwrap_command(
+        bwrap=bwrap,
+        mode="root",
+        rootfs=rootfs,
+        write_bind_arguments=[],
+        read_bind_arguments=[],
+        library_path_dirs=[],
+        dropper_bind=["--dir", "/tmp/urp", "--ro-bind", str(dropper.parent), "/tmp/urp"],
+        dropper_env=[
+            "--setenv", "URP_ISOLATION_MODE", "root",
+            "--setenv", "URP_MODE_PROBE_ONLY", "1",
+        ],
+        argv0=[],
+        target_command=[f"/tmp/urp/{dropper.name}", "--mode-probe"],
+    )
+    wrapped_probe = ([sudo, "-n"] if sudo else []) + probe_command
+    try:
+        probe = subprocess.run(
+            wrapped_probe,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            check=False,
+            timeout=min(arguments.timeout, 10),
+        )
+        status = min(255, probe.returncode) if probe.returncode >= 0 else min(255, 128 - probe.returncode)
+        stdout = probe.stdout
+        stderr = probe.stderr
+    except subprocess.TimeoutExpired as error:
+        status = ISOLATION_TIMEOUT_STATUS
+        stdout = error.stdout or b""
+        stderr = error.stderr or b""
+    except OSError as error:
+        status = ISOLATION_ENVIRONMENT_STATUS
+        stdout = b""
+        stderr = f"root mode preflight could not start: {error}\n".encode("utf-8", errors="replace")
+    selection["rootProbe"] = root_probe_record(status, stdout, stderr)
+    if status == 0 and stdout == b"" and stderr == ROOT_MODE_PROBE_SUCCESS:
+        selection["mode"] = "root"
+        selection["criterion"] = "root-capability-probe-passed"
+        return selection, "root", sudo, setpriv
+    if (status, stderr) in ROOT_MODE_PROBE_DENIALS and stdout == b"":
+        if caller_euid == 0:
+            selection["criterion"] = "root-capability-probe-denied-with-root-caller"
+            return selection, None, sudo, setpriv
+        if sudo is not None and setpriv is not None:
+            selection["mode"] = "rootless"
+            selection["criterion"] = "root-capability-probe-denied"
+            selection["credentialPath"] = "sudo-setpriv"
+            return selection, "rootless", sudo, setpriv
+        selection["criterion"] = "root-capability-probe-denied-without-rootless-prerequisites"
+        return selection, None, sudo, setpriv
+    selection["criterion"] = "root-probe-failed-unclassified"
+    return selection, None, sudo, setpriv
 
 
 def main() -> int:
@@ -183,6 +368,9 @@ def main() -> int:
         return finish_without_target(arguments, "environment-unavailable: bubblewrap is missing")
 
     write_bind_arguments: list[str] = []
+    tmpfs_write_bind_directories: set[str] = set()
+    read_bind_arguments: list[str] = []
+    tmpfs_read_bind_directories: set[str] = set()
     container_directory = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
     for host_value, container_value in arguments.write_bind:
         host_path = Path(host_value)
@@ -204,29 +392,117 @@ def main() -> int:
                 helper_status=None,
                 return_status=2,
             )
-        relative_parts = Path(container_value).parts[1:]
-        current = rootfs
-        create_arguments: list[str] = []
-        for index, part in enumerate(relative_parts, 1):
-            current = current / part
-            if current.is_symlink():
-                return finish_without_target(
-                    arguments,
-                    "usage: invalid write-bind destination type",
-                    helper_status=None,
-                    return_status=2,
-                )
-            if current.exists():
-                if not current.is_dir():
+        if arguments.dropper is not None and (
+            container_value == "/tmp" or container_value == "/tmp/urp" or container_value.startswith("/tmp/urp/")
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: write-bind destination conflicts with the isolation dropper",
+                helper_status=None,
+                return_status=2,
+            )
+        if container_value.startswith("/tmp/"):
+            # /tmp is replaced by a private tmpfs before these mounts are
+            # applied. Create destinations there with bubblewrap itself so a
+            # rootless caller never needs to mutate a read-only host rootfs.
+            relative_parts = Path(container_value).parts[2:]
+            current = "/tmp"
+            for part in relative_parts:
+                current = f"{current}/{part}"
+                if current not in tmpfs_write_bind_directories:
+                    write_bind_arguments.extend(["--dir", current])
+                    tmpfs_write_bind_directories.add(current)
+        else:
+            relative_parts = Path(container_value).parts[1:]
+            current = rootfs
+            for part in relative_parts:
+                current = current / part
+                if current.is_symlink():
                     return finish_without_target(
                         arguments,
                         "usage: invalid write-bind destination type",
                         helper_status=None,
                         return_status=2,
                     )
-            else:
-                create_arguments.extend(["--dir", "/" + "/".join(relative_parts[:index])])
-        write_bind_arguments.extend([*create_arguments, "--bind", str(resolved_host), container_value])
+                if current.exists():
+                    if not current.is_dir():
+                        return finish_without_target(
+                            arguments,
+                            "usage: invalid write-bind destination type",
+                            helper_status=None,
+                            return_status=2,
+                        )
+                else:
+                    try:
+                        # The rootfs is mounted read-only before write binds are
+                        # applied. Create this mountpoint in the extracted tree.
+                        current.mkdir(mode=0o755)
+                    except OSError:
+                        return finish_without_target(
+                            arguments,
+                            "environment-unavailable: write-bind mountpoint could not be created in rootfs",
+                        )
+        write_bind_arguments.extend(["--bind", str(resolved_host), container_value])
+
+    read_bind_destinations: set[str] = set()
+    for host_value, container_value in arguments.read_bind:
+        host_path = Path(host_value)
+        try:
+            resolved_host = host_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return finish_without_target(arguments, "environment-unavailable: read-bind host directory is unavailable")
+        if (
+            not host_path.is_absolute()
+            or host_path.is_symlink()
+            or resolved_host != host_path
+            or not resolved_host.is_dir()
+            or not container_directory.fullmatch(container_value)
+            or not container_value.startswith("/tmp/")
+            or any(part in {".", ".."} for part in Path(container_value).parts)
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: read-bind requires a regular host directory and a contained /tmp destination",
+                helper_status=None,
+                return_status=2,
+            )
+        if (
+            container_value == "/tmp/urp"
+            or container_value.startswith("/tmp/urp/")
+            or container_value in read_bind_destinations
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: read-bind destination conflicts with another isolation mount",
+                helper_status=None,
+                return_status=2,
+            )
+        relative_parts = Path(container_value).parts[2:]
+        current = "/tmp"
+        for part in relative_parts:
+            current = f"{current}/{part}"
+            if current not in tmpfs_read_bind_directories:
+                read_bind_arguments.extend(["--dir", current])
+                tmpfs_read_bind_directories.add(current)
+        read_bind_arguments.extend(["--ro-bind", str(resolved_host), container_value])
+        read_bind_destinations.add(container_value)
+
+    library_path_dirs: list[str] = []
+    for container_value in arguments.library_path_dir:
+        if (
+            not container_directory.fullmatch(container_value)
+            or not container_value.startswith("/tmp/")
+            or any(part in {".", ".."} for part in Path(container_value).parts)
+            or container_value not in read_bind_destinations
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: library-path directory must name an explicit read-bind destination",
+                helper_status=None,
+                return_status=2,
+            )
+        if container_value not in library_path_dirs:
+            library_path_dirs.append(container_value)
 
     lock_file = None
     if arguments.lock is not None:
@@ -251,11 +527,86 @@ def main() -> int:
                 fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
                 lock_file.close()
             return finish_without_target(arguments, "environment-unavailable: isolation dropper is missing")
+    else:
+        dropper = Path("/nonexistent")
+
+    mode_selection, selected_mode, sudo, setpriv = select_mode(
+        arguments,
+        bwrap=bwrap,
+        rootfs=rootfs,
+        dropper=dropper,
+    )
+    if selected_mode is None:
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        return finish_without_target(
+            arguments,
+            f"environment-unavailable: isolation mode selection failed ({mode_selection['criterion']})",
+            mode_selection=mode_selection,
+        )
+
+    if arguments.require_mode is not None and selected_mode != arguments.require_mode:
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        return finish_without_target(
+            arguments,
+            f"environment-unavailable: required {arguments.require_mode} isolation mode is unavailable "
+            f"(automatic selection chose {selected_mode})",
+            mode_selection=mode_selection,
+        )
+
+    if selected_mode == "rootless" and (sudo is None or setpriv is None):
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        mode_selection["mode"] = None
+        mode_selection["criterion"] = "root-capability-probe-denied-without-rootless-prerequisites"
+        return finish_without_target(
+            arguments,
+            "environment-unavailable: rootless isolation requires sudo and setpriv",
+            mode_selection=mode_selection,
+        )
+
+    if selected_mode == "rootless" and (os.geteuid() == 0 or os.getuid() == 0):
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        mode_selection["mode"] = None
+        mode_selection["criterion"] = "root-capability-probe-denied-with-root-caller"
+        return finish_without_target(
+            arguments,
+            "environment-unavailable: rootless isolation requires a non-root caller",
+            mode_selection=mode_selection,
+        )
+
+    if selected_mode == "rootless" and setpriv is None:
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        mode_selection["mode"] = None
+        mode_selection["criterion"] = "root-capability-probe-denied-without-rootless-prerequisites"
+        return finish_without_target(
+            arguments,
+            "environment-unavailable: setpriv is required for rootless isolation",
+            mode_selection=mode_selection,
+        )
+
+    dropper_env = ["--setenv", "URP_ISOLATION_MODE", selected_mode]
+    if selected_mode == "rootless":
+        dropper_env.extend([
+            "--setenv", "URP_EXPECTED_PARENT_UID", str(os.getuid()),
+            "--setenv", "URP_EXPECTED_PARENT_GID", str(os.getgid()),
+        ])
+    argv0 = ["--argv0", arguments.argv0] if arguments.argv0 is not None else []
+    target_command = command
+    if arguments.dropper is not None:
         dropper_bind = ["--dir", "/tmp/urp", "--ro-bind", str(dropper.parent), "/tmp/urp"]
-        dropper_env = ["--setenv", "URP_ARGV0", arguments.argv0 or command[0]]
+        dropper_env.extend(["--setenv", "URP_ARGV0", arguments.argv0 or command[0]])
         argv0 = []
         target_command = [f"/tmp/urp/{dropper.name}", *command]
-    ready_expected = arguments.dropper is not None
+    ready_expected = True
     ready_token = secrets.token_hex(32) if ready_expected else None
     ready_marker = (
         f"__URP_ISOLATION_READY__:{ready_token}__".encode("ascii")
@@ -264,41 +615,31 @@ def main() -> int:
     )
     if ready_token is not None:
         dropper_env.extend(["--setenv", "URP_READY_TOKEN", ready_token])
-    # sudo can close unknown descriptors. The static dropper therefore emits
-    # a per-run readiness marker on stderr only after bubblewrap has completed
-    # namespace setup; the marker is removed before stderr is retained.
-    sudo = shutil.which("sudo") if os.geteuid() != 0 else None
-
-    wrapped = ([sudo, "-n"] if sudo else []) + [
-        bwrap,
-        "--die-with-parent",
-        "--new-session",
-        "--unshare-net",
-        "--unshare-pid",
-        "--unshare-ipc",
-        "--unshare-uts",
-        "--clearenv",
-        "--cap-drop", "ALL",
-        "--cap-add", "CAP_SETGID",
-        "--cap-add", "CAP_SETUID",
-        "--ro-bind", str(rootfs), "/",
-        "--tmpfs", "/tmp",
-        *write_bind_arguments,
-        *dropper_bind,
-        "--proc", "/proc",
-        "--dev", "/dev",
-        "--chdir", "/tmp",
-        "--setenv", "PATH", "/bin:/usr/bin:/sbin:/usr/sbin",
-        "--setenv", "HOME", "/tmp",
-        "--setenv", "TERM", "xterm",
-        "--setenv", "LANG", "C.UTF-8",
-        "--setenv", "LC_ALL", "C.UTF-8",
-        "--setenv", "LD_LIBRARY_PATH", "/lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu/blas:/usr/lib/aarch64-linux-gnu/lapack:/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf",
-        *dropper_env,
-        *argv0,
-        "--",
-        *target_command,
-    ]
+    bwrap_command = build_bwrap_command(
+        bwrap=bwrap,
+        mode=selected_mode,
+        rootfs=rootfs,
+        write_bind_arguments=write_bind_arguments,
+        read_bind_arguments=read_bind_arguments,
+        library_path_dirs=library_path_dirs,
+        dropper_bind=dropper_bind,
+        dropper_env=dropper_env,
+        argv0=argv0,
+        target_command=target_command,
+    )
+    if selected_mode == "rootless":
+        assert sudo is not None and setpriv is not None
+        wrapped = [
+            sudo, "-n", setpriv,
+            "--reuid", str(os.getuid()),
+            "--regid", str(os.getgid()),
+            "--clear-groups",
+            "--no-new-privs",
+            "--",
+            *bwrap_command,
+        ]
+    else:
+        wrapped = ([sudo, "-n"] if sudo else []) + bwrap_command
 
     def child_preexec() -> None:
         bounded_preexec(
@@ -306,7 +647,7 @@ def main() -> int:
             arguments.memory_bytes,
             arguments.process_limit,
             arguments.output_limit,
-            set_no_new_privs=sudo is None,
+            set_no_new_privs=selected_mode == "root" and sudo is None,
         )
 
     try:
@@ -321,7 +662,11 @@ def main() -> int:
         if lock_file is not None:
             fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
             lock_file.close()
-        return finish_without_target(arguments, f"environment-unavailable: could not start bubblewrap: {error}")
+        return finish_without_target(
+            arguments,
+            f"environment-unavailable: could not start bubblewrap: {error}",
+            mode_selection=mode_selection,
+        )
 
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     selector = selectors.DefaultSelector()
@@ -387,18 +732,10 @@ def main() -> int:
     ready_seen = ready_marker is not None and ready_marker in captured_stderr
     if ready_marker is not None:
         captured_stderr = captured_stderr.replace(ready_marker, b"")
-    stderr_text = captured_stderr.lower()
-    bwrap_setup_markers = (
-        b"bubblewrap",
-        b"bwrap:",
-        b"setting up namespace",
-        b"setting up uid map",
-        b"creating new namespace",
-        b"failed to set up",
-    )
-    setup_failed = not timed_out and not output_limited and not ready_seen and (
-        ready_expected or any(marker in stderr_text for marker in bwrap_setup_markers)
-    )
+    # The dropper emits a per-run marker only after bubblewrap has completed
+    # setup. Without that boundary, a target can print bwrap-like diagnostics
+    # and be misclassified as a pre-launch environment failure.
+    setup_failed = not timed_out and not output_limited and not ready_seen
 
     arguments.stdout.write_bytes(bytes(buffers["stdout"]))
     arguments.stderr.write_bytes(captured_stderr)
@@ -414,6 +751,7 @@ def main() -> int:
             helper_status=ISOLATION_TIMEOUT_STATUS,
             target_status=None,
             readiness_seen=ready_seen,
+            mode_selection=mode_selection,
         )
         return ISOLATION_TIMEOUT_STATUS
     if setup_failed:
@@ -424,6 +762,7 @@ def main() -> int:
             helper_status=ISOLATION_ENVIRONMENT_STATUS,
             target_status=None,
             readiness_seen=False,
+            mode_selection=mode_selection,
         )
         return ISOLATION_ENVIRONMENT_STATUS
 
@@ -440,6 +779,7 @@ def main() -> int:
         helper_status=None,
         target_status=target_status,
         readiness_seen=ready_seen,
+        mode_selection=mode_selection,
         signal_number=signal_number,
     )
     # Preserve the target's normal exit status for callers that still inspect

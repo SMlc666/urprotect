@@ -51,6 +51,16 @@ TLSGD_FIXTURE := $(BUILD_DIR)/host-context-tlsgd-fixture.so
 TLSGD_FIXTURE_OBJECT := $(BUILD_DIR)/host-context-tlsgd-fixture.S.o
 TLSDESC_FIXTURE := $(BUILD_DIR)/host-context-tlsdesc-fixture.so
 TLSDESC_FIXTURE_OBJECT := $(BUILD_DIR)/host-context-tlsdesc-fixture.S.o
+TLS_OUTER_FIXTURES := $(BUILD_DIR)/tls-outer-local-exec-fixture \
+	$(BUILD_DIR)/tls-outer-initial-exec-fixture \
+	$(BUILD_DIR)/tls-outer-local-dynamic-fixture \
+	$(BUILD_DIR)/tls-outer-general-dynamic-fixture \
+	$(BUILD_DIR)/tls-outer-tlsdesc-fixture
+TLS_OUTER_PATH_PROVIDER := $(BUILD_DIR)/libtls-outer-path-provider.so
+TLS_OUTER_LD_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-local-dynamic-entry.S.o
+TLS_OUTER_GD_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-general-dynamic-entry.S.o
+TLS_OUTER_DESC_ENTRY_OBJECT := $(BUILD_DIR)/tls-outer-tlsdesc-entry.S.o
+TLS_OUTER_INTERPRETER_OBJECT := $(BUILD_DIR)/tls-outer-interpreter.S.o
 THREADED_TLS_FIXTURE := $(BUILD_DIR)/host-context-threaded-tls-fixture.so
 THREADED_TLS_FIXTURE_OBJECT := $(BUILD_DIR)/host-context-threaded-tls-fixture.o
 THREADED_TLS_HARNESS := $(BUILD_DIR)/host-context-threaded-tls-harness
@@ -111,7 +121,7 @@ ENTRY_FIXTURE_LDFLAGS ?=
 INDIRECT_CONTROL_FIXTURE_LDFLAGS ?=
 HOST_CONTEXT_PLATFORM_CFLAGS ?=
 
-.PHONY: all test runtime self-test host-context-launcher host-context-entry-fixture host-context-image-handoff host-image-validation-probe tls-validation-test symbol-fixture symbol-self-test plt-fixture plt-self-test version-self-test dependency-fixture tls-fixture tlsle-fixture tlsld-fixture tlsgd-fixture tlsdesc-fixture threaded-tls-fixture threaded-tls-harness threaded-tls-trace-test threaded-tls-runtime-test thread-adapter-test cfi-fixture cfi-runtime-test jump-table-fixture jump-table-index-clobber-fixture external-jump-table-fixture external-provider-fixtures external-provider-self-test external-provider-image-handoff external-provider-provider-loaded-rollback-test shared-jump-table-fixture dynamic-import-fixture static-function-pointer-fixture native-image-handoff native-handoff-test native-process-identity-self-test property-fixture graph-fixture graph-self-test contract-probe contract-check clean check-host
+.PHONY: all test runtime self-test host-context-launcher host-context-entry-fixture host-context-image-handoff host-image-validation-probe tls-validation-test symbol-fixture symbol-self-test plt-fixture plt-self-test version-self-test dependency-fixture tls-fixture tlsle-fixture tlsld-fixture tlsgd-fixture tlsdesc-fixture tls-outer-fixtures threaded-tls-fixture threaded-tls-harness threaded-tls-trace-test threaded-tls-runtime-test thread-adapter-test cfi-fixture cfi-runtime-test jump-table-fixture jump-table-index-clobber-fixture external-jump-table-fixture external-provider-fixtures external-provider-self-test external-provider-image-handoff external-provider-provider-loaded-rollback-test shared-jump-table-fixture dynamic-import-fixture static-function-pointer-fixture native-image-handoff native-handoff-test native-process-identity-self-test property-fixture graph-fixture graph-self-test contract-probe contract-check clean check-host
 
 all: test
 
@@ -155,6 +165,8 @@ tlsld-fixture: $(TLSLD_FIXTURE)
 tlsgd-fixture: $(TLSGD_FIXTURE)
 
 tlsdesc-fixture: $(TLSDESC_FIXTURE)
+
+tls-outer-fixtures: $(TLS_OUTER_FIXTURES)
 
 dynamic-tls-fixture: $(DYNAMIC_TLS_FIXTURE)
 
@@ -401,6 +413,46 @@ $(TLSDESC_FIXTURE): $(TLSDESC_FIXTURE_OBJECT) patch_tlsdesc_dynamic_tags.py
 $(TLSDESC_FIXTURE_OBJECT): host_context_tlsdesc_fixture.S
 	@mkdir -p "$(BUILD_DIR)"
 	$(AS) -o "$@" "$<"
+
+$(BUILD_DIR)/tls-outer-local-exec-fixture: tls_outer_executable.c $(TLS_OUTER_PATH_PROVIDER)
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -fPIE -ftls-model=local-exec -DTLS_OUTER_LOCAL_EXEC=1 -Wl,-pie,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+
+$(BUILD_DIR)/tls-outer-initial-exec-fixture: tls_outer_executable.c $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -ftls-model=initial-exec -DTLS_OUTER_INITIAL_EXEC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+
+$(BUILD_DIR)/tls-outer-local-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_LD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_LOCAL_DYNAMIC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_LD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+
+$(BUILD_DIR)/tls-outer-general-dynamic-fixture: tls_outer_executable.c $(TLS_OUTER_GD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_GD_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+
+$(BUILD_DIR)/tls-outer-tlsdesc-fixture: tls_outer_executable.c $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) $(TLS_OUTER_PATH_PROVIDER)
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -O2 -pie -fPIC -DTLS_OUTER_TLSDESC=1 -Wl,-shared,--no-relax,--emit-relocs,--export-dynamic,--build-id=none,-z,lazy -Wl,-rpath,$(abspath $(BUILD_DIR)) -L$(abspath $(BUILD_DIR)) -Wl,--no-as-needed "$<" $(TLS_OUTER_DESC_ENTRY_OBJECT) $(TLS_OUTER_INTERPRETER_OBJECT) -l:$(notdir $(TLS_OUTER_PATH_PROVIDER)) -o "$@"
+
+$(TLS_OUTER_LD_ENTRY_OBJECT): tls_outer_local_dynamic_entry.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_GD_ENTRY_OBJECT): tls_outer_general_dynamic_entry.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_DESC_ENTRY_OBJECT): tls_outer_tlsdesc_entry.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_INTERPRETER_OBJECT): tls_outer_interpreter.S
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) -c "$<" -o "$@"
+
+$(TLS_OUTER_PATH_PROVIDER): tls_outer_path_provider.c
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -fPIC -shared -Wl,-soname,$(notdir $@),--hash-style=gnu,--build-id=none,-z,now "$<" -o "$@"
 
 $(THREADED_TLS_FIXTURE): $(THREADED_TLS_FIXTURE_OBJECT)
 	@mkdir -p "$(BUILD_DIR)"

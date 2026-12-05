@@ -92,8 +92,9 @@ handoffs, and closed artifact hashes. This row does not promote other table
 encodings, imported/runtime-owned tables, function pointers, musl, or bionic.
 The exact `libc.so.6` dependency slice, including its import-version boundary,
 is specified separately below.
-Broader dependency graphs, dynamic TLS, live-thread lifecycle, and unknown GNU
-properties remain outside the bounded validated rows.
+Broader dependency graphs, dynamic TLS outside the explicitly listed native
+AArch64 glibc HostContext current-thread rows, live-thread lifecycle, and unknown
+GNU properties remain outside the bounded validated rows.
 
 The first expanded ELF slice is sectionless `ET_DYN`: section headers are
 optional metadata, so the parser and validator use bounded program headers and

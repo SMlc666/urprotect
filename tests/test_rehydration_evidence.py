@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import base64
 import errno
 import hashlib
@@ -22,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RUNNER = ROOT / "scripts/run-rehydration-e2e.sh"
 CHECKER = ROOT / "scripts/check-rehydration-evidence.py"
+ISOLATION_DIAGNOSTICS = ROOT / "scripts/rehydration-isolation-diagnostics.py"
 INDIRECT_RUNNER = ROOT / "scripts/run-indirect-control-e2e.sh"
 HANDOFF = ROOT / "native/urprotect-runtime/native_image_handoff.c"
 INDIRECT_CHECKER = ROOT / "scripts/check-indirect-control-evidence.py"
@@ -47,10 +49,47 @@ if REHYDRATION_CHECKER_SPEC is None or REHYDRATION_CHECKER_SPEC.loader is None:
     raise RuntimeError("could not import rehydration checker by explicit file path")
 REHYDRATION_PRIVATE_CHECKER = importlib.util.module_from_spec(REHYDRATION_CHECKER_SPEC)
 REHYDRATION_CHECKER_SPEC.loader.exec_module(REHYDRATION_PRIVATE_CHECKER)
+ISOLATION_DIAGNOSTICS_SPEC = importlib.util.spec_from_file_location(
+    "rehydration_test_isolation_diagnostics", ISOLATION_DIAGNOSTICS
+)
+if ISOLATION_DIAGNOSTICS_SPEC is None or ISOLATION_DIAGNOSTICS_SPEC.loader is None:
+    raise RuntimeError("could not import isolation diagnostic helper by explicit file path")
+ISOLATION_DIAGNOSTICS_MODULE = importlib.util.module_from_spec(ISOLATION_DIAGNOSTICS_SPEC)
+ISOLATION_DIAGNOSTICS_SPEC.loader.exec_module(ISOLATION_DIAGNOSTICS_MODULE)
 
 
 def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+ROOTLESS_MODE_SELECTION = {
+    "requestedMode": "auto",
+    "mode": "rootless",
+    "criterion": "root-capability-probe-denied",
+    "callerEuid": 1000,
+    "credentialPath": "sudo-setpriv",
+    "rootProbe": {
+        "status": 125,
+        "stdoutHex": "",
+        "stderrHex": b"dropper: setgid: Operation not permitted\n".hex(),
+        "stdoutTruncated": False,
+        "stderrTruncated": False,
+    },
+}
+ROOT_MODE_SELECTION = {
+    "requestedMode": "auto",
+    "mode": "root",
+    "criterion": "root-capability-probe-passed",
+    "callerEuid": 1001,
+    "credentialPath": "sudo-root",
+    "rootProbe": {
+        "status": 0,
+        "stdoutHex": "",
+        "stderrHex": b"__URP_ROOT_MODE_PROBE_OK__".hex(),
+        "stdoutTruncated": False,
+        "stderrTruncated": False,
+    },
+}
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -387,6 +426,13 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn("run-host-context-rehydration-e2e.sh", self.runner)
         self.assertIn("host-context-entry", self.runner)
         self.assertIn("execveat", self.runner)
+
+    def test_real_sample_exit_cleanup_defines_manifest_closer_before_prerequisite_guard(self) -> None:
+        definition = self.runner.index("\nclose_manifest() {")
+        sanitizer = self.runner.index("\nreal_sample_sanitize() {")
+        prerequisite_guard = self.runner.index("if ! command -v musl-gcc")
+        self.assertLess(definition, sanitizer)
+        self.assertLess(definition, prerequisite_guard)
 
     def test_workflow_runs_the_managed_tls_initial_exec_evidence_lane(self) -> None:
         self.assertIn("run-tls-host-context-rehydration-e2e.sh", self.workflow)
@@ -913,6 +959,512 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
 
+    def test_root_mode_baseline_stages_only_the_locked_source_executable(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        for marker in (
+            "baseline-runtime",
+            "libtls-outer-path-provider.so",
+            "--read-bind",
+            "--library-path-dir",
+            "baseline_runtime_container='/tmp/urp-baseline-runtime'",
+            'baseline_exec_argv[0]="$baseline_runtime_container/source-image"',
+            '--dropper "$isolation_dropper" --argv0 "$baseline_argv0"',
+            'if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then',
+            'baseline_argv0="${baseline_argv[0]}"',
+            'baseline_exec_argv=("${baseline_argv[@]}")',
+            "baseline_runtime_bind_args=()",
+            "baseline_library_path_args=()",
+            'baseline_runtime_bind_args=(--read-bind "$baseline_runtime_root" "$baseline_runtime_container")',
+            'baseline_library_path_args=(--library-path-dir "$baseline_runtime_container")',
+            '"${baseline_runtime_bind_args[@]}"',
+            '"${baseline_library_path_args[@]}"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+        self.assertNotIn("real-sample baseline argv executable does not match", runner)
+        self.assertLess(
+            runner.index('baseline_exec_argv=("${baseline_argv[@]}")'),
+            runner.index('if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then'),
+        )
+        self.assertLess(
+            runner.index('if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then'),
+            runner.index('baseline_exec_argv[0]="$baseline_runtime_container/source-image"'),
+        )
+        self.assertEqual(
+            runner.count('"${baseline_runtime_bind_args[@]}"'),
+            2,
+            "baseline and memfd handoff must use the same optional read-only runtime bind",
+        )
+        self.assertEqual(
+            runner.count('"${baseline_library_path_args[@]}"'),
+            2,
+            "baseline and memfd handoff must use the same optional provider search directory",
+        )
+
+    def test_shared_isolation_auto_mode_is_explicit_and_retained_for_both_children(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        checker = CHECKER.read_text(encoding="utf-8")
+        self.assertEqual(runner.count("--mode auto"), 2)
+        self.assertEqual(runner.count("--require-mode root"), 2)
+        self.assertIn("--require-isolation-mode root", runner)
+        self.assertIn('"modeSelection": result.get("modeSelection")', runner)
+        self.assertIn('handoff-isolation.json', runner)
+        self.assertIn("modeSelection", checker)
+
+    def test_root_mode_handoff_reclaims_private_child_outputs_before_copy(self) -> None:
+        helper = ROOT / "scripts/reclaim-root-isolated-evidence.py"
+        self.assertTrue(helper.is_file(), "root-mode evidence ownership helper is missing")
+        runner = RUNNER.read_text(encoding="utf-8")
+        reclaim_call = runner.index("reclaim-root-isolated-evidence.py")
+        copy_call = runner.index('for evidence_name in handoff.json target.stdout target.stderr')
+        self.assertLess(reclaim_call, copy_call)
+
+        sudo = shutil.which("sudo")
+        if os.geteuid() != 0 and (sudo is None or subprocess.run(
+            [sudo, "-n", "true"], check=False, capture_output=True
+        ).returncode != 0):
+            self.skipTest("the root ownership integration requires passwordless sudo")
+        with tempfile.TemporaryDirectory(prefix="root-isolated-evidence-ownership-") as directory:
+            root = Path(directory) / "target-evidence"
+            root.mkdir()
+            root.chmod(0o733)
+            expected = {
+                "handoff.json": b'{"status":"passed"}\n',
+                "target.stdout": b"TLS:43\n",
+                "target.stderr": b"",
+            }
+            for name, contents in expected.items():
+                path = root / name
+                path.write_bytes(contents)
+                path.chmod(0o600)
+                if os.geteuid() == 0:
+                    os.chown(path, 65534, 65534)
+                else:
+                    assert sudo is not None
+                    changed = subprocess.run(
+                        [sudo, "-n", "chown", "65534:65534", "--", str(path)],
+                        check=False,
+                        capture_output=True,
+                    )
+                    self.assertEqual(0, changed.returncode, changed.stderr.decode(errors="replace"))
+
+            completed = subprocess.run(
+                [sys.executable, str(helper), "--root", str(root), "--child-uid", "65534", "--child-gid", "65534"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+            self.assertEqual(0o700, root.stat().st_mode & 0o777)
+            for name, contents in expected.items():
+                path = root / name
+                self.assertEqual(contents, path.read_bytes())
+                self.assertEqual(os.getuid(), path.stat().st_uid)
+                self.assertEqual(os.getgid(), path.stat().st_gid)
+                self.assertEqual(0o600, path.stat().st_mode & 0o777)
+
+    def test_required_root_checker_rejects_executed_rootless_handoff(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-required-root-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 67,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 67})
+
+            with self.assertRaisesRegex(SystemExit, "handoff isolation did not use required root mode"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(
+                    root,
+                    required_mode="root",
+                    expect_failure=False,
+                )
+
+    def test_sanitized_isolation_mode_records_bind_to_both_helper_results(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-mode-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "effectiveStatus": 125,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+                "stdoutSha256": "a" * 64,
+                "stderrSha256": "b" * 64,
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 0})
+
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
+            handoff_result["modeSelection"] = {**ROOTLESS_MODE_SELECTION, "callerEuid": 1001}
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            with self.assertRaisesRegex(SystemExit, "baseline and handoff isolation mode decisions differ"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+            handoff_result["modeSelection"] = ROOTLESS_MODE_SELECTION
+            _write_json(root / "handoff-isolation.json", handoff_result)
+
+            baseline = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
+            baseline["modeSelection"] = {
+                **ROOTLESS_MODE_SELECTION,
+                "callerEuid": 1001,
+            }
+            _write_json(root / "baseline-isolation.json", baseline)
+            with self.assertRaisesRegex(SystemExit, "baseline isolation mode selection differs"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
+    def test_gnu_bash_ci_protocol_v2_mode_records_are_not_orphaned_diagnostics(self) -> None:
+        """Keep the successful Round 10 gnu-bash baseline/handoff records checkable."""
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-gnu-bash-protocol-v2-") as directory:
+            root = Path(directory) / "real-sample.gnu-bash"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stderrSha256": "949f3a5561f0120221468e025c0993aa070921bcdc9194ebbc53c9b53402a0cd",
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 1,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 1})
+
+            # These are the artifact's exact mode records: the v1 baseline
+            # summary and its v2 helper result agree, as does the v2 handoff.
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
+    def test_real_sample_isolation_helper_failures_keep_their_own_protocol_diagnostics(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        checker = CHECKER.read_text(encoding="utf-8")
+        for marker in (
+            "rehydration-isolation-diagnostics.py",
+            '--side "$side"',
+            "baseline \"$work_root/baseline-result.json\"",
+            "handoff \"$work_root/handoff-isolation-result.json\"",
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+        self.assertIn("check_isolation_helper_diagnostics", checker)
+
+    def test_real_sample_rehydration_uses_the_shared_launch_boundary_dropper(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn('isolation_dropper_source="$repo_root/scripts/isolation-dropper.c"', runner)
+        self.assertIn('musl-gcc -static -O2 -s "$isolation_dropper_source" -o "$isolation_dropper"', runner)
+        self.assertEqual(runner.count('--dropper "$isolation_dropper"'), 2)
+
+    def test_tls_handoff_stages_files_and_outputs_in_the_bound_tmpfs_directory(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn('target_evidence_root="$work_root/target-evidence"', runner)
+        self.assertIn('target_runtime_host="$target_evidence_root/$unit"', runner)
+        self.assertIn('target_runtime_bin="/tmp/urprotect-evidence/${unit}"', runner)
+        self.assertIn('chmod 0733 "$target_evidence_root"', runner)
+        self.assertIn('--write-bind "$target_evidence_root" /tmp/urprotect-evidence', runner)
+        self.assertIn('/tmp/urprotect-evidence/handoff.json', runner)
+        self.assertIn('/tmp/urprotect-evidence/target.stdout', runner)
+        self.assertIn('/tmp/urprotect-evidence/target.stderr', runner)
+        self.assertNotIn('"$runtime_root_arg${target_runtime_bin}"', runner)
+        self.assertNotIn('/opt/urprotect-e2e/', runner)
+
+    def test_prelaunch_isolation_failure_retains_protocol_and_bwrap_streams(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-diagnostic-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            })
+            wrapper_stdout = inputs / "wrapper.stdout"
+            wrapper_stdout.write_bytes(b"")
+            wrapper_stderr = inputs / "wrapper.stderr"
+            wrapper_stderr.write_bytes(b"environment-unavailable: bubblewrap setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed: Operation not permitted\n")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root,
+                "handoff",
+                result_path,
+                wrapper_stdout,
+                wrapper_stderr,
+                isolation_stdout,
+                isolation_stderr,
+            )
+
+            self.assertIsNotNone(record)
+            assert record is not None
+            self.assertEqual("helper-environment", record["outcome"])
+            self.assertIs(False, record["attempted"])
+            self.assertIsNone(record["targetStatus"])
+            self.assertEqual(ROOTLESS_MODE_SELECTION, record["modeSelection"])
+            self.assertEqual(
+                b"bwrap: Creating new namespace failed: Operation not permitted\n",
+                (root / "handoff-isolation.stderr").read_bytes(),
+            )
+            expected_message = ISOLATION_DIAGNOSTICS_MODULE.describe_helper_failure(record)
+            self.assertIn("handoff target was not invoked", expected_message)
+            _write_json(root / "handoff-command.json", {
+                "exitStatus": record["helperStatus"],
+                "stdoutSha256": record["helperStdoutSha256"],
+                "stderrSha256": record["helperStderrSha256"],
+            })
+            _write_json(root / "handoff-isolation.json", json.loads(result_path.read_text(encoding="utf-8")))
+            _write_json(root / "handoff.json", {
+                "schemaVersion": 1,
+                "stage": "native-handoff",
+                "status": "failed",
+                "diagnostic": expected_message,
+                "helperStatus": "not-run",
+                "firstFailureStage": "native-handoff",
+                "execveatInvoked": False,
+                "targetStatus": None,
+            })
+            def close_manifest() -> None:
+                entries = []
+                for path in sorted(root.iterdir()):
+                    if path.name == "SHA256SUMS":
+                        continue
+                    entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+                (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            stage_path = root / "handoff.json"
+            stage = json.loads(stage_path.read_text(encoding="utf-8"))
+            stage["diagnostic"] = "native handoff helper returned status 125"
+            _write_json(stage_path, stage)
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "handoff stage diagnostic differs"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            stage["diagnostic"] = expected_message
+            _write_json(stage_path, stage)
+            (root / "handoff-isolation.stderr").write_bytes(b"changed\n")
+            close_manifest()
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "helper diagnostic hash mismatch"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+    def test_baseline_isolation_diagnostic_binds_recorded_baseline_status_and_streams(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            })
+            helper_stdout = inputs / "helper.stdout"
+            helper_stdout.write_bytes(b"")
+            helper_stderr = inputs / "helper.stderr"
+            helper_stderr.write_bytes(b"environment-unavailable: setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed\n")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root,
+                "baseline",
+                result_path,
+                helper_stdout,
+                helper_stderr,
+                isolation_stdout,
+                isolation_stderr,
+            )
+            assert record is not None
+            (root / "baseline-isolation-result.json").write_bytes(result_path.read_bytes())
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "effectiveStatus": 125,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+                "stdoutSha256": record["isolationStdoutSha256"],
+                "stderrSha256": record["isolationStderrSha256"],
+            })
+            entries = []
+            for path in sorted(root.iterdir()):
+                entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+            (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            baseline = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
+            baseline["effectiveStatus"] = 0
+            _write_json(root / "baseline-isolation.json", baseline)
+            entries = []
+            for path in sorted(root.iterdir()):
+                if path.name != "SHA256SUMS":
+                    entries.append(f"{_sha(path.read_bytes())}  {path.name}\n")
+            (root / "SHA256SUMS").write_text("".join(entries), encoding="utf-8")
+            REHYDRATION_PRIVATE_CHECKER.check_closed_manifest(root)
+            with self.assertRaisesRegex(SystemExit, "baseline isolation status differs"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+    def test_isolation_helper_diagnostics_never_retain_attempted_target_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-target-output-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 7,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            })
+            paths = []
+            for name in ("wrapper.stdout", "wrapper.stderr", "isolation.stdout", "isolation.stderr"):
+                path = inputs / name
+                path.write_bytes(b"possible target output\n")
+                paths.append(path)
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root, "handoff", result_path, *paths
+            )
+
+            self.assertIsNone(record)
+            self.assertEqual([], list(root.iterdir()))
+
     def test_real_sample_handoff_retention_does_not_dereference_symlinks(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
         self.assertIn(
@@ -1097,6 +1649,58 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
                 REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
 
+    def test_sanitized_target_loader_binds_hashes_to_handoff_after_stream_redaction(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-sanitized-target-loader-") as directory:
+            root = Path(directory)
+            for name in ("target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            native_hash = "d" * 64
+            handoff_hash = "e" * 64
+            stdout = b"TLS:43\n"
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "loaderId": "kernel.execveat-at-empty-path",
+                "targetStatus": 0,
+                "targetSignal": None,
+                "stdoutBytes": len(stdout),
+                "stderrBytes": 0,
+            }
+            _write_json(root / "target-loader.json", {
+                "schemaVersion": 1,
+                "stage": "target-loader",
+                "status": "passed",
+                "loaderId": "kernel.execveat-at-empty-path",
+                "nativeImageSha256": native_hash,
+                "evidenceSha256": handoff_hash,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "stdoutSha256": _sha(stdout),
+                "stderrSha256": _sha(b""),
+                "stdoutBytes": len(stdout),
+                "stderrBytes": 0,
+            })
+
+            with self.assertRaisesRegex(SystemExit, "stdoutSha256 does not bind its retained stream"):
+                REHYDRATION_PRIVATE_CHECKER.check_target_loader(
+                    root, handoff, handoff_hash, native_hash,
+                )
+            target_loader = REHYDRATION_PRIVATE_CHECKER.check_target_loader(
+                root, handoff, handoff_hash, native_hash, sanitized_streams=True,
+            )
+            self.assertEqual("passed", target_loader["status"])
+            checker_tree = ast.parse(CHECKER.read_text(encoding="utf-8"))
+            calls = [
+                node for node in ast.walk(checker_tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "check_target_loader"
+            ]
+            self.assertEqual(1, len(calls))
+            arguments = {keyword.arg: ast.unparse(keyword.value) for keyword in calls[0].keywords}
+            self.assertEqual("args.sanitized_real_sample", arguments.get("sanitized_streams"))
+
     def test_sanitized_behavior_rejects_baseline_claims_unbound_to_isolation_record(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
             root = Path(directory)
@@ -1134,6 +1738,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 "targetStatus": 7,
                 "targetSignal": None,
                 "effectiveStatus": 7,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
                 "stdoutSha256": "e" * 64,
                 "stderrSha256": baseline_stderr,
             }) + "\n", encoding="utf-8")
@@ -1165,6 +1770,130 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         handoff = HANDOFF.read_text(encoding="utf-8")
         for marker in ("memfd_create", "F_ADD_SEALS", "fsync", "execveat", "AT_EMPTY_PATH"):
             self.assertIn(marker, handoff)
+
+    def test_native_handoff_v2_binds_execveat_errno_for_retained_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-handoff-errno-") as directory:
+            root = Path(directory)
+            image_hash = "a" * 64
+            rehydration_hash = "b" * 64
+            rehydration = {
+                "status": "passed",
+                "preHandoffRecordSha256": rehydration_hash,
+            }
+            _write_json(root / "rehydration.json", rehydration)
+            handoff = {
+                "schemaVersion": 2,
+                "stage": "native-handoff",
+                "status": "failed",
+                "helperStatus": "failed",
+                "helperExitCode": 67,
+                "nativeImageSha256": image_hash,
+                "rehydrationRecordSha256": rehydration_hash,
+                "loaderId": "kernel.execveat-at-empty-path",
+                "memfdCreateInvoked": True,
+                "memfdCreateErrno": 0,
+                "memfdExecFlagRequested": True,
+                "legacyMemfdFallback": False,
+                "memfdNoexecScope": 1,
+                "memfdCreated": True,
+                "fchmodStatus": "passed",
+                "fsyncStatus": "passed",
+                "sealsSupported": True,
+                "sealsApplied": True,
+                "execveatInvoked": True,
+                "execveatStatus": "failed",
+                "execveatErrno": 13,
+                "targetStatus": 127,
+                "targetSignal": None,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+                "firstFailureStage": "native-handoff",
+                "diagnostic": "ExecveatFailed",
+            }
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
+
+            REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root, rehydration, image_hash, "glibc", False,
+            )
+
+            handoff["execveatErrno"] = None
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "execveat failure lacks a retained errno"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
+
+    def test_native_handoff_v3_binds_proc_fd_fallback_after_empty_path_eacces(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-handoff-proc-fd-") as directory:
+            root = Path(directory)
+            image_hash = "a" * 64
+            rehydration_hash = "b" * 64
+            rehydration = {
+                "status": "passed",
+                "preHandoffRecordSha256": rehydration_hash,
+            }
+            _write_json(root / "rehydration.json", rehydration)
+            (root / "target.stdout").write_bytes(b"TLS:43\n")
+            (root / "target.stderr").write_bytes(b"")
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "helperStatus": "passed",
+                "helperExitCode": 0,
+                "nativeImageSha256": image_hash,
+                "rehydrationRecordSha256": rehydration_hash,
+                "loaderId": "kernel.execveat-at-empty-path-with-proc-self-fd-fallback",
+                "memfdCreateInvoked": True,
+                "memfdCreateErrno": 0,
+                "memfdExecFlagRequested": True,
+                "legacyMemfdFallback": False,
+                "memfdNoexecScope": 0,
+                "memfdCreated": True,
+                "fchmodStatus": "passed",
+                "fsyncStatus": "passed",
+                "sealsSupported": True,
+                "sealsApplied": True,
+                "execveatInvoked": True,
+                "execveatStatus": "failed",
+                "execveatErrno": 13,
+                "execveatFallbackInvoked": True,
+                "execveatFallbackStatus": "passed",
+                "execveatFallbackErrno": 0,
+                "execveatFallbackPath": "/proc/self/fd/7",
+                "targetStatus": 43,
+                "targetSignal": None,
+                "stdoutBytes": 7,
+                "stderrBytes": 0,
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+                "firstFailureStage": None,
+                "diagnostic": "",
+            }
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
+
+            REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root, rehydration, image_hash, "glibc", False,
+            )
+
+            handoff["execveatStatus"] = "passed"
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "primary execveat status differs from its errno"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
+
+            handoff["execveatStatus"] = "failed"
+            handoff["execveatFallbackPath"] = "/tmp/unbound-image"
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "fallback path must identify the same proc fd"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
 
 
 class IndirectControlEvidenceTests(unittest.TestCase):

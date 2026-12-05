@@ -28,6 +28,14 @@
     "general-dynamic": "native/urprotect-runtime/build/host-context-tlsgd-fixture.so",
     "tlsdesc": "native/urprotect-runtime/build/host-context-tlsdesc-fixture.so"
   },
+  "outerSourceFixtures": {
+    "local-exec": "native/urprotect-runtime/build/tls-outer-local-exec-fixture",
+    "initial-exec": "native/urprotect-runtime/build/tls-outer-initial-exec-fixture",
+    "local-dynamic": "native/urprotect-runtime/build/tls-outer-local-dynamic-fixture",
+    "general-dynamic": "native/urprotect-runtime/build/tls-outer-general-dynamic-fixture",
+    "tlsdesc": "native/urprotect-runtime/build/tls-outer-tlsdesc-fixture"
+  },
+  "outerPathFixture": "native/urprotect-runtime/build/libtls-outer-path-provider.so",
   "controlRow": "initial-exec.host-context-entry.glibc.current-thread",
   "promotedRows": [
     "general-dynamic.host-context-entry.glibc.current-thread",
