@@ -158,7 +158,16 @@ produces a blocked report with an empty inventory rather than no report. The pol
 selectors for gnu-bash, caddy, and nodejs, and records alpine-7zip as
 ineligible from its measured `_init`/`_fini` inventory. No function is selected
 automatically or via an all-functions selector. Slice 1 reports mark candidate
-execution as not started, and these files contain no sample binaries.
+execution as not started at that checkpoint, and these files contain no sample
+binaries. In exact-head PR run #1093, the gnu-bash candidate failed independent
+behavior validation, alpine-7zip remained ineligible with zero candidates
+while baseline and wrapper passed, and the selected nodejs candidate was
+unavailable after the `PassUnsupported` / `AddressUnmapped` producer failure.
+Caddy candidate execution remains not started; no row has an independently
+validated transformed function. The root README records the per-row elapsed
+and sanitized-byte measurements plus uploaded payload totals. Payload bytes
+are the uncompressed contents of retained evidence files, not the compressed
+artifact size.
 
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
