@@ -756,6 +756,21 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn('mode_selection.get("requestedMode") != "auto"', checker_source)
         self.assertIn('baseline_result.get("modeSelection") != target_result.get("modeSelection")', checker_source)
 
+    def test_path_preserving_launcher_requests_exec_memfd_with_legacy_fallback(self) -> None:
+        launcher = (ROOT / "native/urprotect-launcher/launcher_main.c").read_text(encoding="utf-8")
+        shell_test = (ROOT / "native/urprotect-launcher/test_launcher.sh").read_text(encoding="utf-8")
+
+        self.assertIn("URP_MEMFD_EXEC", launcher)
+        self.assertIn("errno != EINVAL", launcher)
+        self.assertIn("return syscall(SYS_memfd_create, name, URP_MEMFD_CLOEXEC);", launcher)
+        self.assertIn("SYS_memfd_create", launcher)
+        self.assertIn("SYS_execveat", launcher)
+        self.assertIn("int execveat_errno = errno;", launcher)
+        self.assertIn("urp_report_errno(", launcher)
+        self.assertIn('"execveat failed for the recovered payload"', launcher)
+        self.assertIn("grep -q 'URP_MEMFD_EXEC'", shell_test)
+        self.assertIn("grep -q 'errno != EINVAL'", shell_test)
+
     def test_outer_tlsdesc_build_preserves_lazy_resolver_tags(self) -> None:
         makefile = (ROOT / "native/urprotect-runtime/Makefile").read_text(encoding="utf-8")
         target = makefile.split("$(BUILD_DIR)/tls-outer-tlsdesc-fixture:", 1)[1].split(

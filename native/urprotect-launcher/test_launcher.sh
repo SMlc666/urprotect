@@ -28,6 +28,9 @@ if grep -qE 'mkdtemp|execve\(' "${script_dir}/launcher_main.c"; then
 fi
 grep -q 'SYS_memfd_create' "${script_dir}/launcher_main.c"
 grep -q 'SYS_execveat' "${script_dir}/launcher_main.c"
+grep -q 'URP_MEMFD_EXEC' "${script_dir}/launcher_main.c"
+grep -q 'errno != EINVAL' "${script_dir}/launcher_main.c"
+grep -q 'urp_report_errno' "${script_dir}/launcher_main.c"
 
 run_expected_failure() {
   local executable="$1"

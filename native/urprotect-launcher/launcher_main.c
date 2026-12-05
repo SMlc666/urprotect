@@ -28,6 +28,7 @@
 #define URP_MAX_ARGUMENTS 4096U
 #define URP_LAUNCHER_ABI_MARKER "URPROTECT-AARCH64-LAUNCHER-V3"
 #define URP_MEMFD_CLOEXEC 1U
+#define URP_MEMFD_EXEC 0x0010U
 
 static const uint8_t urp_header_magic[8] = {'U', 'R', 'P', 'C', 'K', '0', '1', 0};
 static const uint8_t urp_trailer_magic[8] = {'U', 'R', 'T', 'R', 'A', 'I', 'L', '1'};
@@ -84,6 +85,40 @@ static int urp_report(int status, const char *code, const char *message)
     (void)urp_write_all(STDERR_FILENO, message, urp_string_length(message));
     (void)urp_write_all(STDERR_FILENO, "\n", 1U);
     return status;
+}
+
+static int urp_report_errno(int status, const char *code, const char *message, int error_number)
+{
+    char digits[10];
+    size_t digit_count = 0U;
+    unsigned int value = (unsigned int)error_number;
+    do {
+        digits[digit_count++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value != 0U && digit_count < sizeof(digits));
+
+    (void)urp_write_all(STDERR_FILENO, code, urp_string_length(code));
+    (void)urp_write_all(STDERR_FILENO, ": ", 2U);
+    (void)urp_write_all(STDERR_FILENO, message, urp_string_length(message));
+    (void)urp_write_all(STDERR_FILENO, " (errno=", 8U);
+    while (digit_count > 0U) {
+        --digit_count;
+        (void)urp_write_all(STDERR_FILENO, &digits[digit_count], 1U);
+    }
+    (void)urp_write_all(STDERR_FILENO, ")\n", 2U);
+    return status;
+}
+
+static long urp_create_executable_memfd(const char *name)
+{
+    long result = syscall(
+        SYS_memfd_create,
+        name,
+        URP_MEMFD_CLOEXEC | URP_MEMFD_EXEC);
+    if (result >= 0L || errno != EINVAL) {
+        return result;
+    }
+    return syscall(SYS_memfd_create, name, URP_MEMFD_CLOEXEC);
 }
 
 static uint16_t urp_read_u16_le(const uint8_t *bytes)
@@ -603,9 +638,14 @@ static int urp_write_payload_and_exec(
     memcpy(source_name, frame->source_name, frame->source_name_size);
     source_name[frame->source_name_size] = '\0';
 
-    long memfd_result = syscall(SYS_memfd_create, "urprotect-payload", URP_MEMFD_CLOEXEC);
+    long memfd_result = urp_create_executable_memfd("urprotect-payload");
     if (memfd_result < 0L || memfd_result > (long)INT_MAX) {
-        return urp_report(URP_EXIT_FILE_SYSTEM, "OutputIoFailure", "could not create an anonymous payload image");
+        int error_number = memfd_result < 0L ? errno : EOVERFLOW;
+        return urp_report_errno(
+            URP_EXIT_FILE_SYSTEM,
+            "OutputIoFailure",
+            "could not create an anonymous payload image",
+            error_number);
     }
     int payload_fd = (int)memfd_result;
 
@@ -650,9 +690,14 @@ static int urp_write_payload_and_exec(
     exec_argv[argument_count] = NULL;
 
     (void)syscall(SYS_execveat, payload_fd, "", exec_argv, envp, AT_EMPTY_PATH);
+    int execveat_errno = errno;
     free(exec_argv);
     (void)close(payload_fd);
-    return urp_report(URP_EXIT_FILE_SYSTEM, "OutputIoFailure", "execveat failed for the recovered payload");
+    return urp_report_errno(
+        URP_EXIT_FILE_SYSTEM,
+        "OutputIoFailure",
+        "execveat failed for the recovered payload",
+        execveat_errno);
 }
 
 int main(int argc, char **argv, char **envp)
