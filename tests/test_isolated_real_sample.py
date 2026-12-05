@@ -607,6 +607,41 @@ class IsolatedRealSampleTests(unittest.TestCase):
             )
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_tmpfs_write_bind_mountpoint_is_created_without_mutating_rootfs(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolated-real-sample-tmpfs-write-bind-") as directory:
+            output_root = Path(directory) / "output"
+            output_root.mkdir()
+            result, _ = self.run_helper(
+                'rootfs=""; dropper_root=""; '
+                'while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+                'if [ "$1" = "--ro-bind" ]; then '
+                'if [ "$3" = "/" ]; then rootfs="$2"; else dropper_root="$2"; fi; shift 3; '
+                'elif [ "$1" = "--tmpfs" ]; then '
+                '[ "$2" = "/tmp" ] || exit 41; shift 2; '
+                'elif [ "$1" = "--dir" ]; then '
+                '[ "$2" = "/tmp/urprotect-evidence" ] || [ "$2" = "/tmp/urp" ] || exit 42; shift 2; '
+                'elif [ "$1" = "--bind" ]; then '
+                '[ "$3" = "/tmp/urprotect-evidence" ] || exit 43; shift 3; '
+                'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; '
+                'else shift; fi; done; '
+                '[ -n "$rootfs" ] && [ -n "$dropper_root" ] || exit 44; '
+                '[ ! -e "$rootfs/tmp/urprotect-evidence" ] || { '
+                'echo "write-bind destination was created in the host rootfs" >&2; exit 45; }; '
+                'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; '
+                'exec "$dropper_root/dropper" "$@"; fi; exec "$@"',
+                ["/bin/true"],
+                dropper=True,
+                write_bind=(output_root, "/tmp/urprotect-evidence"),
+            )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tmpfs_index = self.bwrap_arguments.index("--tmpfs")
+        directory_index = self.bwrap_arguments.index("/tmp/urprotect-evidence")
+        bind_index = self.bwrap_arguments.index("--bind")
+        self.assertEqual(self.bwrap_arguments[tmpfs_index + 1], "/tmp")
+        self.assertGreater(directory_index, tmpfs_index)
+        self.assertLess(directory_index, bind_index)
+        self.assertEqual(self.bwrap_arguments[bind_index + 2], "/tmp/urprotect-evidence")
+
     def test_write_bind_rejects_non_root_or_traversing_destinations(self) -> None:
         with tempfile.TemporaryDirectory(prefix="isolated-real-sample-write-bind-invalid-") as directory:
             output_root = Path(directory) / "output"

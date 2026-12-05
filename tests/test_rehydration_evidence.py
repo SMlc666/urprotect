@@ -1100,6 +1100,19 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn('musl-gcc -static -O2 -s "$isolation_dropper_source" -o "$isolation_dropper"', runner)
         self.assertEqual(runner.count('--dropper "$isolation_dropper"'), 2)
 
+    def test_tls_handoff_stages_files_and_outputs_in_the_bound_tmpfs_directory(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        self.assertIn('target_evidence_root="$work_root/target-evidence"', runner)
+        self.assertIn('target_runtime_host="$target_evidence_root/$unit"', runner)
+        self.assertIn('target_runtime_bin="/tmp/urprotect-evidence/${unit}"', runner)
+        self.assertIn('chmod 0733 "$target_evidence_root"', runner)
+        self.assertIn('--write-bind "$target_evidence_root" /tmp/urprotect-evidence', runner)
+        self.assertIn('/tmp/urprotect-evidence/handoff.json', runner)
+        self.assertIn('/tmp/urprotect-evidence/target.stdout', runner)
+        self.assertIn('/tmp/urprotect-evidence/target.stderr', runner)
+        self.assertNotIn('"$runtime_root_arg${target_runtime_bin}"', runner)
+        self.assertNotIn('/opt/urprotect-e2e/', runner)
+
     def test_prelaunch_isolation_failure_retains_protocol_and_bwrap_streams(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
         self.addCleanup(

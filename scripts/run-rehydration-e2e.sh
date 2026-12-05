@@ -714,16 +714,18 @@ else
   else
     if [[ -n "$real_sample_input" ]]; then
       target_evidence_root="$work_root/target-evidence"
-      target_runtime_bin="/opt/urprotect-e2e/${unit}"
-      mkdir -p "$target_evidence_root" "$runtime_root_arg${target_runtime_bin}"
-      cp --preserve=mode "$native_helper" "$runtime_root_arg${target_runtime_bin}/native-image-handoff"
-      cp --preserve=mode "$native_path" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
-      chmod 0755 "$runtime_root_arg${target_runtime_bin}/native-image-handoff" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
+      target_runtime_host="$target_evidence_root/$unit"
+      target_runtime_bin="/tmp/urprotect-evidence/${unit}"
+      mkdir -p "$target_runtime_host"
+      chmod 0733 "$target_evidence_root"
+      cp --preserve=mode "$native_helper" "$target_runtime_host/native-image-handoff"
+      cp --preserve=mode "$native_path" "$target_runtime_host/native-image.bin"
+      chmod 0755 "$target_runtime_host/native-image-handoff" "$target_runtime_host/native-image.bin"
       set +e
       python3 "$repo_root/scripts/run-isolated-real-sample.py" \
         --mode auto \
         --rootfs "$runtime_root_arg" \
-        --write-bind "$target_evidence_root" /evidence \
+        --write-bind "$target_evidence_root" /tmp/urprotect-evidence \
         --stdout "$work_root/handoff-isolation.stdout" \
         --stderr "$work_root/handoff-isolation.stderr" \
         --result-json "$work_root/handoff-isolation-result.json" \
@@ -731,7 +733,7 @@ else
         --dropper "$isolation_dropper" \
         -- "$target_runtime_bin/native-image-handoff" \
         "$target_runtime_bin/native-image.bin" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" \
-        /evidence/handoff.json /evidence/target.stdout /evidence/target.stderr 1048576 \
+        /tmp/urprotect-evidence/handoff.json /tmp/urprotect-evidence/target.stdout /tmp/urprotect-evidence/target.stderr 1048576 \
         -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
       helper_status=$?
       set -e

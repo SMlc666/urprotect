@@ -336,6 +336,7 @@ def main() -> int:
         return finish_without_target(arguments, "environment-unavailable: bubblewrap is missing")
 
     write_bind_arguments: list[str] = []
+    tmpfs_write_bind_directories: set[str] = set()
     container_directory = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
     for host_value, container_value in arguments.write_bind:
         host_path = Path(host_value)
@@ -357,36 +358,56 @@ def main() -> int:
                 helper_status=None,
                 return_status=2,
             )
-        relative_parts = Path(container_value).parts[1:]
-        current = rootfs
-        for part in relative_parts:
-            current = current / part
-            if current.is_symlink():
-                return finish_without_target(
-                    arguments,
-                    "usage: invalid write-bind destination type",
-                    helper_status=None,
-                    return_status=2,
-                )
-            if current.exists():
-                if not current.is_dir():
+        if arguments.dropper is not None and (
+            container_value == "/tmp" or container_value == "/tmp/urp" or container_value.startswith("/tmp/urp/")
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: write-bind destination conflicts with the isolation dropper",
+                helper_status=None,
+                return_status=2,
+            )
+        if container_value.startswith("/tmp/"):
+            # /tmp is replaced by a private tmpfs before these mounts are
+            # applied. Create destinations there with bubblewrap itself so a
+            # rootless caller never needs to mutate a read-only host rootfs.
+            relative_parts = Path(container_value).parts[2:]
+            current = "/tmp"
+            for part in relative_parts:
+                current = f"{current}/{part}"
+                if current not in tmpfs_write_bind_directories:
+                    write_bind_arguments.extend(["--dir", current])
+                    tmpfs_write_bind_directories.add(current)
+        else:
+            relative_parts = Path(container_value).parts[1:]
+            current = rootfs
+            for part in relative_parts:
+                current = current / part
+                if current.is_symlink():
                     return finish_without_target(
                         arguments,
                         "usage: invalid write-bind destination type",
                         helper_status=None,
                         return_status=2,
                     )
-            else:
-                try:
-                    # The rootfs is mounted read-only before write binds are
-                    # applied. Create the mountpoint in the extracted tree so
-                    # bubblewrap can bind over it after that read-only mount.
-                    current.mkdir(mode=0o755)
-                except OSError:
-                    return finish_without_target(
-                        arguments,
-                        "environment-unavailable: write-bind mountpoint could not be created in rootfs",
-                    )
+                if current.exists():
+                    if not current.is_dir():
+                        return finish_without_target(
+                            arguments,
+                            "usage: invalid write-bind destination type",
+                            helper_status=None,
+                            return_status=2,
+                        )
+                else:
+                    try:
+                        # The rootfs is mounted read-only before write binds are
+                        # applied. Create this mountpoint in the extracted tree.
+                        current.mkdir(mode=0o755)
+                    except OSError:
+                        return finish_without_target(
+                            arguments,
+                            "environment-unavailable: write-bind mountpoint could not be created in rootfs",
+                        )
         write_bind_arguments.extend(["--bind", str(resolved_host), container_value])
 
     lock_file = None
