@@ -471,8 +471,27 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
         if record_path.is_symlink():
             fail(f"{side} isolation diagnostic must not be a symlink")
         if not record_path.exists():
-            if any(path.exists() or path.is_symlink() for path in companion_paths):
+            # A successful baseline run retains its protocol-v2 helper result
+            # so the schema-v1 summary can be bound to the selected mode. That
+            # normal result is not a helper-failure diagnostic sidecar.
+            diagnostic_companions = companion_paths[1:] if side == "baseline" else companion_paths
+            if any(path.exists() or path.is_symlink() for path in diagnostic_companions):
                 fail(f"{side} isolation diagnostic has orphaned retained files")
+            if side == "baseline" and (companion_paths[0].exists() or companion_paths[0].is_symlink()):
+                baseline_result = read_json(require_file(root, f"{stem}-result.json"))
+                baseline_errors = validate_isolation_result(baseline_result)
+                if baseline_errors:
+                    fail("baseline isolation helper result is invalid: " + "; ".join(baseline_errors))
+                if (
+                    baseline_result.get("producer") != "run-isolated-real-sample.py"
+                    or baseline_result.get("modeSelection", {}).get("requestedMode") != "auto"
+                    or baseline_result.get("attempted") is not True
+                    or baseline_result.get("readinessSeen") is not True
+                    or baseline_result.get("outcome") != "target-exit"
+                    or baseline_result.get("helperStatus") is not None
+                    or type(baseline_result.get("targetStatus")) is not int
+                ):
+                    fail("baseline isolation result without a diagnostic does not prove a completed target observation")
             continue
 
         record = read_json(record_path)

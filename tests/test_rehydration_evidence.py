@@ -75,6 +75,20 @@ ROOTLESS_MODE_SELECTION = {
         "stderrTruncated": False,
     },
 }
+ROOT_MODE_SELECTION = {
+    "requestedMode": "auto",
+    "mode": "root",
+    "criterion": "root-capability-probe-passed",
+    "callerEuid": 1001,
+    "credentialPath": "sudo-root",
+    "rootProbe": {
+        "status": 0,
+        "stdoutHex": "",
+        "stderrHex": b"__URP_ROOT_MODE_PROBE_OK__".hex(),
+        "stdoutTruncated": False,
+        "stderrTruncated": False,
+    },
+}
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -1014,6 +1028,58 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             _write_json(root / "baseline-isolation.json", baseline)
             with self.assertRaisesRegex(SystemExit, "baseline isolation mode selection differs"):
                 REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
+    def test_gnu_bash_ci_protocol_v2_mode_records_are_not_orphaned_diagnostics(self) -> None:
+        """Keep the successful Round 10 gnu-bash baseline/handoff records checkable."""
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-gnu-bash-protocol-v2-") as directory:
+            root = Path(directory) / "real-sample.gnu-bash"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stderrSha256": "949f3a5561f0120221468e025c0993aa070921bcdc9194ebbc53c9b53402a0cd",
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 1,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 1})
+
+            # These are the artifact's exact mode records: the v1 baseline
+            # summary and its v2 helper result agree, as does the v2 handoff.
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
 
     def test_real_sample_isolation_helper_failures_keep_their_own_protocol_diagnostics(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
