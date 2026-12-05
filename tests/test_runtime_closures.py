@@ -316,6 +316,74 @@ class RuntimeClosureContractTests(unittest.TestCase):
                 [{"package": "locales-all", "reason": "UTF-8 oracle"}],
             )
 
+    def test_debian_dependency_frontier_counts_unique_packages_not_duplicate_edges(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            dependencies = {"seed": "alpha, beta", "alpha": "shared", "beta": "shared", "shared": ""}
+            records = {
+                name: {
+                    "Package": name,
+                    "Filename": f"pool/main/{name}.deb",
+                    "SHA256": "a" * 64,
+                    "Size": "1",
+                    "Architecture": "arm64",
+                    "Depends": dependency_list,
+                }
+                for name, dependency_list in dependencies.items()
+            }
+            args = SimpleNamespace(
+                closure={"projects": {}},
+                index_dir=root / "index",
+                work_root=root / "work",
+                rootfs=root / "rootfs",
+                package_cache=None,
+            )
+            runtime = {
+                "packageIndexUrl": "https://example.invalid/Packages.xz",
+                "packageIndexSha256": "0" * 64,
+                "repositoryRoot": "https://example.invalid/",
+            }
+            project = {
+                "projectId": "diamond",
+                "provenance": {"archivePath": records["seed"]["Filename"]},
+            }
+
+            def fake_acquire(*arguments: object, **_keywords: object) -> Path:
+                destination = arguments[1]
+                assert isinstance(destination, Path)
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.write_bytes(b"x")
+                return destination
+
+            def build(max_packages: int) -> dict:
+                with (
+                    patch.object(BUILDER, "MAX_CLOSURE_PACKAGES", max_packages),
+                    patch.object(BUILDER, "download"),
+                    patch.object(
+                        BUILDER,
+                        "parse_debian_index",
+                        return_value=(records, {records["seed"]["Filename"]: records["seed"]}, {}),
+                    ),
+                    patch.object(BUILDER, "acquire_package", side_effect=fake_acquire),
+                    patch.object(BUILDER, "extract_deb"),
+                ):
+                    return BUILDER.build_debian(args, runtime, project)
+
+            lock = build(4)
+            self.assertEqual(
+                {package["name"] for package in lock["packages"]},
+                {"seed", "alpha", "beta", "shared"},
+            )
+            self.assertEqual(4, len(lock["packages"]))
+
+            with self.assertRaisesRegex(SystemExit, "package-count limit"):
+                build(3)
+
+    def test_mpv_closure_keeps_package_cap_and_has_a_bounded_five_minute_operation_window(self) -> None:
+        self.assertEqual(256, BUILDER.MAX_CLOSURE_PACKAGES)
+        self.assertEqual(300, BUILDER.MAX_DEBIAN_CLOSURE_OPERATION_SECONDS)
+        self.assertEqual(120, BUILDER.MAX_CLOSURE_OPERATION_SECONDS)
+
 
 class RuntimePackageCacheTests(unittest.TestCase):
     def test_musl_source_apk_requires_registry_sha256_even_when_index_checksum_matches(self) -> None:
