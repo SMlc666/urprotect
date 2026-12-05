@@ -278,12 +278,33 @@ print(f"{project['projectId']}\t{target['runtime']}")
 PY_PROJECT_IDENTITY
 }
 
-write_pilot_row_end() {
+protection_row_status() {
+  python3 - "${protection_policy}" "$1" "$2" <<'PY_PROTECTION_ROW_STATUS'
+import json
+import sys
+from pathlib import Path
+policy = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+project_id, runtime = sys.argv[2:4]
+candidates = policy.get("pilotCandidates")
+candidate = candidates.get(project_id) if isinstance(candidates, dict) else None
+if candidate is None:
+    print("not-tracked")
+    raise SystemExit(0)
+entry = policy.get("projects", {}).get(project_id)
+if not isinstance(candidate, dict) or not isinstance(entry, dict):
+    raise SystemExit("tracked protection row is incomplete")
+if candidate.get("runtime") != runtime or entry.get("runtime") != runtime:
+    raise SystemExit("tracked protection row runtime differs from registry")
+status = entry.get("selectionStatus", "selected")
+if status not in {"selected", "ineligible"}:
+    raise SystemExit("tracked protection row has an unsupported selection status")
+print(status)
+PY_PROTECTION_ROW_STATUS
+}
+
+write_tracked_row_end() {
   local id="${worker_project_id:-}" runtime="${worker_runtime:-}" sample_root timestamp
-  case "${id}:${runtime}" in
-    gnu-bash:glibc|alpine-7zip:musl|nodejs:bionic) ;;
-    *) return 0 ;;
-  esac
+  [[ "${worker_protection_status:-not-tracked}" == selected || "${worker_protection_status:-not-tracked}" == ineligible ]] || return 0
   sample_root="${artifact_root}/${id}"
   [[ -d "${sample_root}" && ! -L "${sample_root}" ]] || return 0
   timestamp="$(python3 -c 'import time; print(time.monotonic_ns())')" || return 1
@@ -923,6 +944,7 @@ download_source_archive() {
 process_project() {
   local json_record="$1"
   local id archive_url version archive_path archive_sha archive_format artifact_path producer expected_static baseline_applicable expected_baseline baseline_mode baseline_command_b64 baseline_expected_status baseline_invocation outer_applicable expected_outer outer_mode runtime loader apk_metadata_b64 source_kind
+  local row_protection_status="${worker_protection_status:-not-tracked}"
   local row_start_ns
   row_start_ns="$(python3 -c 'import time; print(time.monotonic_ns())')"
   IFS=$'\t' read -r id archive_url version archive_path archive_sha archive_format artifact_path producer expected_static baseline_applicable expected_baseline baseline_mode baseline_command_b64 baseline_expected_status baseline_invocation outer_applicable expected_outer outer_mode runtime loader apk_metadata_b64 source_kind < <(project_fields "${json_record}")
@@ -931,9 +953,7 @@ process_project() {
   archive="${sample_tmp}/source.archive"
   extract_root="${sample_tmp}/extract"
   rm -rf -- "${sample_root}" "${sample_tmp}"; mkdir -p "${sample_root}/logs" "${sample_tmp}"
-  if [[ ( "${id}" == "gnu-bash" && "${runtime}" == "glibc" ) || \
-        ( "${id}" == "alpine-7zip" && "${runtime}" == "musl" ) || \
-        ( "${id}" == "nodejs" && "${runtime}" == "bionic" ) ]]; then
+  if [[ "${row_protection_status}" == selected || "${row_protection_status}" == ineligible ]]; then
     printf '%s\n' "${row_start_ns}" > "${sample_root}/e2e-row-start-ns.txt"
   fi
   chmod 711 "${sample_tmp}"
@@ -1024,7 +1044,7 @@ PYAPK
   if [[ "${expected_baseline}" != not-applicable || "${expected_outer}" != not-applicable ]]; then
     needs_runtime_oracle=true
   fi
-  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+  if [[ "${row_protection_status}" == selected && "${runtime}" == "glibc" ]]; then
     needs_runtime_oracle=true
   fi
   if [[ "${needs_runtime_oracle}" == false ]]; then
@@ -1084,14 +1104,14 @@ PYAPK
     write_runtime_closure_record "${sample_root}" "${id}" "${runtime}" "${loader}" environment-unavailable "${artifact_sha}" "${runtime_artifact_sha}" "${closure_reason}"
   fi
   local protection_e2e_status=0
-  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+  if [[ "${row_protection_status}" == selected && "${runtime}" == "glibc" ]]; then
     mkdir -p "${runtime_root}"
     if python3 "${repo_root}/scripts/run-real-sample-protection-e2e.py" \
         --repo-root "${repo_root}" --manifest "${manifest}" \
         --protection-policy "${protection_policy}" --project-id "${id}" \
         --tier "${requested_tier}" --input "${artifact}" --sample-root "${sample_root}" \
         --runtime-root "${runtime_root}" \
-        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.${id}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/${runtime}/real-sample.${id}" \
         > "${sample_root}/logs/function-protection-e2e.log" 2>&1; then
       protection_e2e_status=0
     else
@@ -1825,7 +1845,8 @@ while IFS= read -r project_json; do
     declare -f \
       project_fields \
       project_identity \
-      write_pilot_row_end \
+      protection_row_status \
+      write_tracked_row_end \
       write_result \
       write_runtime_closure_record \
       record_pack_cli_status \
@@ -1845,7 +1866,8 @@ while IFS= read -r project_json; do
       'set -euo pipefail' \
       'dotnet_cli=(dotnet "${cli_dll}")' \
       'IFS=$'"'\t'"' read -r worker_project_id worker_runtime < <(project_identity "$1")' \
-      'if [[ ( "${worker_project_id}" == "gnu-bash" && "${worker_runtime}" == "glibc" ) || ( "${worker_project_id}" == "alpine-7zip" && "${worker_runtime}" == "musl" ) || ( "${worker_project_id}" == "nodejs" && "${worker_runtime}" == "bionic" ) ]]; then trap write_pilot_row_end EXIT; fi' \
+      'worker_protection_status="$(protection_row_status "${worker_project_id}" "${worker_runtime}")"' \
+      'if [[ "${worker_protection_status}" == selected || "${worker_protection_status}" == ineligible ]]; then trap write_tracked_row_end EXIT; fi' \
       'process_project "$1"'
   } > "${worker_script}"
   if ! normalize_worker_script "${worker_script}" "${worker_registry_dir}" "${worker_registry_index}"; then
@@ -1900,26 +1922,38 @@ python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier
   --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
   --output-markdown "${artifact_root}/aggregate.md" --require-evidence || overall_status=1
 if (( sanitize_status == 0 )); then
-  for pilot_id in gnu-bash alpine-7zip nodejs; do
-    case "${pilot_id}" in
-      gnu-bash) pilot_runtime=glibc ;;
-      alpine-7zip) pilot_runtime=musl ;;
-      nodejs) pilot_runtime=bionic ;;
-      *) echo "unknown measurement pilot: ${pilot_id}" >&2; overall_status=1; continue ;;
-    esac
-    pilot_sample_root="${artifact_root}/${pilot_id}"
-    if [[ ! -d "${pilot_sample_root}" || -L "${pilot_sample_root}" ]]; then
-      printf 'measurement pilot row is missing or unsafe: %s\n' "${pilot_id}" >&2
-      overall_status=1
-      continue
-    fi
-    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
-        --sample-root "${pilot_sample_root}" \
-        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/${pilot_runtime}/real-sample.${pilot_id}" \
-        --tier "${requested_tier}" --project-id "${pilot_id}" --runtime "${pilot_runtime}"; then
-      overall_status=1
-    fi
-  done
+  if ! tracked_measurement_rows="$(python3 - "${protection_policy}" <<'PY_TRACKED_MEASUREMENTS'
+import json
+import sys
+from pathlib import Path
+policy = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+rows = policy.get("pilotCandidates")
+if not isinstance(rows, dict):
+    raise SystemExit("tracked measurement rows are missing")
+for project_id, row in rows.items():
+    if not isinstance(row, dict) or not isinstance(row.get("runtime"), str):
+        raise SystemExit("tracked measurement row is malformed")
+    print(f"{project_id}\t{row['runtime']}")
+PY_TRACKED_MEASUREMENTS
+  )"; then
+    overall_status=1
+  else
+    while IFS=$'\t' read -r tracked_id tracked_runtime; do
+      [[ -n "${tracked_id}" && -n "${tracked_runtime}" ]] || continue
+      tracked_sample_root="${artifact_root}/${tracked_id}"
+      if [[ ! -d "${tracked_sample_root}" || -L "${tracked_sample_root}" ]]; then
+        printf 'measurement row is missing or unsafe: %s\n' "${tracked_id}" >&2
+        overall_status=1
+        continue
+      fi
+      if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
+          --sample-root "${tracked_sample_root}" \
+          --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/${tracked_runtime}/real-sample.${tracked_id}" \
+          --tier "${requested_tier}" --project-id "${tracked_id}" --runtime "${tracked_runtime}"; then
+        overall_status=1
+      fi
+    done <<< "${tracked_measurement_rows}"
+  fi
 fi
 python3 "${repo_root}/scripts/check-real-sample-evidence.py" "${manifest}" --candidates "${candidates}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \

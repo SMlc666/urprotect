@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections import Counter
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -16,7 +17,8 @@ MATRIX = ROOT / "scripts/run-real-sample-matrix.sh"
 WORKER_FUNCTIONS = (
     "project_fields",
     "project_identity",
-    "write_pilot_row_end",
+    "protection_row_status",
+    "write_tracked_row_end",
     "write_result",
     "write_runtime_closure_record",
     "record_pack_cli_status",
@@ -82,16 +84,24 @@ class RealSampleWorkerTests(unittest.TestCase):
             "launcher_path must be inherited by every generated worker",
         )
 
-    def test_slice2_and_slice3_pilots_force_the_declared_closure_and_run_their_e2e(self) -> None:
+    def test_all_selected_glibc_rows_force_the_declared_closure_and_run_their_e2e(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
-        self.assertIn('"${id}" == "gnu-bash"', source)
-        self.assertIn('"${id}" == "alpine-7zip"', source)
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        self.assertIn('"${row_protection_status}" == selected && "${runtime}" == "glibc"', source)
         self.assertIn('"${id}" == "nodejs"', source)
+        self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
+        self.assertEqual("musl", policy["pilotCandidates"]["alpine-7zip"]["runtime"])
         self.assertIn("run-real-sample-protection-e2e.py", source)
         self.assertIn("e2e-row-start-ns.txt", source)
         self.assertIn("e2e-row-end-ns.txt", source)
 
-    def test_slice2_and_slice3_measurements_run_after_sanitization_for_each_pilot(self) -> None:
+    def test_every_tracked_selector_or_ineligible_row_gets_a_measurement(self) -> None:
+        source = MATRIX.read_text(encoding="utf-8")
+        self.assertIn('"${worker_protection_status}" == selected || "${worker_protection_status}" == ineligible', source)
+        self.assertIn('trap write_tracked_row_end EXIT', source)
+        self.assertIn('policy.get("pilotCandidates")', source)
+
+    def test_tracked_measurements_run_after_sanitization_for_each_row(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         sanitize = source.rindex("if ! sanitize_evidence; then")
         finalizer = source.index("finalize-real-sample-measurements.py")
@@ -103,9 +113,10 @@ class RealSampleWorkerTests(unittest.TestCase):
         self.assertLess(aggregate, evidence_gate)
         self.assertLess(finalizer, evidence_gate)
         self.assertEqual(source.count("finalize-real-sample-measurements.py"), 1)
-        self.assertIn("gnu-bash alpine-7zip nodejs", source)
+        self.assertNotIn("gnu-bash alpine-7zip nodejs", source)
+        self.assertIn('policy.get("pilotCandidates")', source)
         self.assertIn("--runtime", source)
-        self.assertIn("trap write_pilot_row_end EXIT", source)
+        self.assertIn("trap write_tracked_row_end EXIT", source)
 
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         upload_start = workflow.index("- name: Upload real-sample evidence (never raw inputs)")
