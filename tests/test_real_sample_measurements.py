@@ -43,6 +43,12 @@ class RealSampleMeasurementTests(unittest.TestCase):
             },
         }) + "\n", encoding="utf-8")
 
+    def _write_row_markers(self, sample_root: Path, *, elapsed_milliseconds: int = 0) -> None:
+        end_ns = time.monotonic_ns()
+        start_ns = end_ns - elapsed_milliseconds * 1_000_000
+        (sample_root / "e2e-row-start-ns.txt").write_text(f"{start_ns}\n", encoding="utf-8")
+        (sample_root / "e2e-row-end-ns.txt").write_text(f"{end_ns}\n", encoding="utf-8")
+
     def test_measurement_binds_tier_project_and_exact_sanitized_byte_total(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
             root = Path(directory)
@@ -51,22 +57,23 @@ class RealSampleMeasurementTests(unittest.TestCase):
             (sample_root / "function-protection").mkdir(parents=True)
             protected_root.mkdir(parents=True)
             self._write_terminal_report(sample_root)
-            (sample_root / "e2e-row-start-ns.txt").write_text(
-                f"{time.monotonic_ns() - 250_000_000}\n", encoding="utf-8"
-            )
+            self._write_row_markers(sample_root, elapsed_milliseconds=250)
             (sample_root / "hashes.txt").write_text("archiveSha256=locked\n", encoding="utf-8")
             (protected_root / "native-image.bin").write_bytes(b"transformed-native-image")
+            time.sleep(0.05)  # Evidence finalization must not extend the measured row duration.
 
             measurement = MEASUREMENTS.finalize_measurement(
-                sample_root, protected_root, tier="pr", project_id="gnu-bash"
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
             )
 
             retained_bytes = MEASUREMENTS.regular_file_bytes((sample_root, protected_root))
             self.assertEqual("pr", measurement["tier"])
             self.assertEqual("gnu-bash", measurement["projectId"])
-            self.assertGreaterEqual(measurement["elapsedMilliseconds"], 250)
+            self.assertGreaterEqual(measurement["elapsedMilliseconds"], 249)
+            self.assertLessEqual(measurement["elapsedMilliseconds"], 260)
             self.assertEqual(retained_bytes, measurement["sanitizedEvidenceBytes"])
             self.assertFalse((sample_root / "e2e-row-start-ns.txt").exists())
+            self.assertFalse((sample_root / "e2e-row-end-ns.txt").exists())
 
     def test_candidate_rejection_can_be_measured_without_a_protected_image_root(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
@@ -74,17 +81,149 @@ class RealSampleMeasurementTests(unittest.TestCase):
             sample_root = root / "real-samples" / "pr" / "gnu-bash"
             protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
             self._write_terminal_report(sample_root, candidate_status="rejected")
-            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
             (sample_root / "function-protection" / "candidate-diagnostic.json").write_text("{}\n", encoding="utf-8")
 
             measurement = MEASUREMENTS.finalize_measurement(
-                sample_root, protected_root, tier="pr", project_id="gnu-bash"
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
             )
 
             retained_bytes = MEASUREMENTS.regular_file_bytes((sample_root,))
             self.assertEqual("gnu-bash", measurement["projectId"])
             self.assertEqual(retained_bytes, measurement["sanitizedEvidenceBytes"])
             self.assertFalse(protected_root.exists())
+
+    def test_measured_ineligibility_is_counted_under_the_declared_musl_root(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-musl-measurement-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "alpine-7zip"
+            protected_root = root / "protected-image" / "pr" / "musl" / "real-sample.alpine-7zip"
+            function_root = sample_root / "function-protection"
+            function_root.mkdir(parents=True)
+            (function_root / "report.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "projectId": "alpine-7zip",
+                "tier": "pr",
+                "sourceSha256": "b" * 64,
+                "selection": {
+                    "status": "ineligible",
+                    "requestedSelectors": [],
+                    "requestedSelectorCount": 0,
+                    "uniqueRequestedFunctionCount": 0,
+                    "resolutions": [],
+                    "firstFailure": {
+                        "stage": "policy-ineligibility",
+                        "diagnostic": {
+                            "code": "MeasuredIneligibility",
+                            "message": "No application-function selector is frozen.",
+                        },
+                    },
+                },
+                "functions": [],
+                "counts": {field: 0 for field in (
+                    "eligible", "attempted", "candidateGenerated", "rejected",
+                    "validatedPassed", "validatedFailed", "skipped", "actuallyTransformed",
+                )},
+            }) + "\n", encoding="utf-8")
+            (sample_root / "runtime-closure.json").write_text(json.dumps({
+                "projectId": "alpine-7zip",
+                "runtime": "musl",
+                "loader": "/lib/ld-musl-aarch64.so.1",
+                "status": "assembled",
+            }) + "\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
+
+            measurement = MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="alpine-7zip", runtime="musl"
+            )
+
+            self.assertEqual("musl", measurement["runtime"])
+            self.assertEqual("ineligible", measurement["rowDisposition"])
+            self.assertEqual(0, json.loads((function_root / "report.json").read_text())["counts"]["candidateGenerated"])
+            self.assertEqual(
+                MEASUREMENTS.regular_file_bytes((sample_root,)),
+                measurement["sanitizedEvidenceBytes"],
+            )
+            self.assertEqual([], GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="alpine-7zip",
+                expected_tier="pr",
+                expected_runtime="musl",
+                expected_source_sha256="b" * 64,
+            ))
+
+    def test_bionic_environment_failure_before_acquisition_still_has_a_measurement(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-bionic-measurement-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "nodejs"
+            protected_root = root / "protected-image" / "pr" / "bionic" / "real-sample.nodejs"
+            sample_root.mkdir(parents=True)
+            (sample_root / "source.txt").write_text("projectId=nodejs\ntier=pr\n", encoding="utf-8")
+            (sample_root / "result.json").write_text(json.dumps({
+                "schemaVersion": 2,
+                "tier": "pr",
+                "projectId": "nodejs",
+                "artifactSha256": None,
+                "sourceArtifactSha256": None,
+                "firstFailureLayer": "acquisition",
+                "layers": {
+                    "baseline": {"actual": "environment-unavailable"},
+                    "outerWrapper": {"actual": "environment-unavailable"},
+                },
+            }) + "\n", encoding="utf-8")
+            (sample_root / "runtime-closure.json").write_text(json.dumps({
+                "projectId": "nodejs",
+                "runtime": "bionic",
+                "loader": "/system/bin/linker64",
+                "status": "environment-unavailable",
+            }) + "\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
+
+            measurement = MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="nodejs", runtime="bionic"
+            )
+
+            self.assertIsNone(measurement["sourceSha256"])
+            self.assertEqual("environment-unavailable", measurement["rowDisposition"])
+            self.assertEqual("bionic", measurement["runtime"])
+            self.assertEqual([], GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="nodejs",
+                expected_tier="pr",
+                expected_runtime="bionic",
+                expected_source_sha256=None,
+            ))
+
+    def test_checker_rejects_measurement_for_a_different_runtime(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-wrong-runtime-measurement-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            self._write_terminal_report(sample_root)
+            (sample_root / "runtime-closure.json").write_text(json.dumps({
+                "projectId": "gnu-bash",
+                "runtime": "glibc",
+                "loader": "/lib/ld-linux-aarch64.so.1",
+                "status": "assembled",
+            }) + "\n", encoding="utf-8")
+            protected_root.mkdir(parents=True)
+            self._write_row_markers(sample_root)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="musl",
+                expected_source_sha256="a" * 64,
+            )
+
+            self.assertTrue(any("runtime" in error for error in errors), errors)
 
     def test_independent_checker_recomputes_measurement_bytes_and_identity(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
@@ -94,14 +233,17 @@ class RealSampleMeasurementTests(unittest.TestCase):
             self._write_terminal_report(sample_root)
             protected_root.mkdir(parents=True)
             (protected_root / "stage.txt").write_text("retained child evidence\n", encoding="utf-8")
-            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
-            MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
+            self._write_row_markers(sample_root)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
 
             errors = GATE.check_real_sample_measurement(
                 sample_root,
                 protected_root,
                 expected_project_id="gnu-bash",
                 expected_tier="pr",
+                expected_runtime="glibc",
                 expected_source_sha256="a" * 64,
             )
 
@@ -115,6 +257,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 protected_root,
                 expected_project_id="gnu-bash",
                 expected_tier="pr",
+                expected_runtime="glibc",
                 expected_source_sha256="a" * 64,
             )
             self.assertTrue(any("byte total" in error for error in errors), errors)
@@ -221,11 +364,13 @@ class RealSampleMeasurementTests(unittest.TestCase):
             (sample_root / "function-protection").mkdir(parents=True)
             protected_root.mkdir(parents=True)
             self._write_terminal_report(sample_root)
-            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
             (protected_root / "unsafe-link").symlink_to(sample_root / "function-protection" / "report.json")
 
             with self.assertRaisesRegex(MEASUREMENTS.MeasurementError, "symlink"):
-                MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
+                MEASUREMENTS.finalize_measurement(
+                    sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+                )
 
     def test_finalizer_does_not_follow_a_measurement_path_symlink(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
@@ -234,17 +379,19 @@ class RealSampleMeasurementTests(unittest.TestCase):
             protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
             self._write_terminal_report(sample_root)
             protected_root.mkdir(parents=True)
-            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
             outside_sentinel = root / "outside-sentinel.json"
             outside_sentinel.write_text("leave-me-alone\n", encoding="utf-8")
             (sample_root / "e2e-measurement.json").symlink_to(outside_sentinel)
 
             with self.assertRaisesRegex(MEASUREMENTS.MeasurementError, "symlink"):
-                MEASUREMENTS.finalize_measurement(sample_root, protected_root, tier="pr", project_id="gnu-bash")
+                MEASUREMENTS.finalize_measurement(
+                    sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+                )
 
             self.assertEqual("leave-me-alone\n", outside_sentinel.read_text(encoding="utf-8"))
 
-    def test_cli_reports_precise_error_when_row_has_no_terminal_e2e_record(self) -> None:
+    def test_cli_measures_incomplete_row_without_end_to_end_record(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-missing-e2e-") as directory:
             root = Path(directory)
             sample_root = root / "real-samples" / "pr" / "gnu-bash"
@@ -256,7 +403,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 "tier": "pr",
                 "sourceSha256": "a" * 64,
             }) + "\n", encoding="utf-8")
-            (sample_root / "e2e-row-start-ns.txt").write_text(f"{time.monotonic_ns()}\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
 
             result = subprocess.run(
                 [
@@ -266,17 +413,17 @@ class RealSampleMeasurementTests(unittest.TestCase):
                     "--protected-root", str(protected_root),
                     "--tier", "pr",
                     "--project-id", "gnu-bash",
+                    "--runtime", "glibc",
                 ],
                 capture_output=True,
                 text=True,
                 check=False,
             )
 
-            self.assertEqual(1, result.returncode)
-            self.assertEqual(
-                "real-sample measurement finalization failed: measurement requires a terminal end-to-end row report\n",
-                result.stderr,
-            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            measurement = json.loads((sample_root / "e2e-measurement.json").read_text(encoding="utf-8"))
+            self.assertEqual("incomplete", measurement["rowDisposition"])
+            self.assertEqual("glibc", measurement["runtime"])
 
 
 if __name__ == "__main__":

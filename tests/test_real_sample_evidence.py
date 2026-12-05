@@ -11,6 +11,7 @@ import subprocess
 import sys
 import shutil
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -215,6 +216,45 @@ class RealSampleEvidenceTests(unittest.TestCase):
             capture_output=True,
             text=True,
         )
+
+    def refresh_pilot_measurement(self, root: Path, tier: str, project_id: str, runtime: str) -> None:
+        project_root = root / project_id
+        with tempfile.TemporaryDirectory(prefix="real-sample-measurement-fixture-") as directory:
+            staged_sample_root = Path(directory) / tier / project_id
+            staged_sample_root.parent.mkdir(parents=True)
+            shutil.copytree(project_root, staged_sample_root)
+            start_ns = time.monotonic_ns()
+            (staged_sample_root / "e2e-row-start-ns.txt").write_text(f"{start_ns}\n", encoding="utf-8")
+            (staged_sample_root / "e2e-row-end-ns.txt").write_text(
+                f"{time.monotonic_ns()}\n", encoding="utf-8"
+            )
+            protected_root = (
+                Path(directory) / "protected-image" / tier / runtime / f"real-sample.{project_id}"
+            )
+            measurement_result = subprocess.run(
+                [
+                    sys.executable,
+                    str(ROOT / "scripts/finalize-real-sample-measurements.py"),
+                    "--sample-root", str(staged_sample_root),
+                    "--protected-root", str(protected_root),
+                    "--tier", tier,
+                    "--project-id", project_id,
+                    "--runtime", runtime,
+                ],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(
+                measurement_result.returncode,
+                0,
+                f"sample={staged_sample_root} tier={tier} project={project_id}: {measurement_result.stderr}",
+            )
+            shutil.copyfile(
+                staged_sample_root / "e2e-measurement.json",
+                project_root / "e2e-measurement.json",
+            )
 
     def write_complete_text_evidence(self, root: Path, manifest_path: Path = MANIFEST, tier: str = "pr") -> None:
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -642,6 +682,8 @@ class RealSampleEvidenceTests(unittest.TestCase):
             source_sha256 = result.get("sourceArtifactSha256") or result.get("artifactSha256") or fixture_artifact_hash
             write_function_protection_fixture(project, root / project["projectId"], source_sha256, tier)
         (root / "evidence-sanitized.txt").write_text("evidence-sanitized=true\n", encoding="utf-8")
+        for project_id, runtime in (("gnu-bash", "glibc"), ("alpine-7zip", "musl"), ("nodejs", "bionic")):
+            self.refresh_pilot_measurement(root, tier, project_id, runtime)
         render_result = subprocess.run(
             [
                 sys.executable,
@@ -940,6 +982,26 @@ PY'''
             self.assertIn("gnu-bash/outerWrapper/logs/outer-pack.status", result.stderr)
             self.assertIn("marker has no matching execution record reference", result.stderr)
 
+    def test_each_pilot_row_requires_its_own_runtime_measurement(self) -> None:
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        closures = json.loads(RUNTIME_CLOSURES.read_text(encoding="utf-8"))
+        project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == "nodejs")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "artifacts" / "real-samples" / "pr"
+            root.mkdir(parents=True)
+            self.write_complete_text_evidence(root)
+            (root / "nodejs" / "e2e-measurement.json").unlink()
+            specification = importlib.util.spec_from_file_location("real_sample_evidence_gate_measurement", GATE)
+            self.assertIsNotNone(specification)
+            self.assertIsNotNone(specification.loader)
+            gate = importlib.util.module_from_spec(specification)
+            sys.modules[specification.name] = gate
+            specification.loader.exec_module(gate)
+
+            errors = gate.check_sample(project, "pr", root, closures)
+
+            self.assertTrue(any("nodejs: end-to-end measurement" in error for error in errors), errors)
+
     def test_stale_bionic_setup_status_marker_is_rejected_for_non_bionic_sample(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "evidence"
@@ -1221,6 +1283,7 @@ PY'''
             (sample / "logs" / "behavior-equivalent").write_text("false\n", encoding="utf-8")
             for marker_name in ("outer.status", "outer.helper-status", "outer-pack.status"):
                 (sample / "logs" / marker_name).unlink(missing_ok=True)
+            self.refresh_pilot_measurement(root, "pr", "nodejs", "bionic")
 
             self.assertEqual(gate.check_sample(project, "pr", root, closures), [])
 

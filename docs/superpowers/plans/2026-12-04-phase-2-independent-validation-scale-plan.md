@@ -149,12 +149,20 @@ Open: Slice 2 still needs a real unmodified glibc candidate that passes the full
 
 ### Slice 3 — Musl and Bionic pilot rows
 
-**Files:** scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; scripts/check-rehydration-evidence.py; tests/test_real_sample_evidence.py; .github/workflows/ci.yml.
+**Files:** scripts/run-real-sample-matrix.sh; scripts/finalize-real-sample-measurements.py; scripts/check-real-sample-evidence.py; scripts/check-protected-image-evidence.py; scripts/check-rehydration-evidence.py; tests/test_real_sample_measurements.py; tests/test_real_sample_evidence.py; tests/test_real_sample_worker.py; .github/workflows/ci.yml.
 
 - [ ] Run alpine-7zip and nodejs only in their registry-declared musl and Bionic closures with their exact selectors frozen from Slice 1.
 - [ ] Bind the musl runtime identity and locked Bionic Termux closure/loader identity; compare unmodified and transformed execution inside the same runtime-specific isolation path.
 - [ ] Record elapsed time and sanitized retained evidence bytes for every pilot row executed in Slice 2 or Slice 3, keyed by tier and project; publish per-row measurements, per-tier job wall time, and total uploaded evidence bytes, including rows ending in rejection or environment failure.
 - [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open; pilot cost measurements are published and the exact numeric per-row runtime, per-row evidence-byte, and aggregate evidence-byte budgets are ratified in this plan before Slice 4. No runtime may borrow another runtime's result.
+
+Round 7 local checkpoint (2026-12-05; implementation only, no pilot execution):
+
+- The measurement record is now schema 2 and binds tier, project, declared runtime, available source digest, row disposition, sanitized regular-file bytes, and the matching runtime-specific Protected Image root. The runner captures both monotonic row start and worker-exit times for `gnu-bash/glibc`, `alpine-7zip/musl`, and `nodejs/bionic`; finalization occurs after sanitization and the independent gate recomputes the retained byte total. Missing or incomplete rows remain explicit and fail the evidence gate when their measurement is absent.
+- Local focused verification passed on the task branch: `test_real_sample_measurements.py` 12/12, `test_real_sample_worker.py` 15/15, and `test_real_sample_evidence.py` 45/45; Python compilation, matrix `bash -n`, and `git diff --check` passed. These checks validate the measurement contract only; they are not pilot runtime observations or hosted CI acceptance.
+- The prior Slice 2 CNB `pr/gnu-bash` row remains the only observed pilot cost in this record: 60,131 ms and 2,328,027 sanitized bytes. No new musl or Bionic pilot run, per-tier job wall time, or uploaded-evidence total has been recorded yet. Numeric per-row runtime, per-row byte, and aggregate byte budgets remain **open** pending all three rows and the post-upload PR summary.
+- Alpine's Slice 1 no-selector status and zero-candidate requirement are unchanged. Node.js remains bound to the frozen `dynsym:20826` `main` selector. The Bionic lock is still `compatibilityStatus=not-established` / `runtimeEvidence=false`; the separate musl 1.2.4 cell remains extended-tier-only and unpromoted.
+- Slice 3 acceptance checkboxes remain open until hosted CI verifies the exact branch head and publishes the pilot outcomes and cost summary.
 
 ### Slice 4 — Expand to all 100 registered projects in runtime tranches
 
