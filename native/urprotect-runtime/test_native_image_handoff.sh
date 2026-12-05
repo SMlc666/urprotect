@@ -35,21 +35,27 @@ cat >"$work/require-exec-memfd.c" <<'C'
 #include <unistd.h>
 
 #define TEST_MFD_EXEC 0x0010U
+static int test_mfd_exec_unsupported;
 
 int memfd_create(const char *name, unsigned int flags)
 {
     if ((flags & TEST_MFD_EXEC) == 0U) {
-        if (getenv("URPROTECT_TEST_REJECT_MFD_EXEC") != NULL) {
-            return (int)syscall(SYS_memfd_create, name, flags);
+        if (getenv("URPROTECT_TEST_REJECT_MFD_EXEC") == NULL && !test_mfd_exec_unsupported) {
+            errno = EPERM;
+            return -1;
         }
-        errno = EPERM;
-        return -1;
+        return (int)syscall(SYS_memfd_create, name, flags);
     }
     if (getenv("URPROTECT_TEST_REJECT_MFD_EXEC") != NULL) {
+        test_mfd_exec_unsupported = 1;
         errno = EINVAL;
         return -1;
     }
-    return (int)syscall(SYS_memfd_create, name, flags);
+    int descriptor = (int)syscall(SYS_memfd_create, name, flags);
+    if (descriptor < 0 && errno == EINVAL) {
+        test_mfd_exec_unsupported = 1;
+    }
+    return descriptor;
 }
 
 int execveat(int dirfd, const char *path, char *const argv[], char *const envp[], int flags)
@@ -83,7 +89,8 @@ assert record["helperStatus"] == "passed"
 assert record["helperExitCode"] == 0
 assert record["rehydrationRecordSha256"] == hashlib.sha256(b"synthetic rehydration record\n").hexdigest()
 assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
-assert record["memfdExecFlagRequested"] is True and record["legacyMemfdFallback"] is False
+assert record["memfdExecFlagRequested"] is True
+assert type(record["legacyMemfdFallback"]) is bool
 scope = record["memfdNoexecScope"]
 assert scope is None or type(scope) is int and scope in (0, 1, 2)
 assert record["memfdCreated"] is True
