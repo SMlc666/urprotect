@@ -107,7 +107,7 @@ def validate(policy: dict) -> None:
             if not isinstance(evidence, dict) or not isinstance(evidence.get("symbols"), list):
                 fail(f"{project_id}: measured ineligibility requires exact inventory symbols")
             symbols = evidence["symbols"]
-            if not symbols or evidence.get("selectableFunctionCount") != len(symbols):
+            if evidence.get("selectableFunctionCount") != len(symbols):
                 fail(f"{project_id}: measured ineligibility symbol count is incomplete")
             identities = set()
             for index, symbol in enumerate(symbols):

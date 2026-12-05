@@ -888,6 +888,13 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
 
+    def test_protection_policy_accepts_an_exact_empty_inventory_for_ineligible_row(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        alpine = policy["projects"]["alpine-7zip"]
+        alpine["reason"] = "The locked member has no defined, sized function symbols."
+        alpine["ineligibleInventory"] = {"selectableFunctionCount": 0, "symbols": []}
+        POLICY_VALIDATOR.validate(policy)
+
     def test_project_policy_rejects_automatic_and_all_functions_selection(self) -> None:
         base = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         for selector in ("automatic", "auto", "all", "all-functions", "*"):
