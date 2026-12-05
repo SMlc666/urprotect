@@ -334,7 +334,8 @@ result={'schemaVersion':2,'tier':os.environ['SAMPLE_TIER'],'projectId':os.enviro
 for layer in ('static','baseline','outerWrapper','hostContext'):
  result['layers'][layer]={'expected':expected[layer],'actual':actual[layer],'status':'passed' if expected[layer]==actual[layer] else 'failed','reason':reasons[layer]}
 explicit=os.environ.get('FIRST_FAILURE_LAYER','')
-result['firstFailureLayer']=first_failure_layer(result['layers'], explicit or None)
+pre_layer_failure=explicit if explicit in {'acquisition','fingerprint','parse-model'} else None
+result['firstFailureLayer']=first_failure_layer(result['layers'], pre_layer_failure)
 json.dump(result,open(os.path.join(root,'result.json'),'w'),indent=2,sort_keys=True); open(os.path.join(root,'result.json'),'a').write('\n')
 PY
 }
@@ -1175,7 +1176,7 @@ PYOUTERPLAN
     else
       write_outer_pack_boundary "${sample_root}" "${closure_outer_reason}" true
     fi
-    FIRST_FAILURE_LAYER=environment CLI_SUCCESS="$([[ "${validator_status}" -eq 0 ]] && echo true || echo false)" SOURCE_ARTIFACT_SHA="${artifact_sha}" RUNTIME_ARTIFACT_SHA="${runtime_artifact_sha}" write_result "${sample_root}" "${id}" "${expected_static}" "${expected_baseline}" "${expected_outer}" not-applicable \
+    FIRST_FAILURE_LAYER='' CLI_SUCCESS="$([[ "${validator_status}" -eq 0 ]] && echo true || echo false)" SOURCE_ARTIFACT_SHA="${artifact_sha}" RUNTIME_ARTIFACT_SHA="${runtime_artifact_sha}" write_result "${sample_root}" "${id}" "${expected_static}" "${expected_baseline}" "${expected_outer}" not-applicable \
       "${actual_static}" "${closure_baseline_actual}" "${closure_outer_actual}" not-applicable "${artifact_sha}" \
       "validation-only; fingerprintStatus=${fingerprint_status}; validatorStatus=${validator_status}" \
       "${closure_baseline_reason}" "${closure_outer_reason}"

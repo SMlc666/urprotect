@@ -84,6 +84,43 @@ class RealSampleWorkerTests(unittest.TestCase):
             "launcher_path must be inherited by every generated worker",
         )
 
+    def test_result_writer_derives_mpv_first_failure_from_retained_layers(self) -> None:
+        source = MATRIX.read_text(encoding="utf-8")
+        function_start = source.index("write_result() {")
+        function_end = source.index("\nwrite_runtime_closure_record() {", function_start)
+        write_result = source[function_start:function_end]
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-result-layer-") as directory:
+            sample_root = Path(directory) / "mpv"
+            sample_root.mkdir()
+            script = f'''#!/usr/bin/env bash
+set -euo pipefail
+repo_root={ROOT.as_posix()}
+requested_tier=pr
+{write_result}
+FIRST_FAILURE_LAYER=environment CLI_SUCCESS=true SOURCE_ARTIFACT_SHA="{'a' * 64}" \\
+  write_result "$1" mpv validated not-applicable not-applicable not-applicable \\
+    validated not-applicable not-applicable not-applicable "{'a' * 64}" \\
+    "validation-only" "runtime dependency closure failed" "runtime dependency closure failed"
+'''
+            script_path = Path(directory) / "write-result.sh"
+            script_path.write_text(script, encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(script_path), str(sample_root)],
+                cwd=ROOT,
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            record = json.loads((sample_root / "result.json").read_text(encoding="utf-8"))
+
+        self.assertEqual("validated", record["layers"]["static"]["actual"])
+        self.assertEqual("not-applicable", record["layers"]["baseline"]["actual"])
+        self.assertEqual("not-applicable", record["layers"]["outerWrapper"]["actual"])
+        self.assertIsNone(record["firstFailureLayer"])
+
     def test_all_selected_glibc_rows_force_the_declared_closure_and_run_their_e2e(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
