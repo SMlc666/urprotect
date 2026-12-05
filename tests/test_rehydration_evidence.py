@@ -1624,6 +1624,75 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                     root, rehydration, image_hash, "glibc", False,
                 )
 
+    def test_native_handoff_v3_binds_proc_fd_fallback_after_empty_path_eacces(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-handoff-proc-fd-") as directory:
+            root = Path(directory)
+            image_hash = "a" * 64
+            rehydration_hash = "b" * 64
+            rehydration = {
+                "status": "passed",
+                "preHandoffRecordSha256": rehydration_hash,
+            }
+            _write_json(root / "rehydration.json", rehydration)
+            (root / "target.stdout").write_bytes(b"TLS:43\n")
+            (root / "target.stderr").write_bytes(b"")
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "helperStatus": "passed",
+                "helperExitCode": 0,
+                "nativeImageSha256": image_hash,
+                "rehydrationRecordSha256": rehydration_hash,
+                "loaderId": "kernel.execveat-at-empty-path-with-proc-self-fd-fallback",
+                "memfdCreateInvoked": True,
+                "memfdCreateErrno": 0,
+                "memfdExecFlagRequested": True,
+                "legacyMemfdFallback": False,
+                "memfdNoexecScope": 0,
+                "memfdCreated": True,
+                "fchmodStatus": "passed",
+                "fsyncStatus": "passed",
+                "sealsSupported": True,
+                "sealsApplied": True,
+                "execveatInvoked": True,
+                "execveatStatus": "failed",
+                "execveatErrno": 13,
+                "execveatFallbackInvoked": True,
+                "execveatFallbackStatus": "passed",
+                "execveatFallbackErrno": 0,
+                "execveatFallbackPath": "/proc/self/fd/7",
+                "targetStatus": 43,
+                "targetSignal": None,
+                "stdoutBytes": 7,
+                "stderrBytes": 0,
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+                "firstFailureStage": None,
+                "diagnostic": "",
+            }
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
+
+            REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root, rehydration, image_hash, "glibc", False,
+            )
+
+            handoff["execveatStatus"] = "passed"
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "primary execveat status differs from its errno"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
+
+            handoff["execveatStatus"] = "failed"
+            handoff["execveatFallbackPath"] = "/tmp/unbound-image"
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "fallback path must identify the same proc fd"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
+
 
 class IndirectControlEvidenceTests(unittest.TestCase):
     @staticmethod

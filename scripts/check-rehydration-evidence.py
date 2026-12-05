@@ -1239,11 +1239,11 @@ def check_handoff(
             fail(f"native runtime identity invalid: {error}")
         return record, native_hash
     handoff_schema = record.get("schemaVersion")
-    if type(handoff_schema) is not int or handoff_schema not in {1, 2} or record.get("stage") != "native-handoff":
+    if type(handoff_schema) is not int or handoff_schema not in {1, 2, 3} or record.get("stage") != "native-handoff":
         fail("native handoff record schema or stage is unsupported")
     if record.get("status") not in {"passed", "failed", "not-run"}:
         fail("native handoff record status is unsupported")
-    if handoff_schema == 2:
+    if handoff_schema in {2, 3}:
         for field in ("memfdCreateInvoked", "memfdExecFlagRequested", "legacyMemfdFallback", "memfdCreated", "execveatInvoked"):
             if type(record.get(field)) is not bool:
                 fail(f"native handoff syscall observation {field} is malformed")
@@ -1273,10 +1273,46 @@ def check_handoff(
                 fail("native handoff execveat errno is malformed")
         elif exec_errno is not None:
             fail("native handoff retained execveat errno without an invocation")
-        if record["status"] == "passed" and (
-            create_errno != 0 or exec_errno != 0 or record.get("execveatStatus") != "passed"
-        ):
-            fail("passing native handoff has inconsistent syscall errno observations")
+        if handoff_schema == 3:
+            if record["execveatInvoked"] and (
+                (exec_errno == 0) != (record.get("execveatStatus") == "passed")
+            ):
+                fail("native handoff primary execveat status differs from its errno")
+            fallback_invoked = record.get("execveatFallbackInvoked")
+            fallback_status = record.get("execveatFallbackStatus")
+            fallback_errno = record.get("execveatFallbackErrno")
+            fallback_path = record.get("execveatFallbackPath")
+            fallback_loader = "kernel.execveat-at-empty-path-with-proc-self-fd-fallback"
+            if type(fallback_invoked) is not bool:
+                fail("native handoff fallback invocation flag is malformed")
+            if fallback_invoked:
+                if (
+                    exec_errno != 13
+                    or fallback_status not in {"passed", "failed"}
+                    or type(fallback_errno) is not int
+                    or not 0 <= fallback_errno <= 65535
+                    or not isinstance(fallback_path, str)
+                    or not re.fullmatch(r"/proc/self/fd/[0-9]+", fallback_path)
+                    or record.get("loaderId") != fallback_loader
+                ):
+                    fail("native handoff fallback path must identify the same proc fd after EACCES")
+                if (fallback_status == "passed") != (fallback_errno == 0):
+                    fail("native handoff fallback status differs from its retained errno")
+            elif (
+                fallback_status != "not-run"
+                or fallback_errno is not None
+                or fallback_path is not None
+                or record.get("loaderId") != "kernel.execveat-at-empty-path"
+            ):
+                fail("native handoff without a fallback retains fallback evidence")
+        if record["status"] == "passed":
+            primary_passed = exec_errno == 0
+            fallback_passed = handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed"
+            status_matches_execution = record.get("execveatStatus") == "passed"
+            if handoff_schema == 3 and fallback_passed and exec_errno == 13:
+                status_matches_execution = record.get("execveatStatus") == "failed"
+            if create_errno != 0 or not (primary_passed or fallback_passed) or not status_matches_execution:
+                fail("passing native handoff has inconsistent syscall errno observations")
     if record["status"] == "passed":
         if rehydration.get("status") != "passed" or native_hash is None:
             fail("native handoff passed without a passed Native Image stage")
@@ -1285,7 +1321,10 @@ def check_handoff(
                 fail(f"native handoff is missing {field}")
         if record.get("helperStatus") != "passed" or record.get("helperExitCode") != 0:
             fail("native handoff helper status is not a successful helper result")
-        if record.get("loaderId") != "kernel.execveat-at-empty-path":
+        supported_loaders = {"kernel.execveat-at-empty-path"}
+        if handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed":
+            supported_loaders.add("kernel.execveat-at-empty-path-with-proc-self-fd-fallback")
+        if record.get("loaderId") not in supported_loaders:
             fail("strict native handoff used an unsupported loader boundary")
         if record.get("nativeImageSha256") != native_hash:
             fail("native handoff image hash does not match the Native Image")
@@ -1295,7 +1334,11 @@ def check_handoff(
         for field in ("memfdCreated", "sealsSupported", "sealsApplied", "execveatInvoked"):
             if record.get(field) is not True:
                 fail(f"strict native handoff did not prove {field}")
-        if record.get("fchmodStatus") != "passed" or record.get("fsyncStatus") != "passed" or record.get("execveatStatus") != "passed":
+        primary_execveat_passed = record.get("execveatStatus") == "passed"
+        fallback_execveat_passed = handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed"
+        if record.get("fchmodStatus") != "passed" or record.get("fsyncStatus") != "passed" or not (
+            primary_execveat_passed or fallback_execveat_passed
+        ):
             fail("strict native handoff setup or execveat failed")
         target_status = record.get("targetStatus")
         if not isinstance(target_status, int) or not 0 <= target_status <= 255 or record.get("targetSignal") is not None:
@@ -1354,7 +1397,13 @@ def check_target_loader(
     if record.get("status") == "passed":
         if handoff.get("status") != "passed" or native_hash is None or handoff_hash is None:
             fail("target loader passed without a successful handoff")
-        expected_loader = "host-context.sealed-memfd.dlopen" if handoff.get("stage") == "host-context-handoff" else "kernel.execveat-at-empty-path"
+        expected_loader = "host-context.sealed-memfd.dlopen" if handoff.get("stage") == "host-context-handoff" else handoff.get("loaderId")
+        if expected_loader not in {
+            "host-context.sealed-memfd.dlopen",
+            "kernel.execveat-at-empty-path",
+            "kernel.execveat-at-empty-path-with-proc-self-fd-fallback",
+        }:
+            fail("target loader record names an unsupported loader")
         if record.get("loaderId") != expected_loader:
             fail("target loader record names an unsupported loader")
         if record.get("nativeImageSha256") != native_hash or record.get("evidenceSha256") != handoff_hash:

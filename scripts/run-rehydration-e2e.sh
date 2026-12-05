@@ -232,7 +232,7 @@ document = {
     "architecture": platform.machine(),
     "kernel": platform.release(),
     "pageSize": os.sysconf("SC_PAGESIZE"),
-    "strictLoader": "kernel.execveat-at-empty-path",
+    "strictLoader": "kernel.execveat-at-empty-path-with-descriptor-derived-proc-self-fd-eacces-fallback",
 }
 pathlib.Path(path).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
@@ -839,9 +839,10 @@ native = root / "native-image.bin"
 handoff_path = root / "handoff.json"
 image_hash = hashlib.sha256(native.read_bytes()).hexdigest() if native.is_file() else None
 handoff_hash = hashlib.sha256(handoff_path.read_bytes()).hexdigest() if handoff_path.is_file() else None
+handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
 (root / "target-loader.json").write_text(json.dumps({
     "schemaVersion": 1, "stage": "target-loader", "status": "not-run",
-    "loaderId": "kernel.execveat-at-empty-path", "nativeImageSha256": image_hash,
+    "loaderId": handoff.get("loaderId", "kernel.execveat-at-empty-path"), "nativeImageSha256": image_hash,
     "evidenceSha256": handoff_hash, "handoffRecordSha256": handoff_hash,
     "targetStatus": None, "targetSignal": None, "firstFailureStage": first_failure,
 }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -874,7 +875,7 @@ stage = {
     "schemaVersion": 1,
     "stage": "target-loader",
     "status": "passed" if passed else "failed",
-    "loaderId": "kernel.execveat-at-empty-path",
+    "loaderId": handoff.get("loaderId"),
     "nativeImageSha256": image_hash,
     "evidenceSha256": handoff_hash,
     "handoffRecordSha256": handoff_hash,

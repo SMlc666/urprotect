@@ -28,6 +28,7 @@ rehydration_hash="$(printf 'synthetic rehydration record\n' | sha256sum | cut -d
 cat >"$work/require-exec-memfd.c" <<'C'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -50,6 +51,17 @@ int memfd_create(const char *name, unsigned int flags)
     }
     return (int)syscall(SYS_memfd_create, name, flags);
 }
+
+int execveat(int dirfd, const char *path, char *const argv[], char *const envp[], int flags)
+{
+    if (getenv("URPROTECT_TEST_REJECT_ALL_EXECVEAT") != NULL
+        || (getenv("URPROTECT_TEST_REJECT_EMPTY_PATH_EXECVEAT") != NULL
+            && path[0] == '\0' && (flags & 0x1000) != 0)) {
+        errno = EACCES;
+        return -1;
+    }
+    return (int)syscall(SYS_execveat, dirfd, path, argv, envp, flags);
+}
 C
 ${CC:-cc} -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror \
   "$work/require-exec-memfd.c" -o "$work/require-exec-memfd.so"
@@ -64,7 +76,7 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 record = json.loads((root / "handoff.json").read_text(encoding="utf-8"))
-assert record["schemaVersion"] == 2
+assert record["schemaVersion"] == 3
 assert record["stage"] == "native-handoff"
 assert record["status"] == "passed"
 assert record["helperStatus"] == "passed"
@@ -80,6 +92,10 @@ assert record["fsyncStatus"] == "passed"
 assert record["sealsSupported"] is True and record["sealsApplied"] is True
 assert record["execveatInvoked"] is True and record["execveatStatus"] == "passed"
 assert record["execveatErrno"] == 0
+assert record["execveatFallbackInvoked"] is False
+assert record["execveatFallbackStatus"] == "not-run"
+assert record["execveatFallbackErrno"] is None
+assert record["execveatFallbackPath"] is None
 assert record["targetStatus"] == 0 and record["targetSignal"] is None
 assert (root / "target.stdout").read_bytes() == b"native-handoff-ok\n"
 assert (root / "target.stderr").read_bytes() == b""
@@ -98,12 +114,72 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 record = json.loads((root / "fallback.json").read_text(encoding="utf-8"))
-assert record["schemaVersion"] == 2
+assert record["schemaVersion"] == 3
 assert record["status"] == "passed"
 assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
 assert record["memfdExecFlagRequested"] is True and record["legacyMemfdFallback"] is True
 assert record["execveatInvoked"] is True and record["execveatStatus"] == "passed"
+assert record["execveatFallbackInvoked"] is False
 assert (root / "fallback.stdout").read_bytes() == b"native-handoff-fallback\n"
+PY
+
+set +e
+URPROTECT_TEST_REJECT_EMPTY_PATH_EXECVEAT=1 LD_PRELOAD="$work/require-exec-memfd.so" \
+  "$helper" "$image" "$image_hash" "$rehydration_hash" "$work/proc-fd-fallback.json" \
+  "$work/proc-fd-fallback.stdout" "$work/proc-fd-fallback.stderr" 4096 -- "$work/target" native-handoff-proc-fd \
+  >"$work/proc-fd-fallback.helper.stdout" 2>"$work/proc-fd-fallback.helper.stderr"
+fallback_status=$?
+set -e
+if [[ "$fallback_status" -ne 0 ]]; then
+  echo "descriptor-derived proc-fd fallback returned $fallback_status, expected 0" >&2
+  cat "$work/proc-fd-fallback.helper.stderr" >&2
+  exit 1
+fi
+python3 - "$work" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+record = json.loads((root / "proc-fd-fallback.json").read_text(encoding="utf-8"))
+assert record["schemaVersion"] == 3
+assert record["status"] == "passed"
+assert record["execveatStatus"] == "failed"
+assert record["execveatErrno"] == 13
+assert record["execveatFallbackInvoked"] is True
+assert record["execveatFallbackStatus"] == "passed"
+assert record["execveatFallbackErrno"] == 0
+assert record["execveatFallbackPath"].startswith("/proc/self/fd/")
+assert record["loaderId"] == "kernel.execveat-at-empty-path-with-proc-self-fd-fallback"
+assert (root / "proc-fd-fallback.stdout").read_bytes() == b"native-handoff-proc-fd\n"
+PY
+
+set +e
+URPROTECT_TEST_REJECT_ALL_EXECVEAT=1 LD_PRELOAD="$work/require-exec-memfd.so" \
+  "$helper" "$image" "$image_hash" "$rehydration_hash" "$work/proc-fd-failure.json" \
+  "$work/proc-fd-failure.stdout" "$work/proc-fd-failure.stderr" 4096 -- "$work/target" should-not-run \
+  >"$work/proc-fd-failure.helper.stdout" 2>"$work/proc-fd-failure.helper.stderr"
+fallback_failure_status=$?
+set -e
+if [[ "$fallback_failure_status" -ne 67 ]]; then
+  echo "denied descriptor-derived fallback returned $fallback_failure_status, expected 67" >&2
+  exit 1
+fi
+python3 - "$work" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+record = json.loads((root / "proc-fd-failure.json").read_text(encoding="utf-8"))
+assert record["schemaVersion"] == 3
+assert record["status"] == "failed"
+assert record["execveatErrno"] == 13
+assert record["execveatFallbackInvoked"] is True
+assert record["execveatFallbackStatus"] == "failed"
+assert record["execveatFallbackErrno"] == 13
+assert record["execveatFallbackPath"].startswith("/proc/self/fd/")
+assert record["diagnostic"] == "ExecveatFailed"
 PY
 
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror \
@@ -129,7 +205,7 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 record = json.loads((root / "execveat-failure.json").read_text(encoding="utf-8"))
-assert record["schemaVersion"] == 2
+assert record["schemaVersion"] == 3
 assert record["status"] == "failed"
 assert record["diagnostic"] == "ExecveatFailed"
 assert record["helperExitCode"] == 67

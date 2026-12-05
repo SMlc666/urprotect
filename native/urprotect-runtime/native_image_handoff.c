@@ -36,10 +36,17 @@ extern char **environ;
 #define REQUIRED_SEALS (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)
 #define AT_EMPTY_PATH_VALUE 0x1000
 
-typedef struct child_exec_failure {
-    int stage;
+typedef struct child_exec_event {
+    int kind;
     int error_number;
-} child_exec_failure;
+} child_exec_event;
+
+enum {
+    CHILD_EXEC_PRIMARY_FAILED = 1,
+    CHILD_EXEC_FALLBACK_STARTED = 2,
+    CHILD_EXEC_FALLBACK_FAILED = 3,
+    CHILD_EXEC_SETUP_FAILED = 4,
+};
 
 typedef struct handoff_state {
     bool memfd_create_invoked;
@@ -51,17 +58,21 @@ typedef struct handoff_state {
     bool seals_applied;
     bool execveat_invoked;
     bool execveat_passed;
+    bool execveat_fallback_invoked;
+    bool execveat_fallback_passed;
     bool stdout_truncated;
     bool stderr_truncated;
     int target_status;
     int target_signal;
     int memfd_create_errno;
     int execveat_errno;
+    int execveat_fallback_errno;
     int memfd_noexec_scope;
     uint64_t stdout_bytes;
     uint64_t stderr_bytes;
     uint64_t duration_ns;
     uint64_t max_rss_bytes;
+    char execveat_fallback_path[64];
     const char *diagnostic;
     const char *rehydration_record_sha256;
 } handoff_state;
@@ -443,25 +454,37 @@ static bool run_target(
         (void)close(stderr_pipe[0]);
         (void)close(exec_error_pipe[0]);
         if (dup2(stdout_pipe[1], STDOUT_FILENO) < 0 || dup2(stderr_pipe[1], STDERR_FILENO) < 0) {
-            child_exec_failure child_error = { 0, errno };
-            ssize_t error_bytes = write(exec_error_pipe[1], &child_error, sizeof(child_error));
-            if (error_bytes < 0) {
-                _exit(126);
-            }
+            child_exec_event child_event = { CHILD_EXEC_SETUP_FAILED, errno };
+            (void)write_all(exec_error_pipe[1], (const uint8_t *)&child_event, sizeof(child_event));
             _exit(126);
         }
         (void)close(stdout_pipe[1]);
         (void)close(stderr_pipe[1]);
         execveat(memfd, "", target_argv, environ, AT_EMPTY_PATH_VALUE);
-        child_exec_failure child_error = { 1, errno };
-        ssize_t error_bytes = write(exec_error_pipe[1], &child_error, sizeof(child_error));
-        if (error_bytes < 0) {
-            _exit(127);
+        int primary_errno = errno;
+        child_exec_event primary_event = { CHILD_EXEC_PRIMARY_FAILED, primary_errno };
+        if (!write_all(exec_error_pipe[1], (const uint8_t *)&primary_event, sizeof(primary_event))) {
+            _exit(126);
+        }
+        if (primary_errno == EACCES) {
+            char fallback_path[64];
+            int path_length = snprintf(fallback_path, sizeof(fallback_path), "/proc/self/fd/%d", memfd);
+            if (path_length < 0 || (size_t)path_length >= sizeof(fallback_path)) {
+                _exit(126);
+            }
+            child_exec_event fallback_event = { CHILD_EXEC_FALLBACK_STARTED, 0 };
+            if (!write_all(exec_error_pipe[1], (const uint8_t *)&fallback_event, sizeof(fallback_event))) {
+                _exit(126);
+            }
+            execveat(AT_FDCWD, fallback_path, target_argv, environ, 0);
+            child_exec_event fallback_failure = { CHILD_EXEC_FALLBACK_FAILED, errno };
+            if (!write_all(exec_error_pipe[1], (const uint8_t *)&fallback_failure, sizeof(fallback_failure))) {
+                _exit(126);
+            }
         }
         _exit(127);
     }
 
-    state->execveat_invoked = true;
     (void)close(exec_error_pipe[1]);
     struct rusage usage;
     memset(&usage, 0, sizeof(usage));
@@ -475,26 +498,67 @@ static bool run_target(
         state,
         exec_errno_out,
         &usage);
-    child_exec_failure child_error = { -1, 0 };
-    size_t child_exec_error_size = 0U;
+    child_exec_event child_events[3];
+    size_t child_exec_event_bytes = 0U;
     for (;;) {
-        ssize_t count = read(exec_error_pipe[0], ((uint8_t *)&child_error) + child_exec_error_size,
-            sizeof(child_error) - child_exec_error_size);
+        ssize_t count = read(exec_error_pipe[0], ((uint8_t *)child_events) + child_exec_event_bytes,
+            sizeof(child_events) - child_exec_event_bytes);
         if (count < 0 && errno == EINTR) {
             continue;
         }
         if (count <= 0) {
             break;
         }
-        child_exec_error_size += (size_t)count;
-        if (child_exec_error_size == sizeof(child_error)) {
-            break;
-        }
+        child_exec_event_bytes += (size_t)count;
     }
     (void)close(exec_error_pipe[0]);
-    state->execveat_invoked = child_exec_error_size == 0U || child_error.stage == 1;
-    if (child_exec_error_size == sizeof(child_error) && child_error.stage == 1) {
-        *exec_errno_out = child_error.error_number;
+    if (child_exec_event_bytes % sizeof(child_exec_event) != 0U) {
+        return false;
+    }
+    size_t child_exec_event_count = child_exec_event_bytes / sizeof(child_exec_event);
+    if (child_exec_event_count > 3U) {
+        return false;
+    }
+    if (child_exec_event_count == 0U) {
+        state->execveat_invoked = true;
+        state->execveat_passed = true;
+        state->execveat_errno = 0;
+    }
+    for (size_t index = 0U; index < child_exec_event_count; ++index) {
+        const child_exec_event *event = &child_events[index];
+        if (event->kind == CHILD_EXEC_SETUP_FAILED) {
+            *exec_errno_out = event->error_number;
+        } else if (event->kind == CHILD_EXEC_PRIMARY_FAILED) {
+            state->execveat_invoked = true;
+            state->execveat_passed = false;
+            state->execveat_errno = event->error_number;
+            *exec_errno_out = event->error_number;
+        } else if (event->kind == CHILD_EXEC_FALLBACK_STARTED) {
+            state->execveat_fallback_invoked = true;
+            int path_length = snprintf(
+                state->execveat_fallback_path,
+                sizeof(state->execveat_fallback_path),
+                "/proc/self/fd/%d",
+                memfd);
+            if (path_length < 0 || (size_t)path_length >= sizeof(state->execveat_fallback_path)) {
+                return false;
+            }
+        } else if (event->kind == CHILD_EXEC_FALLBACK_FAILED) {
+            state->execveat_fallback_errno = event->error_number;
+            *exec_errno_out = event->error_number;
+        } else {
+            return false;
+        }
+    }
+    if (state->execveat_fallback_invoked) {
+        state->execveat_fallback_passed = child_exec_event_count == 2U
+            && child_events[0].kind == CHILD_EXEC_PRIMARY_FAILED
+            && child_events[0].error_number == EACCES
+            && child_events[1].kind == CHILD_EXEC_FALLBACK_STARTED;
+        if (state->execveat_fallback_passed) {
+            state->execveat_fallback_errno = 0;
+            *exec_errno_out = 0;
+        }
     }
     uint64_t ended = monotonic_nanoseconds();
     state->duration_ns = ended >= started ? ended - started : 0U;
@@ -533,7 +597,7 @@ static bool write_evidence(
         return false;
     }
 
-    char json[2048];
+    char json[4096];
     const char *target_status = state->target_signal == 0 ? "" : "null";
     char target_status_value[32];
     if (state->target_signal == 0) {
@@ -562,6 +626,24 @@ static bool write_evidence(
     if (state->execveat_invoked) {
         (void)snprintf(execveat_errno, sizeof(execveat_errno), "%d", state->execveat_errno);
     }
+    char execveat_fallback_errno[32] = "null";
+    if (state->execveat_fallback_invoked) {
+        (void)snprintf(execveat_fallback_errno, sizeof(execveat_fallback_errno), "%d", state->execveat_fallback_errno);
+    }
+    char execveat_fallback_path[96] = "null";
+    if (state->execveat_fallback_invoked) {
+        int fallback_path_length = snprintf(
+            execveat_fallback_path,
+            sizeof(execveat_fallback_path),
+            "\"%s\"",
+            state->execveat_fallback_path);
+        if (fallback_path_length < 0 || (size_t)fallback_path_length >= sizeof(execveat_fallback_path)) {
+            (void)close(fd);
+            (void)unlink(temporary);
+            free(temporary);
+            return false;
+        }
+    }
     char memfd_noexec_scope[32] = "null";
     if (state->memfd_noexec_scope >= 0) {
         (void)snprintf(memfd_noexec_scope, sizeof(memfd_noexec_scope), "%d", state->memfd_noexec_scope);
@@ -570,14 +652,14 @@ static bool write_evidence(
         json,
         sizeof(json),
         "{\n"
-        "  \"schemaVersion\": 2,\n"
+        "  \"schemaVersion\": 3,\n"
         "  \"stage\": \"native-handoff\",\n"
         "  \"status\": \"%s\",\n"
         "  \"helperStatus\": \"%s\",\n"
         "  \"helperExitCode\": %d,\n"
         "  \"nativeImageSha256\": \"%s\",\n"
         "  \"rehydrationRecordSha256\": \"%s\",\n"
-        "  \"loaderId\": \"kernel.execveat-at-empty-path\",\n"
+        "  \"loaderId\": \"%s\",\n"
         "  \"memfdCreateInvoked\": %s,\n"
         "  \"memfdCreateErrno\": %s,\n"
         "  \"memfdExecFlagRequested\": %s,\n"
@@ -591,6 +673,10 @@ static bool write_evidence(
         "  \"execveatInvoked\": %s,\n"
         "  \"execveatStatus\": \"%s\",\n"
         "  \"execveatErrno\": %s,\n"
+        "  \"execveatFallbackInvoked\": %s,\n"
+        "  \"execveatFallbackStatus\": \"%s\",\n"
+        "  \"execveatFallbackErrno\": %s,\n"
+        "  \"execveatFallbackPath\": %s,\n"
         "  \"targetStatus\": %s,\n"
         "  \"targetSignal\": %s,\n"
         "  \"stdoutBytes\": %" PRIu64 ",\n"
@@ -607,6 +693,9 @@ static bool write_evidence(
         helper_exit,
         image_hash == NULL ? "" : image_hash,
         state->rehydration_record_sha256 == NULL ? "" : state->rehydration_record_sha256,
+        state->execveat_fallback_invoked
+            ? "kernel.execveat-at-empty-path-with-proc-self-fd-fallback"
+            : "kernel.execveat-at-empty-path",
         state->memfd_create_invoked ? "true" : "false",
         memfd_create_errno,
         state->memfd_create_invoked ? "true" : "false",
@@ -620,6 +709,10 @@ static bool write_evidence(
         state->execveat_invoked ? "true" : "false",
         state->execveat_passed ? "passed" : "failed",
         execveat_errno,
+        state->execveat_fallback_invoked ? "true" : "false",
+        !state->execveat_fallback_invoked ? "not-run" : state->execveat_fallback_passed ? "passed" : "failed",
+        execveat_fallback_errno,
+        execveat_fallback_path,
         target_status,
         signal_value,
         state->stdout_bytes,
@@ -822,17 +915,17 @@ int main(int argc, char **argv)
     int exec_errno = 0;
     char **target_argv = &argv[9];
     bool target_captured = run_target(memfd, target_argv, stdout_file, stderr_file, output_limit, &state, &exec_errno);
-    state.execveat_passed = target_captured && state.execveat_invoked && exec_errno == 0;
-    if (state.execveat_invoked) {
-        state.execveat_errno = exec_errno;
-    }
+    bool handoff_passed = target_captured && state.execveat_invoked
+        && (state.execveat_passed || state.execveat_fallback_passed)
+        && (!state.execveat_fallback_invoked || state.execveat_fallback_passed)
+        && exec_errno == 0;
     (void)close(memfd);
     (void)close(stdout_file);
     (void)close(stderr_file);
     if (!target_captured) {
         state.diagnostic = "TargetCaptureFailed";
         helper_exit = 67;
-    } else if (!state.execveat_passed) {
+    } else if (!handoff_passed) {
         state.diagnostic = "ExecveatFailed";
         helper_exit = 67;
     } else {

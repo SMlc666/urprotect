@@ -102,11 +102,16 @@ memfd_create(name, MFD_CLOEXEC | MFD_EXEC)
 
 When `MFD_EXEC` is rejected with `EINVAL`, the handoff may retry with
 `MFD_CLOEXEC` for kernels that predate the flag. It must not retry after any
-other error. Retain the final `memfd_create` and `execveat` errno values when
-the operation fails; for the native rehydration helper also retain the
-observed `/proc/sys/vm/memfd_noexec` scope when readable. This makes an
-executable-memfd policy denial distinguishable from an ELF or TLS loader
-failure without weakening the kernel policy.
+other `memfd_create` error. If `execveat(fd, "", ..., AT_EMPTY_PATH)` returns
+`EACCES`, the handoff may retry the same verified descriptor with
+`execveat(AT_FDCWD, "/proc/self/fd/<fd>", ..., 0)`. This fallback is limited to
+the exact descriptor-derived proc path and the exact `EACCES` result; it must
+not open a second image or execute a payload-controlled pathname. Retain the
+primary and fallback execution forms, statuses, errnos, and fallback path;
+for the native rehydration helper also retain the observed
+`/proc/sys/vm/memfd_noexec` scope when readable. This distinguishes executable
+memfd policy from a disconnected-descriptor path restriction and from an ELF
+or TLS loader failure.
 
 The native rehydration helper additionally requests `MFD_ALLOW_SEALING` and
 applies its required seals before the same executable `execveat` handoff.
@@ -1760,7 +1765,7 @@ independent; an unavailable musl or bionic lane is recorded as
 - Rehydration delegates physical placement to one bounded ELF layout planner/materializer. It deterministically considers a compatible terminal RX `PT_LOAD` extension, an ordinary available `PT_NULL` record, and a relocated/expanded program-header table, then applies typed AArch64 branch decisions and edits before reparsing. A missing slot is not a prerequisite; an occupied table uses the relocated-table candidate or returns `RehydrationLayoutUnavailable` without a direct-protector fallback. The materializer retains the selected strategy and bounded address map in layout evidence.
 - Generated `PT_LOAD` placement uses the generated segment's effective alignment `max(configured segment alignment, TargetPageSize)`. Each source `PT_LOAD` retains and validates its own `p_align`; the largest source `p_align` does not impose an alignment on a separate generated segment. The planner aligns generated file/virtual placements to the generated segment's value and requires their congruence modulo that value. The low-level `ElfLayoutOptions.TargetPageSize` default remains 4 KiB for legacy planner callers; image-producing rehydration explicitly targets 64 KiB. AArch64 Linux supports 4, 16, and 64 KiB pages, and generated images may run on a host different from the producer, so the producer targets the largest supported page size rather than binding output to its own kernel page size.
 - A relocated program-header table must satisfy Linux's `AT_PHDR` derivation by construction. Let `D = first PT_LOAD.p_vaddr - first PT_LOAD.p_offset`, the load bias used to map the first load, and let `T = e_phoff`. The kernel reports `AT_PHDR = D + T`; therefore the relocated table's mapped address must be exactly `D + T`, the complete table must be file-backed by a `PT_LOAD`, and any retained `PT_PHDR` must use `p_offset = T` and `p_vaddr = D + T`. The generated `PT_LOAD` containing the table must satisfy file/virtual congruence at its own alignment, which is at least the portable target page size. A different source load's larger `p_align` does not strengthen this requirement: a first-load delta of `0x10000` and an unrelated load with `p_align = 0x200000` remain representable on the 64 KiB target when each segment satisfies its own congruence.
-- Strict handoff requires `memfd_create`, executable mode, `fsync`, required seals where supported, `execveat(AT_EMPTY_PATH)`, bounded host-captured stdout/stderr, and separate helper/target status. A path-based execution is never a strict pass.
+- Strict handoff requires `memfd_create`, executable mode, `fsync`, required seals where supported, and first attempts `execveat(AT_EMPTY_PATH)`. Only an `EACCES` result may use the same descriptor through the exact `/proc/self/fd/<fd>` `execveat` fallback above; evidence must retain both attempts. Arbitrary or payload-controlled path execution is never a strict pass. Handoff also requires bounded host-captured stdout/stderr and separate helper/target status.
 - The evidence checker requires a closed `SHA256SUMS`, stage-specific source/protected/native/handoff/rehydration hashes, target-loader and behavioral-oracle records, and matching first-failure stage. Producer success alone remains incomplete compatibility evidence.
 - Native loader semantics remain outside the rehydrator: dependencies, dynamic symbols, relocations, TLS, constructors, destructors, and process lifecycle are handled only by the target loader.
 
