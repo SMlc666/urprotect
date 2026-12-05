@@ -758,6 +758,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
     def test_path_preserving_launcher_requests_exec_memfd_with_legacy_fallback(self) -> None:
         launcher = (ROOT / "native/urprotect-launcher/launcher_main.c").read_text(encoding="utf-8")
+        makefile = (ROOT / "native/urprotect-launcher/Makefile").read_text(encoding="utf-8")
         shell_test = (ROOT / "native/urprotect-launcher/test_launcher.sh").read_text(encoding="utf-8")
 
         self.assertIn("URP_MEMFD_EXEC", launcher)
@@ -765,9 +766,13 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn("return syscall(SYS_memfd_create, name, URP_MEMFD_CLOEXEC);", launcher)
         self.assertIn("SYS_memfd_create", launcher)
         self.assertIn("SYS_execveat", launcher)
-        self.assertIn("int execveat_errno = errno;", launcher)
+        self.assertIn("int primary_errno = 0;", launcher)
         self.assertIn("urp_report_errno(", launcher)
         self.assertIn('"execveat failed for the recovered payload"', launcher)
+        self.assertIn("execveat_empty_path_with_proc_fd_fallback", launcher)
+        self.assertIn("URP_TEST_FORCE_EMPTY_PATH_EACCES", launcher)
+        self.assertIn("urprotect-launcher-fallback-test", makefile)
+        self.assertIn("fallback_launcher", shell_test)
         self.assertIn("grep -q 'URP_MEMFD_EXEC'", shell_test)
         self.assertIn("grep -q 'errno != EINVAL'", shell_test)
 
@@ -1680,6 +1685,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             self.assertIn(marker, workflow)
             self.assertIn(marker, regression)
         self.assertIn("Build native launcher for path-preserving TLS outer rows", workflow)
+        self.assertIn("launcher check-elf test", workflow)
         self.assertIn("TLS_OUTER_NATIVE_LAUNCHER_PATH", workflow)
 
 

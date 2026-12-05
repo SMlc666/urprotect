@@ -2,6 +2,7 @@
 set -euo pipefail
 
 launcher="${1:?launcher path is required}"
+fallback_launcher="${2:-}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo_root="$(cd "${script_dir}/../.." && pwd)"
 dotnet_command="${DOTNET:-dotnet}"
@@ -28,6 +29,9 @@ if grep -qE 'mkdtemp|execve\(' "${script_dir}/launcher_main.c"; then
 fi
 grep -q 'SYS_memfd_create' "${script_dir}/launcher_main.c"
 grep -q 'SYS_execveat' "${script_dir}/launcher_main.c"
+grep -q 'execveat_empty_path_with_proc_fd_fallback' "${script_dir}/launcher_main.c"
+grep -q 'URP_TEST_FORCE_EMPTY_PATH_EACCES' "${script_dir}/launcher_main.c"
+grep -q '"/proc/self/fd/"' "${script_dir}/launcher_main.c"
 grep -q 'URP_MEMFD_EXEC' "${script_dir}/launcher_main.c"
 grep -q 'errno != EINVAL' "${script_dir}/launcher_main.c"
 grep -q 'urp_report_errno' "${script_dir}/launcher_main.c"
@@ -186,13 +190,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-pack() {
+pack_with_launcher() {
   local input="$1"
   local output="$2"
+  local selected_launcher="$3"
   "${dotnet_command}" run --project "${repo_root}/src/UrProtect.Cli" \
     --configuration Release --no-build --no-restore -- \
-    pack "${input}" --output "${output}" --launcher "${launcher}" \
+    pack "${input}" --output "${output}" --launcher "${selected_launcher}" \
     --json "${output}.json" >/dev/null
+}
+pack() {
+  pack_with_launcher "$1" "$2" "${launcher}"
 }
 
 true_wrapper="${temporary_directory}/true.wrapped"
@@ -200,6 +208,17 @@ pack /bin/true "${true_wrapper}"
 file "${true_wrapper}" | grep -q 'ARM aarch64'
 readelf -hW "${true_wrapper}" | grep -q 'Type:.*DYN'
 timeout 10 "${true_wrapper}"
+
+if [[ -n "${fallback_launcher}" ]]; then
+  if [[ ! -x "${fallback_launcher}" ]]; then
+    echo "fallback test launcher is not executable: ${fallback_launcher}" >&2
+    exit 1
+  fi
+  fallback_wrapper="${temporary_directory}/true-fallback.wrapped"
+  pack_with_launcher /bin/true "${fallback_wrapper}" "${fallback_launcher}"
+  file "${fallback_wrapper}" | grep -q 'ARM aarch64'
+  timeout 10 "${fallback_wrapper}"
+fi
 
 repeat_wrapper="${temporary_directory}/true-repeat.wrapped"
 pack /bin/true "${repeat_wrapper}"
@@ -300,8 +319,21 @@ before_payload_dirs="${temporary_directory}/payload-dirs-before.txt"
 after_payload_dirs="${temporary_directory}/payload-dirs-after.txt"
 find /tmp -maxdepth 1 -type d -name 'urprotect-payload-*' -printf '%f\n' | sort > "${before_payload_dirs}"
 run_expected_failure "${missing_interpreter}" 3 OutputIoFailure missing-interpreter
+grep -q 'errno=2' "${temporary_directory}/missing-interpreter.err"
+if grep -q '/proc/self/fd' "${temporary_directory}/missing-interpreter.err"; then
+  echo "launcher retried a non-EACCES AT_EMPTY_PATH failure" >&2
+  exit 1
+fi
 find /tmp -maxdepth 1 -type d -name 'urprotect-payload-*' -printf '%f\n' | sort > "${after_payload_dirs}"
 cmp -- "${before_payload_dirs}" "${after_payload_dirs}"
+
+if [[ -n "${fallback_launcher}" ]]; then
+  fallback_missing_interpreter="${temporary_directory}/fallback-missing-interpreter.wrapped"
+  mutate_wrapper "${fallback_wrapper}" "${fallback_missing_interpreter}" missing-interpreter
+  run_expected_failure "${fallback_missing_interpreter}" 3 OutputIoFailure fallback-missing-interpreter
+  grep -q 'AT_EMPTY_PATH.*errno=13' "${temporary_directory}/fallback-missing-interpreter.err"
+  grep -q '/proc/self/fd.*errno=2' "${temporary_directory}/fallback-missing-interpreter.err"
+fi
 
 truncated="${temporary_directory}/truncated.wrapped"
 head -c -1 "${true_wrapper}" > "${truncated}"

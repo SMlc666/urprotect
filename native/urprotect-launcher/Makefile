@@ -41,11 +41,13 @@ MINIZ_CFLAGS := -std=c11 -O2 -g0 -fPIE -ffunction-sections -fdata-sections \
 LDFLAGS := -static-pie -Wl,--no-dynamic-linker,--build-id=none,--gc-sections,-z,relro,-z,now -Wl,-s
 
 LAUNCHER := $(BUILD_DIR)/urprotect-launcher
+FALLBACK_TEST_LAUNCHER := $(BUILD_DIR)/urprotect-launcher-fallback-test
 SELF_TEST := $(BUILD_DIR)/urprotect-launcher-self-test
 LAUNCHER_OBJECTS := $(BUILD_DIR)/launcher_main.o $(BUILD_DIR)/sha256.o $(BUILD_DIR)/miniz_tinfl.o
+FALLBACK_TEST_OBJECTS := $(BUILD_DIR)/launcher_main_fallback_test.o $(BUILD_DIR)/sha256.o $(BUILD_DIR)/miniz_tinfl.o
 SELF_TEST_OBJECTS := $(BUILD_DIR)/self_test.o $(BUILD_DIR)/sha256.o $(BUILD_DIR)/miniz_tinfl.o
 
-.PHONY: all check-host check-elf launcher self-test provenance test clean
+.PHONY: all check-host check-elf launcher launcher-fallback-test self-test provenance test clean
 
 all: check-host launcher check-elf provenance
 
@@ -74,9 +76,16 @@ check-host:
 
 launcher: check-host $(LAUNCHER)
 
+launcher-fallback-test: check-host $(FALLBACK_TEST_LAUNCHER)
+
 $(LAUNCHER): $(LAUNCHER_OBJECTS) $(MUSL_STATIC_PIE_SPECS)
 	@mkdir -p "$(BUILD_DIR)"
 	$(MUSL_LINK_CC) $(CFLAGS) $(MUSL_LINK_SPECS) $(LDFLAGS) $(LAUNCHER_OBJECTS) -o "$@"
+	chmod 0755 "$@"
+
+$(FALLBACK_TEST_LAUNCHER): $(FALLBACK_TEST_OBJECTS) $(MUSL_STATIC_PIE_SPECS)
+	@mkdir -p "$(BUILD_DIR)"
+	$(MUSL_LINK_CC) $(CFLAGS) $(MUSL_LINK_SPECS) $(LDFLAGS) $(FALLBACK_TEST_OBJECTS) -o "$@"
 	chmod 0755 "$@"
 
 self-test: check-host $(SELF_TEST)
@@ -89,6 +98,10 @@ $(SELF_TEST): $(SELF_TEST_OBJECTS) $(MUSL_STATIC_PIE_SPECS)
 $(BUILD_DIR)/launcher_main.o: launcher_main.c sha256.h ../urprotect-runtime/include/urp/payload_frame.h ../../third_party/miniz/miniz_tinfl.h
 	@mkdir -p "$(BUILD_DIR)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) -c "$<" -o "$@"
+
+$(BUILD_DIR)/launcher_main_fallback_test.o: launcher_main.c sha256.h ../urprotect-runtime/include/urp/payload_frame.h ../../third_party/miniz/miniz_tinfl.h
+	@mkdir -p "$(BUILD_DIR)"
+	$(CC) $(CPPFLAGS) $(CFLAGS) -DURP_TEST_FORCE_EMPTY_PATH_EACCES -c "$<" -o "$@"
 
 $(BUILD_DIR)/self_test.o: self_test.c sha256.h ../urprotect-runtime/include/urp/payload_frame.h ../../third_party/miniz/miniz_tinfl.h
 	@mkdir -p "$(BUILD_DIR)"
@@ -122,9 +135,9 @@ check-elf: $(LAUNCHER)
 provenance: $(LAUNCHER)
 	./provenance.sh "$(BUILD_DIR)/PROVENANCE.txt" "$(CC)" "$(LAUNCHER)" "$(SOURCE_DATE_EPOCH)" "$(MUSL_LINK_CC)" "$(MUSL_LINK_SPECS)" "$(MUSL_BASE_SPECS)"
 
-test: check-host check-elf self-test
+test: check-host check-elf self-test launcher-fallback-test
 	"$(SELF_TEST)"
-	./test_launcher.sh "$(LAUNCHER)"
+	./test_launcher.sh "$(LAUNCHER)" "$(FALLBACK_TEST_LAUNCHER)"
 
 clean:
 	rm -rf "$(BUILD_DIR)"

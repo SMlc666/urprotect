@@ -456,7 +456,7 @@ jobs:
           make -C native/urprotect-launcher \
             CC=cc \
             BUILD_DIR="${RUNNER_TEMP}/urprotect-tls-outer-launcher" \
-            launcher check-elf
+            launcher check-elf test
 
       - name: Run independent transformed TLS runtime matrix
         run: |
