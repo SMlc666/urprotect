@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from real_sample_schema import ISOLATION_PROTOCOL_VERSION, validate_isolation_result
 from tls_runtime_identity import verify_artifact_identity
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -974,12 +975,20 @@ def check_outer_behavioral_oracle(
 
     def check_isolation(name: str) -> dict[str, Any]:
         record = read_json_bounded(by_name[name], f"{row_id}.{name}")
+        protocol_errors = validate_isolation_result(record)
+        if protocol_errors:
+            fail(f"{row_id}: {name} has an invalid isolation protocol: {'; '.join(protocol_errors)}")
+        mode_selection = record.get("modeSelection")
         if (
-            record.get("schemaVersion") != 1
+            record.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
             or record.get("producer") != "run-isolated-real-sample.py"
+            or not isinstance(mode_selection, dict)
+            or mode_selection.get("requestedMode") != "auto"
+            or mode_selection.get("mode") not in {"root", "rootless"}
             or record.get("attempted") is not True
             or record.get("readinessSeen") is not True
             or record.get("helperStatus") is not None
+            or type(record.get("processStatus")) is not int
             or record.get("processStatus") != 0
             or record.get("targetStatus") != 0
         ):
@@ -988,6 +997,8 @@ def check_outer_behavioral_oracle(
 
     baseline_result = check_isolation("outer-baseline-isolation.json")
     target_result = check_isolation("outer-target-isolation.json")
+    if baseline_result.get("modeSelection") != target_result.get("modeSelection"):
+        fail(f"{row_id}: baseline and target outer isolation mode decisions differ")
     streams = {
         name: by_name[name].read_bytes()
         for name in ("outer-baseline.stdout", "outer-baseline.stderr", "outer-target.stdout", "outer-target.stderr")

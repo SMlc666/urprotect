@@ -999,6 +999,13 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
 
             REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
 
+            handoff_result["modeSelection"] = {**ROOTLESS_MODE_SELECTION, "callerEuid": 1001}
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            with self.assertRaisesRegex(SystemExit, "baseline and handoff isolation mode decisions differ"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+            handoff_result["modeSelection"] = ROOTLESS_MODE_SELECTION
+            _write_json(root / "handoff-isolation.json", handoff_result)
+
             baseline = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
             baseline["modeSelection"] = {
                 **ROOTLESS_MODE_SELECTION,

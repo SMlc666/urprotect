@@ -609,6 +609,7 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
 
 def check_isolation_mode_records(root: Path) -> None:
     """Bind sanitized baseline and handoff mode claims to helper protocol results."""
+    baseline_result: dict[str, Any] | None = None
     baseline_record_path = root / "baseline-isolation.json"
     baseline_result_path = root / "baseline-isolation-result.json"
     if baseline_record_path.exists() or baseline_record_path.is_symlink() or baseline_result_path.exists() or baseline_result_path.is_symlink():
@@ -656,6 +657,11 @@ def check_isolation_mode_records(root: Path) -> None:
         or handoff_result.get("modeSelection", {}).get("requestedMode") != "auto"
     ):
         fail("handoff isolation result does not retain automatic mode selection")
+    if (
+        baseline_result is not None
+        and baseline_result.get("modeSelection") != handoff_result.get("modeSelection")
+    ):
+        fail("baseline and handoff isolation mode decisions differ")
     handoff_status = (
         handoff_result.get("targetStatus")
         if type(handoff_result.get("targetStatus")) is int

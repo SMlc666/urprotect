@@ -292,7 +292,7 @@ for side in baseline target; do
   if [[ "$side" == baseline ]]; then command_path="$source_file"; else command_path="$wrapper"; fi
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
-    --rootfs / --stdout "$row_root/outer-$side.stdout" --stderr "$row_root/outer-$side.stderr" \
+    --mode auto --rootfs / --stdout "$row_root/outer-$side.stdout" --stderr "$row_root/outer-$side.stderr" \
     --result-json "$row_root/outer-$side-isolation.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
     -- "$command_path" >"$row_root/outer-$side-helper.stdout" 2>"$row_root/outer-$side-helper.stderr"

@@ -736,6 +736,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         ))
         runner = runner_path.read_text(encoding="utf-8")
         self.assertIn("--profile outer-execveat", runner)
+        self.assertIn("--mode auto --rootfs /", runner)
         self.assertIn("--path-preserving", runner)
         self.assertIn("native/urprotect-launcher", runner)
         self.assertIn("outer-path-preserving", runner)
@@ -751,6 +752,9 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn("check_outer_behavioral_oracle", checker_source)
         self.assertIn("outer-profile-invocation.json", runner)
         self.assertIn("check_outer_profile_invocation", checker_source)
+        self.assertIn("validate_isolation_result(record)", checker_source)
+        self.assertIn('mode_selection.get("requestedMode") != "auto"', checker_source)
+        self.assertIn('baseline_result.get("modeSelection") != target_result.get("modeSelection")', checker_source)
 
     def test_outer_tlsdesc_build_preserves_lazy_resolver_tags(self) -> None:
         makefile = (ROOT / "native/urprotect-runtime/Makefile").read_text(encoding="utf-8")
