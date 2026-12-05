@@ -2,6 +2,7 @@
 """Evidence-gate regressions without acquiring real samples."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -258,6 +259,16 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
+    def test_glibc_tranche_checker_has_one_definition(self) -> None:
+        tree = ast.parse(GATE.read_text(encoding="utf-8"))
+        definitions = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "check_glibc_tranche_function_report"
+        ]
+
+        self.assertEqual(1, len(definitions))
+
     def test_real_sample_matrix_uses_the_shared_launch_boundary_dropper(self) -> None:
         runner = (ROOT / "scripts/run-real-sample-matrix.sh").read_text(encoding="utf-8")
         self.assertIn('isolation_dropper_source="${repo_root}/scripts/isolation-dropper.c"', runner)
