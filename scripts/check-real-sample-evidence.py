@@ -2621,10 +2621,27 @@ def check_real_sample_measurement(
         elapsed = measurement.get("elapsedMilliseconds")
         if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed < 0:
             errors.append(f"{label} elapsedMilliseconds must be a nonnegative integer")
-        elif elapsed > RATIFIED_PER_ROW_RUNTIME_MS:
-            errors.append(
-                f"{label} {elapsed} ms exceeds ratified {RATIFIED_PER_ROW_RUNTIME_MS} ms row runtime budget"
-            )
+        start_ns = measurement.get("startMonotonicNanoseconds")
+        end_ns = measurement.get("endMonotonicNanoseconds")
+        if (
+            not isinstance(start_ns, int)
+            or isinstance(start_ns, bool)
+            or start_ns <= 0
+            or not isinstance(end_ns, int)
+            or isinstance(end_ns, bool)
+            or end_ns <= 0
+        ):
+            errors.append(f"{label} monotonic interval endpoints must be positive integers")
+        elif end_ns < start_ns:
+            errors.append(f"{label} monotonic interval end precedes its start")
+        elif isinstance(elapsed, int) and not isinstance(elapsed, bool) and elapsed >= 0:
+            observed_elapsed = (end_ns - start_ns) // 1_000_000
+            if elapsed != observed_elapsed:
+                errors.append(f"{label} elapsedMilliseconds does not match retained monotonic interval")
+            if observed_elapsed > RATIFIED_PER_ROW_RUNTIME_MS:
+                errors.append(
+                    f"{label} {observed_elapsed} ms exceeds ratified {RATIFIED_PER_ROW_RUNTIME_MS} ms row runtime budget"
+                )
         byte_count = measurement.get("sanitizedEvidenceBytes")
         if (
             not isinstance(byte_count, int)

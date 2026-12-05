@@ -427,6 +427,40 @@ class RealSampleMeasurementTests(unittest.TestCase):
             )
             self.assertTrue(any("byte total" in error for error in errors), errors)
 
+    def test_independent_checker_recomputes_elapsed_from_retained_monotonic_interval(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-measurement-elapsed-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            self._write_terminal_report(sample_root)
+            protected_root.mkdir(parents=True)
+            self._write_row_markers(sample_root, elapsed_milliseconds=250)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            measurement_path = sample_root / "e2e-measurement.json"
+            measurement = json.loads(measurement_path.read_text(encoding="utf-8"))
+            measurement["elapsedMilliseconds"] = 0
+            measurement["sanitizedEvidenceBytes"] = 0
+            for _ in range(5):
+                measurement_path.write_text(json.dumps(measurement) + "\n", encoding="utf-8")
+                observed_bytes = MEASUREMENTS.regular_file_bytes((sample_root, protected_root))
+                if measurement["sanitizedEvidenceBytes"] == observed_bytes:
+                    break
+                measurement["sanitizedEvidenceBytes"] = observed_bytes
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertTrue(any("elapsedMilliseconds does not match retained monotonic interval" in error for error in errors), errors)
+
     def test_independent_child_check_rejects_missing_protected_tree_for_passed_row(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-child-check-") as directory:
             artifacts_root = Path(directory) / ".artifacts"
