@@ -50,6 +50,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
         dropper: bool = False,
         write_bind: tuple[Path, str] | None = None,
         preserve_root_identity: bool = False,
+        mode: str = "auto",
+        root_probe_result: str = "denied",
     ) -> tuple[subprocess.CompletedProcess[str], float]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -59,7 +61,17 @@ class IsolatedRealSampleTests(unittest.TestCase):
             bwrap = fake_bin / "bwrap"
             bwrap_arguments = root / "bwrap.arguments"
             bwrap.write_text(
-                "#!/bin/sh\nprintf '%s\\0' \"$@\" > \"$FAKE_BWRAP_ARGUMENTS\"\n" + bwrap_body + "\n",
+                "#!/bin/sh\n"
+                "printf '%s\\0' \"$@\" > \"$FAKE_BWRAP_ARGUMENTS\"\n"
+                "case \" $* \" in *\" --setenv URP_MODE_PROBE_ONLY 1 \"*)\n"
+                "  printf '%s\\0' \"$@\" > \"$FAKE_ROOT_PROBE_ARGUMENTS\"\n"
+                "  case \"$FAKE_ROOT_PROBE_RESULT\" in\n"
+                "    passed) printf '%s' '__URP_ROOT_MODE_PROBE_OK__' >&2; exit 0 ;;\n"
+                "    denied) printf '%s\\n' 'dropper: setgid: Operation not permitted' >&2; exit 125 ;;\n"
+                "    unexpected) printf '%s\\n' 'test: unexpected root probe failure' >&2; exit 42 ;;\n"
+                "  esac\n"
+                "esac\n"
+                + bwrap_body + "\n",
                 encoding="utf-8",
             )
             bwrap.chmod(0o755)
@@ -107,6 +119,9 @@ class IsolatedRealSampleTests(unittest.TestCase):
             environment["PATH"] = f"{fake_bin}:{environment.get('PATH', '')}"
             environment["FAKE_ROOTFS_PATH"] = str(rootfs)
             environment["FAKE_BWRAP_ARGUMENTS"] = str(bwrap_arguments)
+            root_probe_arguments = root / "root-probe.arguments"
+            environment["FAKE_ROOT_PROBE_ARGUMENTS"] = str(root_probe_arguments)
+            environment["FAKE_ROOT_PROBE_RESULT"] = root_probe_result
             environment["FAKE_SUDO_ARGUMENTS"] = str(sudo_arguments)
             environment["FAKE_SETPRIV_ARGUMENTS"] = str(setpriv_arguments)
             started = time.monotonic()
@@ -136,6 +151,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
                     str(stderr),
                     "--result-json",
                     str(result_json),
+                    "--mode",
+                    mode,
                     "--timeout",
                     str(timeout),
                     "--memory-bytes",
@@ -168,6 +185,11 @@ class IsolatedRealSampleTests(unittest.TestCase):
                 if bwrap_arguments.exists()
                 else []
             )
+            self.root_probe_arguments = (
+                root_probe_arguments.read_bytes().decode("utf-8").split("\0")[:-1]
+                if root_probe_arguments.exists()
+                else []
+            )
             self.sudo_arguments = (
                 sudo_arguments.read_bytes().decode("utf-8").split("\0")[:-1]
                 if sudo_arguments.exists()
@@ -180,25 +202,121 @@ class IsolatedRealSampleTests(unittest.TestCase):
             )
             return completed, elapsed
 
-    @unittest.skipUnless(os.geteuid() == 0, "root caller guard is exercised only in root-run test environments")
-    def test_privileged_caller_is_rejected_before_bubblewrap(self) -> None:
+    def test_real_sample_root_mode_preserves_the_pre_round_eight_invocation(self) -> None:
+        result, _ = self.run_helper(
+            'source=""; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; else shift; fi; done; '
+            'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
+            ["/bin/sh", "-c", "exit 7"],
+            dropper=True,
+            mode="root",
+            preserve_root_identity=True,
+        )
+        self.assertEqual(result.returncode, 7, result.stderr)
+        self.assertEqual(self.helper_result["modeSelection"]["mode"], "root")
+        self.assertEqual(self.helper_result["modeSelection"]["criterion"], "explicit-root-policy")
+        self.assertEqual(self.root_probe_arguments, [])
+        self.assertNotIn("--unshare-user", self.bwrap_arguments)
+        self.assertNotIn("--uid", self.bwrap_arguments)
+        self.assertNotIn("--gid", self.bwrap_arguments)
+        self.assertIn("--cap-drop", self.bwrap_arguments)
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--cap-drop") + 1], "ALL")
+        self.assertEqual(
+            [self.bwrap_arguments[i + 1] for i, value in enumerate(self.bwrap_arguments[:-1]) if value == "--cap-add"],
+            ["CAP_SETGID", "CAP_SETUID"],
+        )
+        self.assertEqual(self.setpriv_arguments, [])
+        self.assertTrue(self.helper_result["attempted"])
+
+    def test_auto_uses_rootless_shape_only_after_recorded_root_capability_denial(self) -> None:
+        result, _ = self.run_helper(
+            'source=""; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; else shift; fi; done; '
+            'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
+            ["/bin/sh", "-c", "exit 0"],
+            dropper=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selection = self.helper_result["modeSelection"]
+        self.assertEqual(selection["mode"], "rootless")
+        self.assertEqual(selection["criterion"], "root-capability-probe-denied")
+        self.assertEqual(selection["rootProbe"]["status"], 125)
+        self.assertEqual(
+            bytes.fromhex(selection["rootProbe"]["stderrHex"]),
+            b"dropper: setgid: Operation not permitted\n",
+        )
+        self.assertNotIn("--unshare-user", self.root_probe_arguments)
+        self.assertIn("--cap-add", self.root_probe_arguments)
+        self.assertIn("--unshare-user", self.bwrap_arguments)
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--uid") + 1], "65533")
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--gid") + 1], "65533")
+        self.assertNotIn("--cap-add", self.bwrap_arguments)
+        self.assertIn("--clear-groups", self.setpriv_arguments)
+
+    def test_auto_keeps_root_shape_when_the_recorded_capability_probe_passes(self) -> None:
+        result, _ = self.run_helper(
+            'source=""; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; else shift; fi; done; '
+            'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
+            ["/bin/sh", "-c", "exit 0"],
+            dropper=True,
+            root_probe_result="passed",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selection = self.helper_result["modeSelection"]
+        self.assertEqual(selection["mode"], "root")
+        self.assertEqual(selection["criterion"], "root-capability-probe-passed")
+        self.assertEqual(selection["rootProbe"]["status"], 0)
+        self.assertNotIn("--unshare-user", self.bwrap_arguments)
+        self.assertNotIn("--uid", self.bwrap_arguments)
+        self.assertNotIn("--gid", self.bwrap_arguments)
+        self.assertEqual(self.setpriv_arguments, [])
+        self.assertEqual(self.bwrap_arguments[self.bwrap_arguments.index("--cap-drop") + 1], "ALL")
+        self.assertEqual(
+            [self.bwrap_arguments[i + 1] for i, value in enumerate(self.bwrap_arguments[:-1]) if value == "--cap-add"],
+            ["CAP_SETGID", "CAP_SETUID"],
+        )
+
+    def test_auto_does_not_fallback_on_unclassified_root_probe_failure(self) -> None:
         result, _ = self.run_helper(
             'exit 99',
             ["/bin/true"],
             dropper=True,
-            preserve_root_identity=True,
+            root_probe_result="unexpected",
         )
         self.assertEqual(result.returncode, 125)
-        self.assertIn("requires an unprivileged caller", result.stderr)
-        self.assertEqual(self.bwrap_arguments, [])
-        self.assertEqual(self.sudo_arguments, [])
+        self.assertEqual(self.helper_result["modeSelection"]["mode"], None)
+        self.assertEqual(self.helper_result["modeSelection"]["criterion"], "root-probe-failed-unclassified")
+        self.assertEqual(self.bwrap_arguments, self.root_probe_arguments)
         self.assertFalse(self.helper_result["attempted"])
+
+    @unittest.skipUnless(os.geteuid() == 0, "root caller probe policy requires a root-run test environment")
+    def test_auto_does_not_select_rootless_for_a_root_caller(self) -> None:
+        result, _ = self.run_helper(
+            "exit 99",
+            ["/bin/true"],
+            dropper=True,
+            preserve_root_identity=True,
+        )
+        selection = self.helper_result["modeSelection"]
+        self.assertEqual(result.returncode, 125)
+        self.assertIsNone(selection["mode"])
+        self.assertEqual(selection["criterion"], "root-capability-probe-denied-with-root-caller")
+        self.assertEqual(self.bwrap_arguments, self.root_probe_arguments)
+        self.assertEqual(self.setpriv_arguments, [])
 
     def test_compiled_dropper_rejects_a_caller_without_the_sandbox_identity(self) -> None:
         with tempfile.TemporaryDirectory(prefix="isolation-dropper-identity-") as directory:
             executable = self.compile_dropper(Path(directory))
             environment = os.environ.copy()
             environment.update({
+                "URP_ISOLATION_MODE": "rootless",
                 "URP_EXPECTED_PARENT_UID": "1000",
                 "URP_EXPECTED_PARENT_GID": "1000",
                 "URP_READY_TOKEN": "a" * 64,
@@ -214,6 +332,33 @@ class IsolatedRealSampleTests(unittest.TestCase):
         self.assertIn("did not apply the requested sandbox uid/gid", result.stderr)
         self.assertNotIn("__URP_ISOLATION_READY__", result.stderr)
 
+    @unittest.skipUnless(os.geteuid() == 0, "root credential transition requires a root-run test environment")
+    def test_compiled_dropper_root_mode_keeps_the_host_uid_gid_drop(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="isolation-dropper-root-mode-") as directory:
+            executable = self.compile_dropper(Path(directory))
+            environment = os.environ.copy()
+            environment.update({
+                "URP_ISOLATION_MODE": "root",
+                "URP_EXPECTED_PARENT_UID": "internal-uid",
+                "URP_EXPECTED_PARENT_GID": "internal-gid",
+                "URP_READY_TOKEN": "a" * 64,
+            })
+            result = subprocess.run(
+                [
+                    str(executable),
+                    "/bin/sh",
+                    "-c",
+                    'id -u; id -g; printf "%s\\n" "${URP_ISOLATION_MODE-unset}" "${URP_EXPECTED_PARENT_UID-unset}" "${URP_EXPECTED_PARENT_GID-unset}" "${URP_READY_TOKEN-unset}"',
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+                env=environment,
+            )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout, "65534\n65534\nunset\nunset\nunset\nunset\n")
+        self.assertIn("__URP_ISOLATION_READY__", result.stderr)
+
     @unittest.skipUnless(os.geteuid() == 0, "credential transitions are exercised only in root-run test environments")
     def test_compiled_dropper_requires_supplementary_groups_to_be_cleared(self) -> None:
         setpriv = shutil.which("setpriv")
@@ -223,6 +368,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
             executable = self.compile_dropper(Path(directory))
             environment = os.environ.copy()
             environment.update({
+                "URP_ISOLATION_MODE": "rootless",
                 "URP_EXPECTED_PARENT_UID": "1000",
                 "URP_EXPECTED_PARENT_GID": "1000",
                 "URP_READY_TOKEN": "a" * 64,
@@ -288,7 +434,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
                 "outcome": "helper-timeout",
                 "producer": "run-isolated-real-sample.py",
                 "readinessSeen": True,
-                "schemaVersion": 1,
+                "modeSelection": self.helper_result["modeSelection"],
+                "schemaVersion": 2,
                 "targetStatus": None,
             },
         )

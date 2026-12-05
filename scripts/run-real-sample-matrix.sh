@@ -805,7 +805,7 @@ PYISO
     printf 'run-isolated command=%q\n' "${command_parts[@]}"
     set +e
     python3 "${repo_root}/scripts/run-isolated-real-sample.py" \
-      --rootfs "${extract_root}" --stdout "${sample_root}/logs/${label}.stdout" \
+      --mode root --rootfs "${extract_root}" --stdout "${sample_root}/logs/${label}.stdout" \
       --stderr "${sample_root}/logs/${label}.stderr" \
       --result-json "${sample_root}/logs/${label}.helper.json" \
       --timeout 30 --memory-bytes 536870912 \

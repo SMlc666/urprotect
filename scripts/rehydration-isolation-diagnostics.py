@@ -8,11 +8,16 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import sys
 from typing import Any
 
 
 MAX_FILE_BYTES = 1024 * 1024
 HELPER_FAILURE_OUTCOMES = frozenset({"helper-environment", "helper-protocol", "helper-timeout"})
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from real_sample_schema import ISOLATION_PROTOCOL_VERSION, validate_isolation_result
 
 
 def _read_regular(path: Path, label: str) -> bytes:
@@ -56,9 +61,14 @@ def retain_helper_failure(
     result = json.loads(result_bytes.decode("utf-8"))
     if not isinstance(result, dict):
         raise ValueError("isolation helper result must be an object")
+    protocol_errors = validate_isolation_result(result)
+    if protocol_errors:
+        raise ValueError("isolation helper result is invalid: " + "; ".join(protocol_errors))
     if (
-        result.get("schemaVersion") != 1
+        result.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
         or result.get("producer") != "run-isolated-real-sample.py"
+        or not isinstance(result.get("modeSelection"), dict)
+        or result["modeSelection"].get("requestedMode") != "auto"
         or type(result.get("attempted")) is not bool
         or result.get("outcome") not in HELPER_FAILURE_OUTCOMES
         or result.get("targetStatus") is not None
@@ -103,6 +113,7 @@ def retain_helper_failure(
         "attempted": False,
         "helperStatus": helper_status,
         "targetStatus": None,
+        "modeSelection": result["modeSelection"],
         "resultPath": result_name,
         "resultSha256": hashlib.sha256(result_bytes).hexdigest(),
         "helperStdoutPath": stdout_name,

@@ -1788,6 +1788,12 @@ def check_execution_layer(
     if helper_path_present:
         helper_result, helper_result_errors = _read_helper_result(sample_root, entry, project_id, layer)
         errors.extend(helper_result_errors)
+        if helper_result is not None and helper_result.get("producer") == "run-isolated-real-sample.py":
+            mode_selection = helper_result.get("modeSelection")
+            if not isinstance(mode_selection, dict) or mode_selection.get("requestedMode") != "root":
+                errors.append(f"{project_id}/{layer}: real-sample isolation must request frozen root mode")
+            elif helper_result.get("attempted") is True and mode_selection.get("mode") != "root":
+                errors.append(f"{project_id}/{layer}: attempted real-sample isolation must record root mode")
     elif preflight_path_present:
         preflight_result, preflight_errors = _read_preflight_result(sample_root, entry, project_id, layer)
         errors.extend(preflight_errors)
@@ -2811,7 +2817,10 @@ def check_sample(
     cli_success = result.get("cliSuccess")
     if not isinstance(cli_success, bool):
         errors.append(f"{project_id}: result must retain cliSuccess as a boolean")
-    early_failure = failure in {"acquisition", "fingerprint", "environment"}
+    # Isolation environment failures occur after the fingerprint comparison
+    # has already run. Only failures before that stage may omit its result or
+    # relabel a completed comparison as an early failure.
+    early_failure = failure in {"acquisition", "fingerprint"}
     expected = layer_expectations(project, closures, tier)
     layers = result.get("layers")
     if not isinstance(layers, dict):

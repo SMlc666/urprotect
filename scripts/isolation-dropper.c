@@ -71,6 +71,30 @@ static int verify_unprivileged_identity(void) {
     return 0;
 }
 
+static int drop_root_identity(void) {
+    if (geteuid() != 0) {
+        dprintf(2, "dropper: root isolation mode did not start as root\n");
+        return 125;
+    }
+    if (setgroups(0, NULL) != 0 && errno != EPERM) {
+        dprintf(2, "dropper: setgroups: %s\n", strerror(errno));
+        return 125;
+    }
+    if (setgid(65534) != 0) {
+        dprintf(2, "dropper: setgid: %s\n", strerror(errno));
+        return 125;
+    }
+    if (setuid(65534) != 0) {
+        dprintf(2, "dropper: setuid: %s\n", strerror(errno));
+        return 125;
+    }
+    if (getuid() != 65534 || geteuid() != 65534 || getgid() != 65534 || getegid() != 65534) {
+        dprintf(2, "dropper: root mode did not switch to uid/gid 65534\n");
+        return 125;
+    }
+    return 0;
+}
+
 static int signal_ready(void) {
     const char *token = getenv("URP_READY_TOKEN");
     if (token == NULL || strlen(token) != 64 ||
@@ -86,14 +110,50 @@ static int signal_ready(void) {
     return 0;
 }
 
+static int clear_internal_environment(void) {
+    const char *names[] = {
+        "URP_ISOLATION_MODE",
+        "URP_EXPECTED_PARENT_UID",
+        "URP_EXPECTED_PARENT_GID",
+        "URP_MODE_PROBE_ONLY",
+    };
+    for (size_t index = 0; index < sizeof(names) / sizeof(names[0]); ++index) {
+        if (unsetenv(names[index]) != 0) {
+            dprintf(2, "dropper: unsetenv(%s): %s\n", names[index], strerror(errno));
+            return 125;
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc < 2) {
         dprintf(2, "dropper: missing target\n");
         return 125;
     }
-    int identity_status = verify_unprivileged_identity();
+    const char *mode = getenv("URP_ISOLATION_MODE");
+    int identity_status = 0;
+    if (mode != NULL && strcmp(mode, "root") == 0) {
+        identity_status = drop_root_identity();
+        const char *probe_only = getenv("URP_MODE_PROBE_ONLY");
+        if (identity_status == 0 && probe_only != NULL && strcmp(probe_only, "1") == 0) {
+            if (dprintf(2, "__URP_ROOT_MODE_PROBE_OK__") < 0) {
+                dprintf(2, "dropper: root mode probe marker failed: %s\n", strerror(errno));
+                return 125;
+            }
+            return 0;
+        }
+    } else if (mode != NULL && strcmp(mode, "rootless") == 0) {
+        identity_status = verify_unprivileged_identity();
+    } else {
+        dprintf(2, "dropper: missing or unsupported isolation mode\n");
+        return 125;
+    }
     if (identity_status != 0) {
         return identity_status;
+    }
+    if (clear_internal_environment() != 0) {
+        return 125;
     }
 
     char **child = calloc((size_t)argc, sizeof(*child));

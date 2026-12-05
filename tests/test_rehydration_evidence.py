@@ -61,6 +61,22 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+ROOTLESS_MODE_SELECTION = {
+    "requestedMode": "auto",
+    "mode": "rootless",
+    "criterion": "root-capability-probe-denied",
+    "callerEuid": 1000,
+    "credentialPath": "sudo-setpriv",
+    "rootProbe": {
+        "status": 125,
+        "stdoutHex": "",
+        "stderrHex": b"dropper: setgid: Operation not permitted\n".hex(),
+        "stdoutTruncated": False,
+        "stderrTruncated": False,
+    },
+}
+
+
 def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -928,6 +944,70 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
 
+    def test_shared_isolation_auto_mode_is_explicit_and_retained_for_both_children(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        checker = CHECKER.read_text(encoding="utf-8")
+        self.assertEqual(runner.count("--mode auto"), 2)
+        self.assertIn('"modeSelection": result.get("modeSelection")', runner)
+        self.assertIn('handoff-isolation.json', runner)
+        self.assertIn("modeSelection", checker)
+
+    def test_sanitized_isolation_mode_records_bind_to_both_helper_results(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-isolation-mode-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "effectiveStatus": 125,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+                "stdoutSha256": "a" * 64,
+                "stderrSha256": "b" * 64,
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 0})
+
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
+            baseline = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
+            baseline["modeSelection"] = {
+                **ROOTLESS_MODE_SELECTION,
+                "callerEuid": 1001,
+            }
+            _write_json(root / "baseline-isolation.json", baseline)
+            with self.assertRaisesRegex(SystemExit, "baseline isolation mode selection differs"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
+
     def test_real_sample_isolation_helper_failures_keep_their_own_protocol_diagnostics(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
         checker = CHECKER.read_text(encoding="utf-8")
@@ -962,13 +1042,14 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             inputs.mkdir()
             result_path = inputs / "result.json"
             _write_json(result_path, {
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "producer": "run-isolated-real-sample.py",
                 "attempted": False,
                 "helperStatus": 125,
                 "targetStatus": None,
                 "readinessSeen": False,
                 "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
             })
             wrapper_stdout = inputs / "wrapper.stdout"
             wrapper_stdout.write_bytes(b"")
@@ -994,6 +1075,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             self.assertEqual("helper-environment", record["outcome"])
             self.assertIs(False, record["attempted"])
             self.assertIsNone(record["targetStatus"])
+            self.assertEqual(ROOTLESS_MODE_SELECTION, record["modeSelection"])
             self.assertEqual(
                 b"bwrap: Creating new namespace failed: Operation not permitted\n",
                 (root / "handoff-isolation.stderr").read_bytes(),
@@ -1005,6 +1087,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 "stdoutSha256": record["helperStdoutSha256"],
                 "stderrSha256": record["helperStderrSha256"],
             })
+            _write_json(root / "handoff-isolation.json", json.loads(result_path.read_text(encoding="utf-8")))
             _write_json(root / "handoff.json", {
                 "schemaVersion": 1,
                 "stage": "native-handoff",
@@ -1059,13 +1142,14 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             inputs.mkdir()
             result_path = inputs / "result.json"
             _write_json(result_path, {
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "producer": "run-isolated-real-sample.py",
                 "attempted": False,
                 "helperStatus": 125,
                 "targetStatus": None,
                 "readinessSeen": False,
                 "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
             })
             helper_stdout = inputs / "helper.stdout"
             helper_stdout.write_bytes(b"")
@@ -1086,11 +1170,13 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 isolation_stderr,
             )
             assert record is not None
+            (root / "baseline-isolation-result.json").write_bytes(result_path.read_bytes())
             _write_json(root / "baseline-isolation.json", {
                 "schemaVersion": 1,
                 "helperStatus": 125,
                 "targetStatus": None,
                 "effectiveStatus": 125,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
                 "stdoutSha256": record["isolationStdoutSha256"],
                 "stderrSha256": record["isolationStderrSha256"],
             })
@@ -1121,13 +1207,14 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             inputs.mkdir()
             result_path = inputs / "result.json"
             _write_json(result_path, {
-                "schemaVersion": 1,
+                "schemaVersion": 2,
                 "producer": "run-isolated-real-sample.py",
                 "attempted": True,
                 "helperStatus": None,
                 "targetStatus": 7,
                 "readinessSeen": True,
                 "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
             })
             paths = []
             for name in ("wrapper.stdout", "wrapper.stderr", "isolation.stdout", "isolation.stderr"):
@@ -1363,6 +1450,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 "targetStatus": 7,
                 "targetSignal": None,
                 "effectiveStatus": 7,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
                 "stdoutSha256": "e" * 64,
                 "stderrSha256": baseline_stderr,
             }) + "\n", encoding="utf-8")

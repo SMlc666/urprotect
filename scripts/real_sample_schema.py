@@ -45,7 +45,13 @@ MAX_REAL_SAMPLE_PACKAGE_METADATA_BYTES = 1024 * 1024
 ISOLATION_TIMEOUT_STATUS = 124
 ISOLATION_ENVIRONMENT_STATUS = 125
 RESERVED_HELPER_STATUSES = frozenset({ISOLATION_TIMEOUT_STATUS, ISOLATION_ENVIRONMENT_STATUS})
-ISOLATION_PROTOCOL_VERSION = 1
+ISOLATION_PROTOCOL_VERSION = 2
+MAX_ISOLATION_MODE_PROBE_BYTES = 4096
+ROOT_MODE_PROBE_SUCCESS = b"__URP_ROOT_MODE_PROBE_OK__"
+ROOT_MODE_PROBE_DENIALS = {
+    (125, b"dropper: setgid: Operation not permitted\n"),
+    (1, b"bwrap: Creating new namespace failed: Operation not permitted\n"),
+}
 BIONIC_CONTAINER_PROTOCOL_VERSION = 2
 BIONIC_OUTPUT_LIMIT_STATUS = 126
 ISOLATION_PRODUCER = "run-isolated-real-sample.py"
@@ -156,6 +162,132 @@ def classify_isolated_status(observed: int, expected: int) -> str:
     )
 
 
+def validate_isolation_mode_selection(value: Any) -> list[str]:
+    errors: list[str] = []
+    if not isinstance(value, Mapping):
+        return ["helper modeSelection must be an object"]
+    if set(value) != {
+        "requestedMode", "mode", "criterion", "callerEuid", "credentialPath", "rootProbe"
+    }:
+        return ["helper modeSelection fields are unsupported"]
+    requested = value.get("requestedMode")
+    mode = value.get("mode")
+    criterion = value.get("criterion")
+    caller_euid = value.get("callerEuid")
+    credential_path = value.get("credentialPath")
+    if requested not in {"root", "auto"}:
+        errors.append("helper modeSelection requestedMode is unsupported")
+    if mode not in {None, "root", "rootless"}:
+        errors.append("helper modeSelection mode is unsupported")
+    if isinstance(caller_euid, bool) or not isinstance(caller_euid, int) or caller_euid < 0:
+        errors.append("helper modeSelection callerEuid must be a non-negative integer")
+    if credential_path not in {None, "direct-root", "sudo-root", "sudo-setpriv"}:
+        errors.append("helper modeSelection credentialPath is unsupported")
+
+    probe = value.get("rootProbe")
+    probe_status: int | None = None
+    probe_stdout = b""
+    probe_stderr = b""
+    if probe is not None:
+        if not isinstance(probe, Mapping) or set(probe) != {
+            "status", "stdoutHex", "stderrHex", "stdoutTruncated", "stderrTruncated"
+        }:
+            errors.append("helper modeSelection rootProbe fields are unsupported")
+        else:
+            probe_status = probe.get("status")
+            if isinstance(probe_status, bool) or not isinstance(probe_status, int) or not 0 <= probe_status <= 255:
+                errors.append("helper modeSelection rootProbe status is invalid")
+            for name in ("stdoutHex", "stderrHex"):
+                encoded = probe.get(name)
+                if not isinstance(encoded, str) or len(encoded) > MAX_ISOLATION_MODE_PROBE_BYTES * 2 or len(encoded) % 2 or any(
+                    character not in "0123456789abcdef" for character in encoded
+                ):
+                    errors.append(f"helper modeSelection rootProbe {name} is invalid")
+                    continue
+                if name == "stdoutHex":
+                    probe_stdout = bytes.fromhex(encoded)
+                else:
+                    probe_stderr = bytes.fromhex(encoded)
+            for name in ("stdoutTruncated", "stderrTruncated"):
+                if not isinstance(probe.get(name), bool):
+                    errors.append(f"helper modeSelection rootProbe {name} must be boolean")
+            if probe.get("stdoutTruncated") is True and len(probe_stdout) != MAX_ISOLATION_MODE_PROBE_BYTES:
+                errors.append("helper modeSelection rootProbe truncated stdout must retain its bounded prefix")
+            if probe.get("stderrTruncated") is True and len(probe_stderr) != MAX_ISOLATION_MODE_PROBE_BYTES:
+                errors.append("helper modeSelection rootProbe truncated stderr must retain its bounded prefix")
+
+    if requested == "root":
+        if mode == "root":
+            if criterion != "explicit-root-policy" or probe is not None:
+                errors.append("explicit root mode must not use rootless selection or a root probe")
+            expected_credentials = "direct-root" if caller_euid == 0 else "sudo-root"
+            if credential_path != expected_credentials:
+                errors.append("explicit root mode requires a recorded root credential path")
+        elif mode is None:
+            if criterion == "root-mode-requested-without-root-credentials":
+                if caller_euid == 0 or credential_path is not None or probe is not None:
+                    errors.append("unavailable requested root mode lacks its credential failure criterion")
+            elif criterion == "preflight-not-reached":
+                if credential_path is not None or probe is not None:
+                    errors.append("unreached root mode preflight cannot claim credentials or a probe")
+            else:
+                errors.append("unavailable requested root mode lacks its credential failure criterion")
+        else:
+            errors.append("real-sample root request cannot select rootless mode")
+    elif requested == "auto":
+        if mode == "root":
+            expected_credentials = "direct-root" if caller_euid == 0 else "sudo-root"
+            if criterion != "root-capability-probe-passed" or credential_path != expected_credentials:
+                errors.append("automatic root mode must bind to a passing privileged capability probe")
+            if probe_status != 0 or probe_stdout != b"" or probe_stderr != ROOT_MODE_PROBE_SUCCESS:
+                errors.append("automatic root mode does not match its retained successful probe")
+            if isinstance(probe, Mapping) and (probe.get("stdoutTruncated") is True or probe.get("stderrTruncated") is True):
+                errors.append("automatic root mode requires the complete retained capability probe")
+        elif mode == "rootless":
+            if criterion != "root-capability-probe-denied" or credential_path != "sudo-setpriv" or caller_euid == 0:
+                errors.append("automatic rootless mode lacks a non-root caller and a denied root capability probe")
+            if (probe_status, probe_stderr) not in ROOT_MODE_PROBE_DENIALS or probe_stdout != b"":
+                errors.append("automatic rootless mode does not match an exact retained root-mode denial")
+            if isinstance(probe, Mapping) and (probe.get("stdoutTruncated") is True or probe.get("stderrTruncated") is True):
+                errors.append("automatic rootless mode requires the complete retained root-mode denial")
+        elif mode is None:
+            allowed_unselected = {
+                "preflight-not-reached",
+                "root-mode-unavailable-without-sudo",
+                "root-capability-probe-denied-with-root-caller",
+                "root-capability-probe-denied-without-rootless-prerequisites",
+                "root-probe-failed-unclassified",
+            }
+            if criterion not in allowed_unselected:
+                errors.append("automatic isolation mode was not selected for a recorded criterion")
+            if criterion == "preflight-not-reached" and probe is not None:
+                errors.append("preflight-not-reached mode selection cannot contain a root probe")
+            if criterion == "preflight-not-reached" and credential_path is not None:
+                errors.append("preflight-not-reached mode selection cannot claim a credential path")
+            if criterion == "root-mode-unavailable-without-sudo" and (caller_euid == 0 or credential_path is not None or probe is not None):
+                errors.append("root mode without sudo criterion does not match caller credentials")
+            if criterion == "root-capability-probe-denied-with-root-caller":
+                if caller_euid != 0 or credential_path != "direct-root" or probe is None:
+                    errors.append("denied root mode with a root caller lacks its recorded denial")
+                elif (probe_status, probe_stderr) not in ROOT_MODE_PROBE_DENIALS or probe_stdout != b"":
+                    errors.append("denied root mode with a root caller has an unsupported probe")
+            if criterion == "root-capability-probe-denied-without-rootless-prerequisites":
+                if caller_euid == 0 or credential_path != "sudo-root" or probe is None:
+                    errors.append("denied root mode without rootless prerequisites lacks its recorded denial")
+                elif (probe_status, probe_stderr) not in ROOT_MODE_PROBE_DENIALS or probe_stdout != b"":
+                    errors.append("denied root mode without rootless prerequisites has an unsupported probe")
+            if criterion == "root-probe-failed-unclassified" and probe is None:
+                errors.append("unclassified root mode failure must retain its probe")
+            elif criterion == "root-probe-failed-unclassified" and (
+                (probe_status == 0 and probe_stdout == b"" and probe_stderr == ROOT_MODE_PROBE_SUCCESS)
+                or (probe_stdout == b"" and (probe_status, probe_stderr) in ROOT_MODE_PROBE_DENIALS)
+            ):
+                errors.append("unclassified root mode failure cannot relabel a recognized probe result")
+        else:
+            errors.append("automatic isolation mode selection is inconsistent")
+    return errors
+
+
 def validate_isolation_result(value: Any) -> list[str]:
     """Validate a result emitted by an actual isolated-helper invocation."""
     errors: list[str] = []
@@ -171,6 +303,8 @@ def validate_isolation_result(value: Any) -> list[str]:
             errors.append("bionic container helper result must identify the bionic runtime")
     elif value.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION:
         errors.append("helper result schemaVersion is unsupported")
+    if producer == ISOLATION_PRODUCER:
+        errors.extend(validate_isolation_mode_selection(value.get("modeSelection")))
     if value.get("synthetic") is True:
         errors.append("helper result cannot be synthetic")
     attempted = value.get("attempted")
@@ -181,6 +315,13 @@ def validate_isolation_result(value: Any) -> list[str]:
     readiness_seen = value.get("readinessSeen")
     if not isinstance(readiness_seen, bool):
         errors.append("helper result readinessSeen must be boolean")
+    if producer == ISOLATION_PRODUCER:
+        mode_selection = value.get("modeSelection")
+        selected_mode = mode_selection.get("mode") if isinstance(mode_selection, Mapping) else None
+        if (readiness_seen is True or value.get("targetStatus") is not None) and selected_mode not in {"root", "rootless"}:
+            errors.append("helper readiness or target status requires a selected isolation mode")
+        if selected_mode is None and (attempted is True or readiness_seen is True or value.get("targetStatus") is not None):
+            errors.append("helper without a selected isolation mode cannot claim an attempted target")
     for name, status in (("helperStatus", helper_status), ("targetStatus", target_status)):
         if status is not None and (
             isinstance(status, bool) or not isinstance(status, int) or not 0 <= status <= 255

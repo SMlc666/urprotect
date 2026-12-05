@@ -599,6 +599,7 @@ PY_BASELINE_ARGV
   : > "$artifact_root/baseline.stderr"
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+    --mode auto \
     --rootfs "$runtime_root_arg" \
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
@@ -625,6 +626,9 @@ PY_BASELINE_STATUS
   if [[ "$baseline_helper_return" -ne 0 && ! -s "$work_root/baseline-result.json" ]]; then
     baseline_status=125
   fi
+  if [[ -f "$work_root/baseline-result.json" && ! -L "$work_root/baseline-result.json" ]]; then
+    cp -- "$work_root/baseline-result.json" "$artifact_root/baseline-isolation-result.json"
+  fi
   python3 - "$work_root/baseline-result.json" "$artifact_root/baseline-isolation.json" \
     "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr" <<'PY_BASELINE_RECORD'
 import hashlib
@@ -646,6 +650,7 @@ if type(target_signal) is not int or target_signal <= 0:
     target_signal = None
 pathlib.Path(record_path).write_text(json.dumps({
     "schemaVersion": 1,
+    "modeSelection": result.get("modeSelection"),
     "helperStatus": result.get("helperStatus") if type(result.get("helperStatus")) is int else None,
     "targetStatus": result.get("targetStatus") if type(result.get("targetStatus")) is int else None,
     "targetSignal": target_signal,
@@ -716,6 +721,7 @@ else
       chmod 0755 "$runtime_root_arg${target_runtime_bin}/native-image-handoff" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
       set +e
       python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+        --mode auto \
         --rootfs "$runtime_root_arg" \
         --write-bind "$target_evidence_root" /evidence \
         --stdout "$work_root/handoff-isolation.stdout" \
@@ -729,6 +735,9 @@ else
         -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
       helper_status=$?
       set -e
+      if [[ -f "$work_root/handoff-isolation-result.json" && ! -L "$work_root/handoff-isolation-result.json" ]]; then
+        cp -- "$work_root/handoff-isolation-result.json" "$artifact_root/handoff-isolation.json"
+      fi
       if handoff_isolation_diagnostic="$(retain_isolation_helper_diagnostic \
         handoff "$work_root/handoff-isolation-result.json" \
         "$work_root/handoff.stdout" "$work_root/handoff.stderr" \

@@ -15,6 +15,15 @@ sys.dont_write_bytecode = True
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from real_sample_schema import (
+    ISOLATION_PROTOCOL_VERSION,
+    validate_isolation_mode_selection,
+    validate_isolation_result,
+)
+
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 MAX_FILES = 1000
 MAX_DIRECTORIES = 512  # Includes the evidence root.
@@ -469,7 +478,7 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
         record = read_json(record_path)
         expected_fields = {
             "schemaVersion", "kind", "side", "outcome", "attempted",
-            "helperStatus", "targetStatus", "resultPath", "resultSha256",
+            "helperStatus", "targetStatus", "modeSelection", "resultPath", "resultSha256",
             "helperStdoutPath", "helperStdoutSha256", "helperStderrPath",
             "helperStderrSha256", "isolationStdoutPath", "isolationStdoutSha256",
             "isolationStderrPath", "isolationStderrSha256",
@@ -515,17 +524,22 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
             fail(f"{side} isolation helper result is not an object")
         if set(result) != {
             "schemaVersion", "producer", "attempted", "helperStatus", "targetStatus",
-            "readinessSeen", "outcome",
+            "readinessSeen", "outcome", "modeSelection",
         }:
             fail(f"{side} isolation helper result fields are unsupported")
+        protocol_errors = validate_isolation_result(result)
+        if protocol_errors:
+            fail(f"{side} isolation helper result is invalid: {'; '.join(protocol_errors)}")
         if (
-            result.get("schemaVersion") != 1
+            result.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
             or result.get("producer") != "run-isolated-real-sample.py"
+            or result.get("modeSelection", {}).get("requestedMode") != "auto"
             or result.get("attempted") is not False
             or result.get("readinessSeen") is not False
             or result.get("outcome") != record.get("outcome")
             or result.get("helperStatus") != helper_status
             or result.get("targetStatus") is not None
+            or result.get("modeSelection") != record.get("modeSelection")
         ):
             fail(f"{side} isolation diagnostic differs from the retained helper result")
         retained = (
@@ -541,12 +555,18 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
                 fail(f"{side} isolation helper diagnostic hash mismatch: {path.name}")
 
         if side == "baseline":
+            full_result = read_evidence_file(
+                require_file(root, "baseline-isolation-result.json"), 1024 * 1024
+            )
+            if full_result != result_bytes:
+                fail("baseline isolation result differs from its retained helper diagnostic")
             baseline = read_json(require_file(root, "baseline-isolation.json"))
             expected_effective_status = helper_status if type(helper_status) is int else 125
             if (
                 baseline.get("helperStatus") != helper_status
                 or baseline.get("targetStatus") is not None
                 or baseline.get("effectiveStatus") != expected_effective_status
+                or baseline.get("modeSelection") != result.get("modeSelection")
             ):
                 fail("baseline isolation status differs from its retained helper diagnostic")
             if (
@@ -555,6 +575,9 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
             ):
                 fail("baseline isolation streams differ from their retained helper diagnostic")
         else:
+            full_result = read_evidence_file(require_file(root, "handoff-isolation.json"), 1024 * 1024)
+            if full_result != result_bytes:
+                fail("handoff isolation result differs from its retained helper diagnostic")
             expected_return = {
                 "helper-environment": 125,
                 "helper-timeout": 124,
@@ -582,6 +605,67 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
                 or handoff.get("diagnostic") != expected_message
             ):
                 fail("handoff stage diagnostic differs from its retained isolation helper result")
+
+
+def check_isolation_mode_records(root: Path) -> None:
+    """Bind sanitized baseline and handoff mode claims to helper protocol results."""
+    baseline_record_path = root / "baseline-isolation.json"
+    baseline_result_path = root / "baseline-isolation-result.json"
+    if baseline_record_path.exists() or baseline_record_path.is_symlink() or baseline_result_path.exists() or baseline_result_path.is_symlink():
+        baseline_record = read_json(require_file(root, "baseline-isolation.json"))
+        baseline_result = read_json(require_file(root, "baseline-isolation-result.json"))
+        baseline_errors = validate_isolation_result(baseline_result)
+        if baseline_errors:
+            fail("baseline isolation helper result is invalid: " + "; ".join(baseline_errors))
+        if (
+            baseline_result.get("producer") != "run-isolated-real-sample.py"
+            or baseline_result.get("modeSelection", {}).get("requestedMode") != "auto"
+            or baseline_record.get("modeSelection") != baseline_result.get("modeSelection")
+        ):
+            fail("baseline isolation mode selection differs from its retained helper result")
+        expected_baseline_status = (
+            baseline_result.get("targetStatus")
+            if type(baseline_result.get("targetStatus")) is int
+            else baseline_result.get("helperStatus")
+            if type(baseline_result.get("helperStatus")) is int
+            else 125
+        )
+        if (
+            type(baseline_record.get("targetStatus")) is not type(baseline_result.get("targetStatus"))
+            or type(baseline_record.get("helperStatus")) is not type(baseline_result.get("helperStatus"))
+            or type(baseline_record.get("effectiveStatus")) is not int
+            or baseline_record.get("targetStatus") != baseline_result.get("targetStatus")
+            or baseline_record.get("helperStatus") != baseline_result.get("helperStatus")
+            or baseline_record.get("effectiveStatus") != expected_baseline_status
+        ):
+            fail("baseline isolation status differs from its retained helper result")
+
+    handoff_result_path = root / "handoff-isolation.json"
+    handoff_command_path = root / "handoff-command.json"
+    if not handoff_result_path.exists() and not handoff_result_path.is_symlink():
+        if handoff_command_path.exists() or handoff_command_path.is_symlink():
+            fail("handoff command lacks its retained isolation mode record")
+        return
+    handoff_result_path = require_file(root, "handoff-isolation.json")
+    handoff_result = read_json(handoff_result_path)
+    handoff_errors = validate_isolation_result(handoff_result)
+    if handoff_errors:
+        fail("handoff isolation helper result is invalid: " + "; ".join(handoff_errors))
+    if (
+        handoff_result.get("producer") != "run-isolated-real-sample.py"
+        or handoff_result.get("modeSelection", {}).get("requestedMode") != "auto"
+    ):
+        fail("handoff isolation result does not retain automatic mode selection")
+    handoff_status = (
+        handoff_result.get("targetStatus")
+        if type(handoff_result.get("targetStatus")) is int
+        else handoff_result.get("helperStatus")
+        if type(handoff_result.get("helperStatus")) is int
+        else 125
+    )
+    handoff_command = read_json(require_file(root, "handoff-command.json"))
+    if type(handoff_command.get("exitStatus")) is not int or handoff_command.get("exitStatus") != handoff_status:
+        fail("handoff command status differs from its retained isolation helper result")
 
 
 def require_digest(value: Any, label: str, *, optional: bool = False) -> None:
@@ -1406,6 +1490,12 @@ def check_behavior(
             baseline_isolation = read_json(require_file(root, "baseline-isolation.json"))
             if baseline_isolation.get("schemaVersion") != 1:
                 fail("baseline-isolation record schema is unsupported")
+            mode_selection = baseline_isolation.get("modeSelection")
+            mode_errors = validate_isolation_mode_selection(mode_selection)
+            if mode_errors:
+                fail("baseline-isolation mode selection is invalid: " + "; ".join(mode_errors))
+            if not isinstance(mode_selection, dict) or mode_selection.get("requestedMode") != "auto":
+                fail("baseline-isolation must retain the automatic isolation mode request")
             baseline_effective_status = baseline_isolation.get("effectiveStatus")
             if type(baseline_effective_status) is not int or not 0 <= baseline_effective_status <= 255:
                 fail("baseline-isolation effectiveStatus is malformed")
@@ -1580,6 +1670,8 @@ def main() -> None:
         validate_sanitized_real_sample_payloads(root)
     manifest_entries = check_closed_manifest(root)
     check_isolation_helper_diagnostics(root)
+    if args.sanitized_real_sample:
+        check_isolation_mode_records(root)
     producer_stage, role, source, protected = check_producer(
         root,
         args.unit,
