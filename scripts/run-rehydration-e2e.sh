@@ -69,6 +69,10 @@ elif [[ -n "$real_sample_function_id" || -n "$runtime_root_arg" || -n "$baseline
   echo "real-sample rehydration flags require --real-sample-input" >&2
   exit 2
 fi
+isolation_checker_mode_args=()
+if [[ -n "$real_sample_input" ]]; then
+  isolation_checker_mode_args+=(--require-isolation-mode root)
+fi
 if [[ "$unit_set" -eq 0 ]]; then
   if [[ "$profile" == 'host-context-entry' ]]; then
     unit='compat.protection-host-context-fixture.glibc.host-context-entry'
@@ -488,7 +492,7 @@ if [[ -n "$failure_stage" ]]; then
   : >"$artifact_root/rehydration-run.stdout"
   close_manifest
   set +e
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure >/dev/null
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure "${isolation_checker_mode_args[@]}" >/dev/null
   strict_checker_status=$?
   set -e
   if [[ -n "$real_sample_input" ]]; then
@@ -496,7 +500,8 @@ if [[ -n "$failure_stage" ]]; then
     set +e
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256" >/dev/null
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}" >/dev/null
     sanitized_checker_status=$?
     set -e
     if [[ "$strict_checker_status" -ne 0 || "$sanitized_checker_status" -ne 0 ]]; then
@@ -599,7 +604,7 @@ PY_BASELINE_ARGV
   : > "$artifact_root/baseline.stderr"
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
-    --mode auto \
+    --mode auto --require-mode root \
     --rootfs "$runtime_root_arg" \
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
@@ -723,7 +728,7 @@ else
       chmod 0755 "$target_runtime_host/native-image-handoff" "$target_runtime_host/native-image.bin"
       set +e
       python3 "$repo_root/scripts/run-isolated-real-sample.py" \
-        --mode auto \
+        --mode auto --require-mode root \
         --rootfs "$runtime_root_arg" \
         --write-bind "$target_evidence_root" /tmp/urprotect-evidence \
         --stdout "$work_root/handoff-isolation.stdout" \
@@ -1001,10 +1006,10 @@ fi
 close_manifest
 set +e
 if [[ -n "$failure_stage" ]]; then
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure "${isolation_checker_mode_args[@]}"
   checker_status=$?
 else
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit"
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" "${isolation_checker_mode_args[@]}"
   checker_status=$?
 fi
 strict_checker_status=$checker_status
@@ -1013,11 +1018,13 @@ if [[ -n "$real_sample_input" ]]; then
   if [[ -n "$failure_stage" ]]; then
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}"
   else
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}"
   fi
   sanitized_checker_status=$?
   set -e

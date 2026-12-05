@@ -51,6 +51,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
         write_bind: tuple[Path, str] | None = None,
         preserve_root_identity: bool = False,
         mode: str = "auto",
+        require_mode: str | None = None,
         root_probe_result: str = "denied",
     ) -> tuple[subprocess.CompletedProcess[str], float]:
         with tempfile.TemporaryDirectory() as directory:
@@ -153,6 +154,7 @@ class IsolatedRealSampleTests(unittest.TestCase):
                     str(result_json),
                     "--mode",
                     mode,
+                    *( ["--require-mode", require_mode] if require_mode else [] ),
                     "--timeout",
                     str(timeout),
                     "--memory-bytes",
@@ -282,6 +284,47 @@ class IsolatedRealSampleTests(unittest.TestCase):
             [self.bwrap_arguments[i + 1] for i, value in enumerate(self.bwrap_arguments[:-1]) if value == "--cap-add"],
             ["CAP_SETGID", "CAP_SETUID"],
         )
+
+    def test_required_root_mode_runs_root_probe_result_without_rootless_shape(self) -> None:
+        result, _ = self.run_helper(
+            'source=""; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+            'if [ "$1" = "--ro-bind" ]; then source="$2"; shift 3; '
+            'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; else shift; fi; done; '
+            'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+            'exec "$@"',
+            ["/bin/sh", "-c", "exit 0"],
+            dropper=True,
+            require_mode="root",
+            root_probe_result="passed",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        selection = self.helper_result["modeSelection"]
+        self.assertEqual(selection["requestedMode"], "auto")
+        self.assertEqual(selection["mode"], "root")
+        self.assertEqual(selection["criterion"], "root-capability-probe-passed")
+        self.assertEqual(selection["rootProbe"]["status"], 0)
+        self.assertTrue(self.helper_result["attempted"])
+        self.assertNotIn("--unshare-user", self.bwrap_arguments)
+        self.assertEqual(self.setpriv_arguments, [])
+
+    def test_required_root_mode_stops_before_rootless_fallback(self) -> None:
+        result, _ = self.run_helper(
+            'exit 99',
+            ["/bin/true"],
+            dropper=True,
+            require_mode="root",
+            root_probe_result="denied",
+        )
+        self.assertEqual(result.returncode, 125)
+        selection = self.helper_result["modeSelection"]
+        self.assertEqual(selection["mode"], "rootless")
+        self.assertEqual(selection["criterion"], "root-capability-probe-denied")
+        self.assertFalse(self.helper_result["attempted"])
+        self.assertFalse(self.helper_result["readinessSeen"])
+        self.assertIsNone(self.helper_result["targetStatus"])
+        self.assertEqual(self.bwrap_arguments, self.root_probe_arguments)
+        self.assertEqual(self.setpriv_arguments, [])
+        self.assertIn("required root isolation mode", result.stderr)
 
     def test_auto_does_not_fallback_on_unclassified_root_probe_failure(self) -> None:
         result, _ = self.run_helper(

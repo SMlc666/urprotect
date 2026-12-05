@@ -962,9 +962,64 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         runner = RUNNER.read_text(encoding="utf-8")
         checker = CHECKER.read_text(encoding="utf-8")
         self.assertEqual(runner.count("--mode auto"), 2)
+        self.assertEqual(runner.count("--require-mode root"), 2)
+        self.assertIn("--require-isolation-mode root", runner)
         self.assertIn('"modeSelection": result.get("modeSelection")', runner)
         self.assertIn('handoff-isolation.json', runner)
         self.assertIn("modeSelection", checker)
+
+    def test_required_root_checker_rejects_executed_rootless_handoff(self) -> None:
+        previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
+        self.addCleanup(
+            setattr,
+            REHYDRATION_PRIVATE_CHECKER,
+            "_ACTIVE_EVIDENCE_TREE",
+            previous_evidence_tree,
+        )
+        REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE = None
+        with tempfile.TemporaryDirectory(prefix="rehydration-required-root-binding-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            baseline_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(root / "baseline-isolation-result.json", baseline_result)
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "stdoutSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "stderrSha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            })
+            handoff_result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 67,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            }
+            _write_json(root / "handoff-isolation.json", handoff_result)
+            _write_json(root / "handoff-command.json", {"exitStatus": 67})
+
+            with self.assertRaisesRegex(SystemExit, "handoff isolation did not use required root mode"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(
+                    root,
+                    required_mode="root",
+                    expect_failure=False,
+                )
 
     def test_sanitized_isolation_mode_records_bind_to_both_helper_results(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE

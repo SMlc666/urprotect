@@ -19,6 +19,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from real_sample_schema import (
+    ISOLATION_ENVIRONMENT_STATUS,
     ISOLATION_PROTOCOL_VERSION,
     validate_isolation_mode_selection,
     validate_isolation_result,
@@ -626,8 +627,36 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
                 fail("handoff stage diagnostic differs from its retained isolation helper result")
 
 
-def check_isolation_mode_records(root: Path) -> None:
+def check_isolation_mode_records(
+    root: Path,
+    *,
+    required_mode: str | None = None,
+    expect_failure: bool = False,
+) -> None:
     """Bind sanitized baseline and handoff mode claims to helper protocol results."""
+    def require_mode(result: dict[str, Any], side: str) -> None:
+        if required_mode is None:
+            return
+        selection = result.get("modeSelection")
+        selected = selection.get("mode") if isinstance(selection, dict) else None
+        requested = selection.get("requestedMode") if isinstance(selection, dict) else None
+        criterion = selection.get("criterion") if isinstance(selection, dict) else None
+        if selected == required_mode and (
+            (requested == "auto" and criterion == "root-capability-probe-passed")
+            or (requested == required_mode and criterion == "explicit-root-policy")
+        ):
+            return
+        if (
+            expect_failure
+            and result.get("attempted") is False
+            and result.get("readinessSeen") is False
+            and result.get("helperStatus") == ISOLATION_ENVIRONMENT_STATUS
+            and result.get("targetStatus") is None
+            and result.get("outcome") == "helper-environment"
+        ):
+            return
+        fail(f"{side} isolation did not use required root mode")
+
     baseline_result: dict[str, Any] | None = None
     baseline_record_path = root / "baseline-isolation.json"
     baseline_result_path = root / "baseline-isolation-result.json"
@@ -643,6 +672,7 @@ def check_isolation_mode_records(root: Path) -> None:
             or baseline_record.get("modeSelection") != baseline_result.get("modeSelection")
         ):
             fail("baseline isolation mode selection differs from its retained helper result")
+        require_mode(baseline_result, "baseline")
         expected_baseline_status = (
             baseline_result.get("targetStatus")
             if type(baseline_result.get("targetStatus")) is int
@@ -676,6 +706,7 @@ def check_isolation_mode_records(root: Path) -> None:
         or handoff_result.get("modeSelection", {}).get("requestedMode") != "auto"
     ):
         fail("handoff isolation result does not retain automatic mode selection")
+    require_mode(handoff_result, "handoff")
     if (
         baseline_result is not None
         and baseline_result.get("modeSelection") != handoff_result.get("modeSelection")
@@ -1758,6 +1789,12 @@ def main() -> None:
     parser.add_argument("--unit", required=True)
     parser.add_argument("--expect-failure", action="store_true")
     parser.add_argument(
+        "--require-isolation-mode",
+        choices=("root",),
+        default=None,
+        help="require the selected isolation mode for any stage that executes the handoff target",
+    )
+    parser.add_argument(
         "--sanitized-real-sample",
         action="store_true",
         help="recheck retained real-sample child evidence after source and raw streams were removed",
@@ -1779,8 +1816,12 @@ def main() -> None:
         validate_sanitized_real_sample_payloads(root)
     manifest_entries = check_closed_manifest(root)
     check_isolation_helper_diagnostics(root)
-    if args.sanitized_real_sample:
-        check_isolation_mode_records(root)
+    if args.sanitized_real_sample or args.require_isolation_mode is not None:
+        check_isolation_mode_records(
+            root,
+            required_mode=args.require_isolation_mode,
+            expect_failure=args.expect_failure,
+        )
     producer_stage, role, source, protected = check_producer(
         root,
         args.unit,

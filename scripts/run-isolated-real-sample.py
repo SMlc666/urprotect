@@ -51,6 +51,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stderr", required=True, type=Path)
     parser.add_argument("--result-json", required=True, type=Path)
     parser.add_argument("--mode", required=True, choices=("root", "auto"))
+    parser.add_argument(
+        "--require-mode",
+        choices=("root",),
+        default=None,
+        help="refuse automatic fallback to rootless when this stage requires root-mode execution",
+    )
     parser.add_argument("--timeout", required=True, type=int)
     parser.add_argument("--memory-bytes", required=True, type=int)
     parser.add_argument("--process-limit", required=True, type=int)
@@ -449,6 +455,17 @@ def main() -> int:
         return finish_without_target(
             arguments,
             f"environment-unavailable: isolation mode selection failed ({mode_selection['criterion']})",
+            mode_selection=mode_selection,
+        )
+
+    if arguments.require_mode is not None and selected_mode != arguments.require_mode:
+        if lock_file is not None:
+            fcntl.flock(lock_file.fileno(), fcntl.LOCK_UN)
+            lock_file.close()
+        return finish_without_target(
+            arguments,
+            f"environment-unavailable: required {arguments.require_mode} isolation mode is unavailable "
+            f"(automatic selection chose {selected_mode})",
             mode_selection=mode_selection,
         )
 
