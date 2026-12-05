@@ -54,7 +54,8 @@ OUTER_ACCEPTED_ARTIFACT_NAMES = frozenset({
     "outer-baseline.stderr", "outer-target.stdout", "outer-target.stderr",
     "outer-baseline-isolation.json", "outer-target-isolation.json", "outer-behavior-comparison.json",
     "outer-behavioral-oracle.json", "child-checker-results.json", "outer-isolation-probe.json",
-    "outer-isolation-probe.stdout", "outer-isolation-probe.stderr",
+    "outer-isolation-probe.stdout", "outer-isolation-probe.stderr", "native-preflight.json",
+    "managed-semantic-gate.txt",
 })
 PROMOTED_ROWS = (
     "general-dynamic.host-context-entry.glibc.current-thread",
@@ -1488,18 +1489,25 @@ def check_row(
     if len({path.relative_to(root) for path in evidence_paths}) != len(evidence_paths):
         fail(f"{row_id}: evidencePaths contains duplicates")
     by_name = {path.name: path for path in evidence_paths}
+    outer_by_name = None
+    if row["result"] == "accepted-and-runs" and profile == "outer-execveat":
+        outer_by_name = check_outer_accepted_evidence_paths(root, row, evidence_paths)
     check_profile_inapplicability(root, row, evidence_paths, registry)
     source_paths = [path for path in evidence_paths if path.name == "source-image.bin"]
     if len(source_paths) != 1:
         fail(f"{row_id}: evidencePaths must include exactly one source-image.bin")
-    source_path = source_paths[0]
+    source_path = outer_by_name["source-image.bin"] if outer_by_name is not None else source_paths[0]
     native_paths = [path for path in evidence_paths if path.name == "native-preflight.json"]
     if len(native_paths) != 1:
         fail(f"{row_id}: evidencePaths must include exactly one native-preflight.json")
+    native_path = outer_by_name["native-preflight.json"] if outer_by_name is not None else native_paths[0]
     semantic_paths = [path for path in evidence_paths if path.name == "managed-semantic-gate.txt"]
-    if len(semantic_paths) != 1 or "Passed!" not in semantic_paths[0].read_text(encoding="utf-8"):
+    if len(semantic_paths) != 1:
         fail(f"{row_id}: managed semantic gate evidence is missing or failed")
-    native = json.loads(native_paths[0].read_text(encoding="utf-8"))
+    semantic_path = outer_by_name["managed-semantic-gate.txt"] if outer_by_name is not None else semantic_paths[0]
+    if "Passed!" not in semantic_path.read_text(encoding="utf-8"):
+        fail(f"{row_id}: managed semantic gate evidence is missing or failed")
+    native = json.loads(native_path.read_text(encoding="utf-8"))
     require_digest(row["sourceSha256"], f"{row_id}.sourceSha256")
     if row["sourceSha256"] != digest(source_path):
         fail(f"{row_id}: source hash mismatch")
@@ -1542,7 +1550,8 @@ def check_row(
         expected_zero_fill = "not-run" if row["ptTls"]["zeroFillSize"] > 0 else "not-applicable"
         if row["zeroFill"] != expected_zero_fill:
             fail(f"{row_id}: outer zero-fill status overstates observations of uninitialized TLS storage")
-        outer_by_name = check_outer_accepted_evidence_paths(root, row, evidence_paths)
+        if outer_by_name is None:
+            fail(f"{row_id}: accepted outer evidence was not row-bound")
         check_outer_behavioral_oracle(root, row, outer_by_name)
         if row["publicationResult"] != "published" or row["rollbackResult"] != "not-applicable":
             fail(f"{row_id}: accepted outer row has invalid publication/rollback")

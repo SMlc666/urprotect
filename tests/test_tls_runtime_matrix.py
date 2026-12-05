@@ -43,7 +43,10 @@ def load_matrix_checker():
 
 def build_closed_outer_evidence_rows(checker, root: Path, row_ids: tuple[str, ...]):
     """Create closed synthetic outer rows with cross-row-equal consumed inputs."""
-    artifact_names = checker.OUTER_ACCEPTED_ARTIFACT_NAMES
+    artifact_names = checker.OUTER_ACCEPTED_ARTIFACT_NAMES | {
+        "native-preflight.json",
+        "managed-semantic-gate.txt",
+    }
     rows = {}
     evidence_paths = {}
     for row_id in row_ids:
@@ -54,6 +57,10 @@ def build_closed_outer_evidence_rows(checker, root: Path, row_ids: tuple[str, ..
                 content = b"TLS:43\n"
             elif name == "pt-tls-template.bin":
                 content = b"shared PT_TLS template\n"
+            elif name == "native-preflight.json":
+                content = b'{"same":"native preflight"}\n'
+            elif name == "managed-semantic-gate.txt":
+                content = b"Passed!\n"
             else:
                 content = f"{row_id}:{name}\n".encode()
             (row_root / name).write_bytes(content)
@@ -828,6 +835,27 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "ptTls.templatePath is not bound to its row-local path"):
                 checker.check_outer_accepted_evidence_paths(root, forged, evidence_paths[row_ids[0]])
 
+    def test_outer_generic_inputs_must_be_row_local(self) -> None:
+        checker = load_matrix_checker()
+        row_ids = (
+            "local-exec.outer-execveat.glibc.current-thread",
+            "initial-exec.outer-execveat.glibc.current-thread",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rows, evidence_paths = build_closed_outer_evidence_rows(checker, root, row_ids)
+            for name in ("native-preflight.json", "managed-semantic-gate.txt"):
+                with self.subTest(generic_input=name):
+                    row_paths = evidence_paths[row_ids[0]]
+                    index = next(i for i, path in enumerate(row_paths) if path.name == name)
+                    other_path = root / row_ids[1] / name
+                    self.assertEqual(other_path.read_bytes(), row_paths[index].read_bytes())
+                    borrowed = list(row_paths)
+                    borrowed[index] = other_path
+                    expected_error = f"{name} is not bound to its row-local path"
+                    with self.assertRaisesRegex(SystemExit, expected_error):
+                        checker.check_outer_accepted_evidence_paths(root, rows[row_ids[0]], borrowed)
+
     def test_protection_tls_ci_installs_bubblewrap_before_the_outer_matrix(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         install = "Install bubblewrap for outer TLS preflight"
@@ -1440,7 +1468,8 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
 
             for name in ("outer-behavior-comparison.json", "outer-behavioral-oracle.json", "outer-target-isolation.json"):
                 self.assertEqual(root / f"{row_id}/{name}", received[name])
-            self.assertEqual(root / f"{row_id}/pt-tls-template.bin", received["pt-tls-template.bin"])
+            for name in ("pt-tls-template.bin", "native-preflight.json", "managed-semantic-gate.txt"):
+                self.assertEqual(root / f"{row_id}/{name}", received[name])
 
     def test_outer_environment_unavailability_is_exact_and_remains_open(self) -> None:
         checker = load_matrix_checker()
