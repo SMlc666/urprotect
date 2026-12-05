@@ -275,6 +275,15 @@ class RealSampleEvidenceTests(unittest.TestCase):
                 )
                 self.assertEqual(rendered.returncode, 0, rendered.stderr or rendered.stdout)
 
+            def assert_measurement_matches_retained_files() -> None:
+                measurement = json.loads((sample / "e2e-measurement.json").read_text(encoding="utf-8"))
+                retained_bytes = sum(
+                    path.stat().st_size
+                    for path in sample.rglob("*")
+                    if path.is_file() and not path.is_symlink()
+                )
+                self.assertEqual(retained_bytes, measurement["sanitizedEvidenceBytes"])
+
             # Match the retained hosted Alpine records: selector ineligibility
             # is independent of the baseline/outer runtime-execution outcome.
             closure_path = sample / "runtime-closure.json"
@@ -392,6 +401,7 @@ class RealSampleEvidenceTests(unittest.TestCase):
             write_exact_ineligible_selection(sample)
             render_aggregate()
             self.refresh_pilot_measurement(root, "pr", "alpine-7zip", "musl")
+            assert_measurement_matches_retained_files()
 
             report = json.loads((sample / "function-protection/report.json").read_text(encoding="utf-8"))
             self.assertEqual("ineligible", report["selection"]["status"])
@@ -407,12 +417,17 @@ class RealSampleEvidenceTests(unittest.TestCase):
                 "alpine-7zip/outerWrapper: expected 'accepted-and-runs', observed 'environment-unavailable'",
                 failed.stderr,
             )
+            self.assertNotIn(
+                "alpine-7zip: end-to-end measurement sanitized evidence byte total differs from retained regular files",
+                failed.stderr,
+            )
 
             shutil.rmtree(sample)
             shutil.copytree(backup, sample)
             write_exact_ineligible_selection(sample)
             render_aggregate()
             self.refresh_pilot_measurement(root, "pr", "alpine-7zip", "musl")
+            assert_measurement_matches_retained_files()
             accepted = self.run_gate(root, manifest_path)
             self.assertEqual(accepted.returncode, 0, accepted.stderr or accepted.stdout)
 
