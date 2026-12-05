@@ -30,6 +30,14 @@ IDENTITY = {
 }
 SOURCE_SHA256 = "a" * 64
 CANDIDATE_SHA256 = "b" * 64
+NODEJS_IDENTITY = {
+    "table": "dynsym",
+    "index": 20826,
+    "name": "main",
+    "address": "0x240ef80",
+    "size": 8,
+}
+NODEJS_SOURCE_SHA256 = "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6"
 
 
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
@@ -75,6 +83,121 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             },
             E2E._normalized_producer_outcome(function),
         )
+
+    def test_nodejs_bionic_candidate_failure_is_retained_without_runtime_borrowing(self) -> None:
+        manifest_path = ROOT / "fixtures/real-samples/manifest.json"
+        policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
+        bionic_lock_path = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
+        lock_sha256 = hashlib.sha256(bionic_lock_path.read_bytes()).hexdigest()
+        project = next(
+            item for item in json.loads(manifest_path.read_text(encoding="utf-8"))["corpus"]["projects"]
+            if item["projectId"] == "nodejs"
+        )
+        self.assertEqual("bionic", project["target"]["runtime"])
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-nodejs-e2e-") as directory:
+            root = Path(directory)
+            repo_root = root / "repo"
+            repo_root.mkdir()
+            sample_root = root / "artifacts/real-samples/pr/nodejs"
+            protection_root = sample_root / "function-protection"
+            protection_root.mkdir(parents=True)
+            input_path = root / "node"
+            input_path.write_bytes(b"locked Node input placeholder")
+            report = {
+                "schemaVersion": 1,
+                "projectId": "nodejs",
+                "tier": "pr",
+                "sourceSha256": NODEJS_SOURCE_SHA256,
+                "selection": {
+                    "resolutions": [{"selector": "dynsym:20826", "matches": [NODEJS_IDENTITY]}],
+                },
+            }
+            (protection_root / "inventory.json").write_text(
+                json.dumps({"status": "complete", "sourceSha256": NODEJS_SOURCE_SHA256}), encoding="utf-8"
+            )
+            (protection_root / "report.json").write_text(json.dumps(report), encoding="utf-8")
+            closure = {
+                "schemaVersion": 1,
+                "projectId": "nodejs",
+                "runtime": "bionic",
+                "loader": "/system/bin/linker64",
+                "status": "assembled",
+                "lockSha256": lock_sha256,
+                "image": "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4",
+                "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e",
+                "sourceArtifactSha256": NODEJS_SOURCE_SHA256,
+            }
+            closure_path = sample_root / "runtime-closure.json"
+            closure_path.write_text(json.dumps(closure), encoding="utf-8")
+            original_file_sha256 = E2E.file_sha256
+
+            def file_sha256(path: Path, **kwargs) -> str:
+                if path == input_path:
+                    return NODEJS_SOURCE_SHA256
+                return original_file_sha256(path, **kwargs)
+
+            def reject_exact_candidate(argv, *, cwd, stdout_path, stderr_path, **kwargs):
+                product_path = Path(argv[argv.index("--json") + 1])
+                product_path.write_text(json.dumps({
+                    "success": False,
+                    "functions": [{
+                        "identity": NODEJS_IDENTITY,
+                        "outcome": "PassUnsupported",
+                        "diagnostics": [{
+                            "severity": "Error",
+                            "code": "AddressUnmapped",
+                            "message": "Function 'main' has a branch target outside its symbol range.",
+                            "offset": 37810052,
+                        }],
+                    }],
+                }), encoding="utf-8")
+                stdout_path.write_bytes(b"")
+                stderr_path.write_bytes(b"")
+                return 4
+
+            arguments = argparse.Namespace(
+                repo_root=repo_root,
+                sample_root=sample_root,
+                input=input_path,
+                runtime_root=root / "runtime",
+                protected_root=repo_root / ".artifacts/protected-image/pr/bionic/real-sample.nodejs",
+                project_id="nodejs",
+                tier="pr",
+                manifest=manifest_path,
+                protection_policy=policy_path,
+            )
+            with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
+                E2E, "elf_function", return_value=(NODEJS_IDENTITY, b"locked function bytes")
+            ), patch.object(E2E, "_bounded_process", side_effect=reject_exact_candidate) as process, patch.object(
+                E2E, "_safe_remove_protected_root"
+            ):
+                result = E2E.run_row(arguments)
+
+            self.assertEqual("rejected", result["status"])
+            self.assertEqual(NODEJS_IDENTITY, result["function"]["identity"])
+            self.assertEqual("not-run", result["function"]["validationStatus"])
+            self.assertEqual("bionic", result["endToEnd"]["runtimeIdentity"]["runtime"])
+            self.assertEqual(lock_sha256, result["endToEnd"]["runtimeIdentity"]["lockSha256"])
+            self.assertEqual("/system/bin/linker64", result["endToEnd"]["runtimeIdentity"]["loaderPath"])
+            self.assertEqual(
+                {
+                    "classification": "PassUnsupported",
+                    "diagnostic": {
+                        "code": "AddressUnmapped",
+                        "message": "Function 'main' has a branch target outside its symbol range.",
+                        "offset": 37810052,
+                    },
+                },
+                result["endToEnd"]["producerOutcome"],
+            )
+            self.assertEqual("failed", result["endToEnd"]["stages"][1]["status"])
+            self.assertTrue(all(stage["status"] == "not-run" for stage in result["endToEnd"]["stages"][2:]))
+            self.assertEqual(1, process.call_count)
+            self.assertIn("--function-id", process.call_args.args[0])
+            self.assertEqual("dynsym:20826", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
+            written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
+            self.assertEqual(result["endToEnd"], written["endToEnd"])
 
     def test_row_runner_uses_the_locked_selector_without_a_bash_symbol_guard(self) -> None:
         source = RUNNER.read_text(encoding="utf-8")

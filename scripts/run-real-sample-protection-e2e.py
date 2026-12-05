@@ -44,7 +44,7 @@ REPLAY_COMMANDS = frozenset({
     "real-sample.source-byte-checker",
 })
 DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
-SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
@@ -539,9 +539,20 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
         or not SAFE_MESSAGE.fullmatch(message)
     ):
         return None
+    normalized_diagnostic: dict[str, Any] = {"code": code, "message": message}
+    if "offset" in diagnostic:
+        offset = diagnostic.get("offset")
+        if (
+            not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0
+            or offset > 0xFFFFFFFFFFFFFFFF
+        ):
+            return None
+        normalized_diagnostic["offset"] = offset
     return {
         "classification": classification,
-        "diagnostic": {"code": code, "message": message},
+        "diagnostic": normalized_diagnostic,
     }
 
 
@@ -684,8 +695,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
     project_id = arguments.project_id
     tier = arguments.tier
     unit = f"real-sample.{project_id}"
-    if project_id != "gnu-bash" or tier not in {"pr", "nightly", "release"}:
-        raise RowError("Slice 2 is restricted to the first locked gnu-bash glibc row")
+    if project_id not in {"gnu-bash", "nodejs"} or tier not in {"pr", "nightly", "release"}:
+        raise RowError("end-to-end protection is restricted to the locked glibc and Bionic pilot rows")
 
     manifest = load_json(arguments.manifest, "real-sample manifest")
     policy = load_json(arguments.protection_policy, "protection policy")
@@ -698,18 +709,22 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
     if not isinstance(selector_values, list) or len(selector_values) != 1:
         raise RowError("selected pilot row must have exactly one locked selector")
     selector = selector_values[0]
+    target = project.get("target", {})
+    runtime = target.get("runtime") if isinstance(target, dict) else None
+    expected_runtime = {"gnu-bash": "glibc", "nodejs": "bionic"}[project_id]
     if (
-        policy_row.get("runtime") != "glibc"
+        runtime != expected_runtime
+        or policy_row.get("runtime") != expected_runtime
         or policy_row.get("memberPath") != project.get("provenance", {}).get("artifactPath")
         or policy_row.get("archiveSha256") != project.get("provenance", {}).get("archiveSha256")
     ):
-        raise RowError("selected glibc candidate does not match the locked gnu-bash policy")
+        raise RowError("selected candidate does not match its locked project/runtime policy")
     source_sha256 = policy_row.get("sourceSha256")
     if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
-        raise RowError("locked gnu-bash source digest is invalid")
+        raise RowError("locked pilot source digest is invalid")
     actual_source_sha256 = file_sha256(input_path)
     if actual_source_sha256 != source_sha256:
-        raise RowError("acquired input bytes do not match the locked gnu-bash digest")
+        raise RowError("acquired input bytes do not match the locked pilot digest")
     identity = _read_identity(sample_root / "function-protection", selector, source_sha256)
     exact_identity, _original_function_bytes = elf_function(input_path, identity["table"], index=identity["index"])
     if exact_identity != identity:
@@ -717,19 +732,54 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
 
     closure_path = sample_root / "runtime-closure.json"
     closure_sha256 = file_sha256(closure_path, maximum=16 * 1024 * 1024)
-    loader_path = project.get("target", {}).get("loader")
+    loader_path = target.get("loader") if isinstance(target, dict) else None
     if not isinstance(loader_path, str) or not loader_path.startswith("/"):
-        raise RowError("locked glibc loader path is invalid")
-    loader_file = runtime_root / loader_path.lstrip("/")
+        raise RowError("locked pilot loader path is invalid")
     loader_sha256: str | None = None
-    if loader_file.is_file() and not loader_file.is_symlink():
-        loader_sha256 = file_sha256(loader_file)
+    runtime_identity: dict[str, Any] = {
+        "runtime": expected_runtime,
+        "closureSha256": closure_sha256,
+        "loaderPath": loader_path,
+        "loaderSha256": None,
+    }
+    if expected_runtime == "bionic":
+        bionic_lock_path = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
+        bionic_lock = load_json(bionic_lock_path, "reviewed Bionic Node.js runtime lock")
+        execution = bionic_lock.get("execution") if isinstance(bionic_lock, dict) else None
+        base_image = bionic_lock.get("baseImage") if isinstance(bionic_lock, dict) else None
+        closure = load_json(closure_path, "Bionic runtime closure")
+        lock_sha256 = file_sha256(bionic_lock_path, maximum=16 * 1024 * 1024)
+        if (
+            not isinstance(execution, dict)
+            or not isinstance(base_image, dict)
+            or execution.get("loader") != loader_path
+            or not isinstance(closure, dict)
+            or closure.get("projectId") != project_id
+            or closure.get("runtime") != expected_runtime
+            or closure.get("loader") != loader_path
+            or closure.get("lockSha256") != lock_sha256
+            or closure.get("image") != base_image.get("requestedRef")
+            or closure.get("imageId") != base_image.get("id")
+            or closure.get("sourceArtifactSha256") != source_sha256
+            or closure.get("status") not in {"assembled", "environment-unavailable"}
+        ):
+            raise RowError("Bionic closure does not match the reviewed Node.js lock, loader, and input")
+        runtime_identity.update({
+            "lockSha256": lock_sha256,
+            "image": base_image.get("requestedRef"),
+            "imageId": base_image.get("id"),
+        })
+    else:
+        loader_file = runtime_root / loader_path.lstrip("/")
+        if loader_file.is_file() and not loader_file.is_symlink():
+            loader_sha256 = file_sha256(loader_file)
+        runtime_identity["loaderSha256"] = loader_sha256
 
     protection_root = sample_root / "function-protection"
     selection_report = load_json(protection_root / "report.json", "function selection report")
     selection_report["runtimeClosureSha256"] = closure_sha256
     unit_root = protected_root
-    expected_protected_parent = repo_root / ".artifacts/protected-image" / tier / "glibc"
+    expected_protected_parent = repo_root / ".artifacts/protected-image" / tier / expected_runtime
     _safe_remove_protected_root(unit_root, expected_protected_parent, unit)
     unit_root.parent.mkdir(parents=True, exist_ok=True)
 
@@ -748,12 +798,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         "candidateSha256": None,
         "protectedImageSha256": None,
         "nativeImageSha256": None,
-        "runtimeIdentity": {
-            "runtime": "glibc",
-            "closureSha256": closure_sha256,
-            "loaderPath": loader_path,
-            "loaderSha256": loader_sha256,
-        },
+        "runtimeIdentity": runtime_identity,
         "firstFailure": None,
         "stages": [],
     }
@@ -810,6 +855,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             _stage("original-input", "passed", sourceSha256=source_sha256),
         ]
         candidate_ok = candidate_generated and phase1_transformed and candidate_status == 0
+        if candidate_ok and expected_runtime == "bionic":
+            raise RowError("Bionic transformed-function validation path is not qualified")
         if candidate_ok:
             stages.append(_stage("candidate", "passed", candidateSha256=product_sha256))
         else:
@@ -845,7 +892,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             runtime_root.mkdir(parents=True, exist_ok=True)
             baseline_command = project.get("executionPolicy", {}).get("baseline", {}).get("command")
             if not isinstance(baseline_command, list) or not baseline_command:
-                raise RowError("locked baseline argv is missing for gnu-bash")
+                raise RowError("locked baseline argv is missing for the selected pilot")
             baseline_command = select_behavior_argv(project_id, selector, policy_row, baseline_command)
             argv_json = json.dumps(baseline_command, separators=(",", ":"))
             runner_env = _tool_environment()
@@ -855,7 +902,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 [
                     str(repo_root / "scripts/run-rehydration-e2e.sh"),
                     "--tier", tier,
-                    "--runtime", "glibc",
+                    "--runtime", expected_runtime,
                     "--unit", unit,
                     "--real-sample-input", str(input_path),
                     "--function-id", selector,
