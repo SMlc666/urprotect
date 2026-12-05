@@ -28,6 +28,7 @@ rehydration_hash="$(printf 'synthetic rehydration record\n' | sha256sum | cut -d
 cat >"$work/require-exec-memfd.c" <<'C'
 #define _GNU_SOURCE
 #include <errno.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -37,7 +38,14 @@ cat >"$work/require-exec-memfd.c" <<'C'
 int memfd_create(const char *name, unsigned int flags)
 {
     if ((flags & TEST_MFD_EXEC) == 0U) {
+        if (getenv("URPROTECT_TEST_REJECT_MFD_EXEC") != NULL) {
+            return (int)syscall(SYS_memfd_create, name, flags);
+        }
         errno = EPERM;
+        return -1;
+    }
+    if (getenv("URPROTECT_TEST_REJECT_MFD_EXEC") != NULL) {
+        errno = EINVAL;
         return -1;
     }
     return (int)syscall(SYS_memfd_create, name, flags);
@@ -78,6 +86,24 @@ assert (root / "target.stderr").read_bytes() == b""
 assert record["stdoutBytes"] == len(b"native-handoff-ok\n")
 assert record["stderrBytes"] == 0
 assert record["stdoutTruncated"] is False and record["stderrTruncated"] is False
+PY
+
+URPROTECT_TEST_REJECT_MFD_EXEC=1 LD_PRELOAD="$work/require-exec-memfd.so" \
+  "$helper" "$image" "$image_hash" "$rehydration_hash" "$work/fallback.json" \
+  "$work/fallback.stdout" "$work/fallback.stderr" 4096 -- "$work/target" native-handoff-fallback
+python3 - "$work" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+record = json.loads((root / "fallback.json").read_text(encoding="utf-8"))
+assert record["schemaVersion"] == 2
+assert record["status"] == "passed"
+assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
+assert record["memfdExecFlagRequested"] is True and record["legacyMemfdFallback"] is True
+assert record["execveatInvoked"] is True and record["execveatStatus"] == "passed"
+assert (root / "fallback.stdout").read_bytes() == b"native-handoff-fallback\n"
 PY
 
 ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror \
