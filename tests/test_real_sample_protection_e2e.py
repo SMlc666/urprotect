@@ -108,8 +108,99 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome(function),
         )
 
-    def test_unclassified_candidate_failure_is_retained_as_a_terminal_unknown(self) -> None:
-        project_id = "git"
+    def test_unclassified_candidate_failures_are_terminal_unknowns_for_every_aborting_row(self) -> None:
+        project_ids = ("git", "gnu-tar", "htop", "aria2", "cpio", "iproute2")
+        manifest_path = ROOT / "fixtures/real-samples/manifest.json"
+        policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="real-sample-unclassified-candidates-") as directory:
+            root = Path(directory)
+            repo_root = root / "repo"
+            repo_root.mkdir()
+
+            def fail_without_product_report(_argv, *, stdout_path, stderr_path, **_kwargs):
+                stdout_path.write_bytes(b"")
+                stderr_path.write_bytes(b"")
+                return 4
+
+            for project_id in project_ids:
+                with self.subTest(project_id=project_id):
+                    project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == project_id)
+                    project_policy = policy["projects"][project_id]
+                    identity = project_policy["selectorReview"][0]["identity"]
+                    selector = project_policy["selectors"][0]
+                    source_sha256 = project_policy["sourceSha256"]
+                    row_root = root / project_id
+                    sample_root = row_root / "artifacts/real-samples/pr" / project_id
+                    protection_root = sample_root / "function-protection"
+                    protection_root.mkdir(parents=True)
+                    input_path = row_root / project_id
+                    input_path.write_bytes(f"locked {project_id} input placeholder".encode())
+                    (sample_root / "runtime-closure.json").write_text(json.dumps({
+                        "schemaVersion": 1,
+                        "projectId": project_id,
+                        "runtime": "glibc",
+                        "loader": project["target"]["loader"],
+                        "status": "assembled",
+                    }), encoding="utf-8")
+                    (protection_root / "inventory.json").write_text(json.dumps({
+                        "status": "complete",
+                        "sourceSha256": source_sha256,
+                    }), encoding="utf-8")
+                    (protection_root / "report.json").write_text(json.dumps({
+                        "schemaVersion": 1,
+                        "projectId": project_id,
+                        "tier": "pr",
+                        "sourceSha256": source_sha256,
+                        "selection": {
+                            "resolutions": [{"selector": selector, "matches": [identity]}],
+                        },
+                    }), encoding="utf-8")
+                    original_file_sha256 = E2E.file_sha256
+
+                    def file_sha256(path: Path, **kwargs) -> str:
+                        if path == input_path:
+                            return source_sha256
+                        return original_file_sha256(path, **kwargs)
+
+                    arguments = argparse.Namespace(
+                        repo_root=repo_root,
+                        sample_root=sample_root,
+                        input=input_path,
+                        runtime_root=row_root / "runtime",
+                        protected_root=repo_root / f".artifacts/protected-image/pr/glibc/real-sample.{project_id}",
+                        project_id=project_id,
+                        tier="pr",
+                        manifest=manifest_path,
+                        protection_policy=policy_path,
+                    )
+                    with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
+                        E2E, "elf_function", return_value=(identity, b"locked function bytes")
+                    ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
+                        result = E2E.run_row(arguments)
+
+                    written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
+                    self.assertEqual("rejected", result["status"])
+                    self.assertEqual("completed", written["candidateRunStatus"])
+                    self.assertEqual([identity], [item["identity"] for item in written["functions"]])
+                    function = written["functions"][0]
+                    self.assertTrue(function["attempted"])
+                    self.assertFalse(function["candidateGenerated"])
+                    self.assertEqual("not-run", function["validationStatus"])
+                    self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
+                    self.assertEqual(function["firstFailure"]["diagnostic"], written["endToEnd"]["firstFailure"]["diagnostic"])
+                    self.assertEqual({
+                        "classification": "Unknown",
+                        "diagnostic": {
+                            "code": "ProducerOutcomeUnavailable",
+                            "message": "No sanitized producer classification was retained.",
+                        },
+                    }, written["endToEnd"]["producerOutcome"])
+                    self.assertTrue((protection_root / "checksums.json").is_file())
+
+    def test_lua_versioned_selector_reaches_a_terminal_row_report(self) -> None:
+        project_id = "lua"
         manifest_path = ROOT / "fixtures/real-samples/manifest.json"
         policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -118,18 +209,19 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         project_policy = policy["projects"][project_id]
         identity = project_policy["selectorReview"][0]["identity"]
         source_sha256 = project_policy["sourceSha256"]
+        selector = "dynsym:107"
+        self.assertEqual("lua_pushfstring@@LUA_5.4", identity["name"])
 
-        with tempfile.TemporaryDirectory(prefix="real-sample-unclassified-git-") as directory:
+        with tempfile.TemporaryDirectory(prefix="real-sample-lua-e2e-") as directory:
             root = Path(directory)
             repo_root = root / "repo"
             repo_root.mkdir()
-            sample_root = root / "artifacts/real-samples/pr/git"
+            sample_root = root / "artifacts/real-samples/pr/lua"
             protection_root = sample_root / "function-protection"
             protection_root.mkdir(parents=True)
-            input_path = root / "git"
-            input_path.write_bytes(b"locked Git input placeholder")
-            closure_path = sample_root / "runtime-closure.json"
-            closure_path.write_text(json.dumps({
+            input_path = root / "lua"
+            input_path.write_bytes(b"locked Lua input placeholder")
+            (sample_root / "runtime-closure.json").write_text(json.dumps({
                 "schemaVersion": 1,
                 "projectId": project_id,
                 "runtime": "glibc",
@@ -146,9 +238,11 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 "tier": "pr",
                 "sourceSha256": source_sha256,
                 "selection": {
-                    "resolutions": [{"selector": "dynsym:262", "matches": [identity]}],
+                    "resolutions": [{"selector": selector, "matches": [identity]}],
                 },
             }), encoding="utf-8")
+
+            raw_identity = {**identity, "name": "lua_pushfstring"}
             original_file_sha256 = E2E.file_sha256
 
             def file_sha256(path: Path, **kwargs) -> str:
@@ -166,36 +260,26 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 sample_root=sample_root,
                 input=input_path,
                 runtime_root=root / "runtime",
-                protected_root=repo_root / ".artifacts/protected-image/pr/glibc/real-sample.git",
+                protected_root=repo_root / ".artifacts/protected-image/pr/glibc/real-sample.lua",
                 project_id=project_id,
                 tier="pr",
                 manifest=manifest_path,
                 protection_policy=policy_path,
             )
             with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
-                E2E, "elf_function", return_value=(identity, b"locked function bytes")
-            ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report), patch.object(
-                E2E, "_safe_remove_protected_root"
-            ):
+                E2E, "elf_function", return_value=(raw_identity, b"locked Lua function bytes")
+            ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
                 result = E2E.run_row(arguments)
 
             written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
-            self.assertEqual("rejected", result["status"])
-            self.assertEqual("completed", written["candidateRunStatus"])
-            self.assertEqual([identity], [item["identity"] for item in written["functions"]])
             function = written["functions"][0]
+            self.assertEqual("rejected", result["endToEnd"]["status"])
+            self.assertEqual(identity, result["endToEnd"]["selectorIdentity"])
+            self.assertEqual("completed", written["candidateRunStatus"])
+            self.assertEqual(identity, function["identity"])
             self.assertTrue(function["attempted"])
-            self.assertFalse(function["candidateGenerated"])
-            self.assertEqual("not-run", function["validationStatus"])
             self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
-            self.assertEqual(function["firstFailure"]["diagnostic"], written["endToEnd"]["firstFailure"]["diagnostic"])
-            self.assertEqual({
-                "classification": "Unknown",
-                "diagnostic": {
-                    "code": "ProducerOutcomeUnavailable",
-                    "message": "No sanitized producer classification was retained.",
-                },
-            }, written["endToEnd"]["producerOutcome"])
+            self.assertEqual("Unknown", written["endToEnd"]["producerOutcome"]["classification"])
             self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_nodejs_bionic_candidate_failure_is_retained_without_runtime_borrowing(self) -> None:
