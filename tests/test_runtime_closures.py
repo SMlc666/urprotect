@@ -48,13 +48,21 @@ class RuntimeClosureContractTests(unittest.TestCase):
             (ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8")
         )
         musl = closures["runtimes"]["musl"]
-        expected_index = "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798"
+        expected_index = "ec53c87c57b5c79b867b13fe70549c62956c719189db9765bb79015ed10500ec"
+        registry_index = "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798"
         self.assertEqual(
             musl["packageIndexUrl"],
             "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz",
         )
         self.assertEqual(musl["packageIndexSha256"], expected_index)
-        self.assertEqual(musl["registryObservationIndexSha256"], expected_index)
+        self.assertEqual(musl["registryObservationIndexSha256"], registry_index)
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        alpine_7zip = next(
+            project for project in manifest["corpus"]["projects"]
+            if project["projectId"] == "alpine-7zip"
+        )
+        self.assertEqual(alpine_7zip["provenance"]["sourceIndexSha256"], registry_index)
+        self.assertIn(registry_index, alpine_7zip["provenance"]["licenseSource"])
         self.assertEqual(
             musl["repositoryRoot"],
             "https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/",
