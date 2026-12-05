@@ -798,6 +798,24 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn('mode_selection.get("requestedMode") != "auto"', checker_source)
         self.assertIn('baseline_result.get("modeSelection") != target_result.get("modeSelection")', checker_source)
 
+    def test_outer_baseline_and_launcher_run_from_read_only_staged_runtime(self) -> None:
+        runner = (ROOT / "scripts/run-tls-outer-execveat-e2e.sh").read_text(encoding="utf-8")
+        for marker in (
+            "outer_runtime_container='/tmp/urp-outer-runtime'",
+            'cp -- "$row_root/source-image.bin" "$outer_runtime_root/source-image"',
+            'cp -- "$row_root/path-provider.so" "$outer_runtime_root/libtls-outer-path-provider.so"',
+            'cp -- "$wrapper" "$outer_runtime_root/outer-wrapper.bin"',
+            '--read-bind "$outer_runtime_root" "$outer_runtime_container"',
+            '--library-path-dir "$outer_runtime_container"',
+            'command_path="$outer_runtime_container/source-image"',
+            'command_path="$outer_runtime_container/outer-wrapper.bin"',
+            '--argv0 "$original_command_path"',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+        self.assertEqual(runner.count('--read-bind "$outer_runtime_root" "$outer_runtime_container"'), 1)
+        self.assertEqual(runner.count('--library-path-dir "$outer_runtime_container"'), 1)
+
     def test_outer_diagnostic_policy_continues_only_after_validated_handoff_failure(self) -> None:
         policy = ROOT / "scripts/tls_outer_diagnostic_continuation.py"
         runner = (ROOT / "scripts/run-tls-outer-execveat-e2e.sh").read_text(encoding="utf-8")

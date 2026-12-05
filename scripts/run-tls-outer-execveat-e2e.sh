@@ -326,11 +326,53 @@ pathlib.Path(out).write_text(json.dumps({
 },indent=2,sort_keys=True)+"\n",encoding="utf-8")
 PY
 
+runner_temp_root="$(realpath -e -- "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")"
+[[ -d "$runner_temp_root" && ! -L "$runner_temp_root" ]] || {
+  echo 'runner temporary root is not a regular directory for the outer runtime bind' >&2
+  exit 2
+}
+outer_runtime_root="$runner_temp_root/urprotect-outer-runtime-${unit}-$$"
+outer_runtime_container='/tmp/urp-outer-runtime'
+mkdir -m 0755 -- "$outer_runtime_root"
+outer_runtime_root="$(realpath -e -- "$outer_runtime_root")"
+[[ -d "$outer_runtime_root" && ! -L "$outer_runtime_root" ]] || {
+  echo 'outer runtime staging directory is not a regular directory' >&2
+  exit 2
+}
+trap 'rm -rf -- "$outer_runtime_root"' EXIT
+cp -- "$row_root/source-image.bin" "$outer_runtime_root/source-image"
+cp -- "$row_root/path-provider.so" "$outer_runtime_root/libtls-outer-path-provider.so"
+cp -- "$wrapper" "$outer_runtime_root/outer-wrapper.bin"
+chmod 0755 "$outer_runtime_root/source-image" "$outer_runtime_root/outer-wrapper.bin"
+chmod 0644 "$outer_runtime_root/libtls-outer-path-provider.so"
+[[ "$(sha256sum "$outer_runtime_root/source-image" | cut -d' ' -f1)" == "$source_sha" ]] || {
+  echo 'outer runtime staged source hash differs from the profile source' >&2
+  exit 1
+}
+[[ "$(sha256sum "$outer_runtime_root/libtls-outer-path-provider.so" | cut -d' ' -f1)" == \
+   "$(sha256sum "$row_root/path-provider.so" | cut -d' ' -f1)" ]] || {
+  echo 'outer runtime staged path provider differs from its retained fixture' >&2
+  exit 1
+}
+[[ "$(sha256sum "$outer_runtime_root/outer-wrapper.bin" | cut -d' ' -f1)" == \
+   "$(sha256sum "$wrapper" | cut -d' ' -f1)" ]] || {
+  echo 'outer runtime staged launcher wrapper differs from the packed executable' >&2
+  exit 1
+}
+
 for side in baseline target; do
-  if [[ "$side" == baseline ]]; then command_path="$source_file"; else command_path="$wrapper"; fi
+  if [[ "$side" == baseline ]]; then
+    command_path="$outer_runtime_container/source-image"
+    original_command_path="$source_file"
+  else
+    command_path="$outer_runtime_container/outer-wrapper.bin"
+    original_command_path="$wrapper"
+  fi
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
     --mode auto --require-mode root --rootfs / --dropper "$outer_isolation_dropper" \
+    --read-bind "$outer_runtime_root" "$outer_runtime_container" \
+    --library-path-dir "$outer_runtime_container" --argv0 "$original_command_path" \
     --stdout "$row_root/outer-$side.stdout" --stderr "$row_root/outer-$side.stderr" \
     --result-json "$row_root/outer-$side-isolation.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
