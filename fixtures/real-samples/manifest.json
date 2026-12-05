@@ -14912,14 +14912,16 @@
           "tierOverrides": {
             "pr": {
               "baseline": {
-                "applicable": false,
-                "expectedResult": "not-applicable",
-                "reason": "PR dynamic execution is limited to the required musl BusyBox, glibc GNU coreutils ls, and Termux/bionic Node.js witnesses; nightly and release require this layer for every identity."
+                "applicable": true,
+                "expectedResult": "accepted-and-runs",
+                "reason": "Slice 3 PR pilot: run only this Alpine 7-Zip row in its registry-declared musl closure; its measured function inventory is ineligible and no selector is frozen.",
+                "mode": "runtime-closure"
               },
               "outerWrapper": {
-                "applicable": false,
-                "expectedResult": "not-applicable",
-                "reason": "PR dynamic execution is limited to the required musl BusyBox, glibc GNU coreutils ls, and Termux/bionic Node.js witnesses; nightly and release require this layer for every identity."
+                "applicable": true,
+                "expectedResult": "accepted-and-runs",
+                "reason": "Slice 3 PR pilot: run only this Alpine 7-Zip row in its registry-declared musl closure; its measured function inventory is ineligible and no selector is frozen.",
+                "mode": "outer-execveat"
               }
             }
           }

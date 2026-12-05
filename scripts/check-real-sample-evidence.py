@@ -125,7 +125,7 @@ PROTECTION_COUNT_FIELDS = (
 )
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
-REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
 REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -254,6 +254,8 @@ def check_real_sample_protection_end_to_end(
     expected_runtime: str,
     expected_source_sha256: str,
     expected_runtime_closure_sha256: str,
+    expected_runtime_lock_sha256: str | None = None,
+    expected_runtime_loader_path: str | None = None,
     function: dict[str, Any],
 ) -> list[str]:
     """Validate one selected function's retained end-to-end result projection."""
@@ -284,6 +286,16 @@ def check_real_sample_protection_end_to_end(
     loader_path = runtime_identity.get("loaderPath")
     if not isinstance(loader_path, str) or not loader_path.startswith("/") or "\x00" in loader_path:
         errors.append(f"{label} runtime loader path is missing or invalid")
+    if expected_runtime == "bionic":
+        if expected_runtime_lock_sha256 is None or expected_runtime_loader_path is None:
+            errors.append(f"{label} Bionic validation lacks the reviewed lock and loader identity")
+        else:
+            if runtime_identity.get("lockSha256") != expected_runtime_lock_sha256:
+                errors.append(f"{label} Bionic lock digest differs from the reviewed runtime lock")
+            if loader_path != expected_runtime_loader_path:
+                errors.append(f"{label} Bionic loader path differs from the reviewed runtime lock")
+    elif "lockSha256" in runtime_identity:
+        errors.append(f"{label} non-Bionic row must not contain a Bionic lock identity")
     loader_hash = runtime_identity.get("loaderSha256")
     if loader_hash is None:
         if status == "passed":
@@ -367,8 +379,10 @@ def check_real_sample_protection_end_to_end(
             ):
                 errors.append(f"{label} producer outcome classification is unsupported")
             diagnostic = producer_outcome.get("diagnostic")
-            if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
-                errors.append(f"{label} producer outcome diagnostic must contain only code and message")
+            if not isinstance(diagnostic, dict) or set(diagnostic) not in (
+                {"code", "message"}, {"code", "message", "offset"}
+            ):
+                errors.append(f"{label} producer outcome diagnostic has unsupported fields")
             else:
                 code = diagnostic.get("code")
                 message = diagnostic.get("message")
@@ -378,6 +392,15 @@ def check_real_sample_protection_end_to_end(
                     errors.append(f"{label} producer outcome must preserve a product-specific diagnostic")
                 if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
                     errors.append(f"{label} producer outcome diagnostic message is not sanitized")
+                if "offset" in diagnostic:
+                    offset = diagnostic.get("offset")
+                    if (
+                        not isinstance(offset, int)
+                        or isinstance(offset, bool)
+                        or offset < 0
+                        or offset > 0xFFFFFFFFFFFFFFFF
+                    ):
+                        errors.append(f"{label} producer outcome diagnostic offset is invalid")
 
     source_stage = stage_values.get("original-input", {})
     if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:
@@ -556,6 +579,8 @@ def check_function_protection_report(
     expected_runtime_closure_sha256: str,
     expected_passes: list[str],
     policy_selectors: list[str],
+    expected_runtime_lock_sha256: str | None = None,
+    expected_runtime_loader_path: str | None = None,
     policy_selection_status: str = "selected",
     measured_ineligible_symbols: list[dict[str, Any]] | None = None,
     measured_ineligibility_reason: str | None = None,
@@ -1074,6 +1099,8 @@ def check_function_protection_report(
                     expected_runtime=expected_runtime,
                     expected_source_sha256=expected_source_sha256,
                     expected_runtime_closure_sha256=expected_runtime_closure_sha256,
+                    expected_runtime_lock_sha256=expected_runtime_lock_sha256,
+                    expected_runtime_loader_path=expected_runtime_loader_path,
                     function=function,
                 )
             )
@@ -2730,6 +2757,7 @@ def check_pilot_function_protection(
     root: Path,
     protection_policy: dict[str, Any] | None,
     source_sha256: str | None,
+    bionic_policy: dict[str, Any] | None = None,
 ) -> list[str]:
     project_id = project.get("projectId")
     if not isinstance(project_id, str):
@@ -2800,6 +2828,16 @@ def check_pilot_function_protection(
             expected_runtime_closure_sha256=runtime_closure_sha256,
             expected_passes=passes,
             policy_selectors=selectors,
+            expected_runtime_lock_sha256=(
+                str(bionic_policy.get("lockSha256"))
+                if project_id == "nodejs" and isinstance(bionic_policy, dict)
+                else None
+            ),
+            expected_runtime_loader_path=(
+                str(bionic_policy.get("loader"))
+                if project_id == "nodejs" and isinstance(bionic_policy, dict)
+                else None
+            ),
             policy_selection_status=selection_status,
             measured_ineligible_symbols=(
                 ineligible_inventory.get("symbols", []) if isinstance(ineligible_inventory, dict) else []
@@ -3185,6 +3223,7 @@ def check_sample(
             root,
             protection_policy,
             source_hash_from_file if source_hash_from_file else None,
+            bionic_policy=bionic_policy,
         )
     )
     pilot_runtimes = {"gnu-bash": "glibc", "alpine-7zip": "musl", "nodejs": "bionic"}

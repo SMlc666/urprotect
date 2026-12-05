@@ -1428,6 +1428,21 @@ PY_BIONIC_PACK_PRESENT
     fi
   fi
 
+  if [[ "${id}" == "nodejs" && "${runtime}" == "bionic" ]]; then
+    mkdir -p "${runtime_root}"
+    if python3 "${repo_root}/scripts/run-real-sample-protection-e2e.py" \
+        --repo-root "${repo_root}" --manifest "${manifest}" \
+        --protection-policy "${protection_policy}" --project-id "${id}" \
+        --tier "${requested_tier}" --input "${artifact}" --sample-root "${sample_root}" \
+        --runtime-root "${runtime_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/bionic/real-sample.${id}" \
+        > "${sample_root}/logs/function-protection-e2e.log" 2>&1; then
+      protection_e2e_status=0
+    else
+      protection_e2e_status=$?
+    fi
+  fi
+
   local path_sensitive=false
   path_sensitive="$(python3 - "${sample_root}/elf-fingerprint.json" <<'PYPATH'
 import json, sys
