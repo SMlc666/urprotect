@@ -756,6 +756,76 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         self.assertIn('mode_selection.get("requestedMode") != "auto"', checker_source)
         self.assertIn('baseline_result.get("modeSelection") != target_result.get("modeSelection")', checker_source)
 
+    def test_outer_diagnostic_policy_continues_only_after_validated_handoff_failure(self) -> None:
+        policy = ROOT / "scripts/tls_outer_diagnostic_continuation.py"
+        runner = (ROOT / "scripts/run-tls-outer-execveat-e2e.sh").read_text(encoding="utf-8")
+        self.assertIn("tls_outer_diagnostic_continuation.py", runner)
+        self.assertIn("rehydration_checker_args+=(--expect-failure)", runner)
+        self.assertIn('"rehydrationRunnerExitStatus":rehydration_runner_status', runner)
+        self.assertIn("keeps the row runtime-failure", runner)
+        with tempfile.TemporaryDirectory() as temporary:
+            child_root = Path(temporary)
+            native_image = child_root / "native-image.bin"
+            protected_image = child_root / "protected-image.bin"
+            native_image.write_bytes(b"materialized native image")
+            protected_image.write_bytes(b"validated protected image")
+            native_sha = hashlib.sha256(native_image.read_bytes()).hexdigest()
+            protected_sha = hashlib.sha256(protected_image.read_bytes()).hexdigest()
+            pre_handoff_sha = "a" * 64
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "failed",
+                "firstFailureStage": "native-handoff",
+                "diagnostic": "ExecveatFailed",
+                "nativeImageSha256": native_sha,
+                "rehydrationRecordSha256": pre_handoff_sha,
+                "execveatInvoked": True,
+                "execveatStatus": "failed",
+                "execveatErrno": 13,
+                "execveatFallbackInvoked": True,
+                "execveatFallbackStatus": "failed",
+                "execveatFallbackErrno": 13,
+                "execveatFallbackPath": "/proc/self/fd/5",
+            }
+            handoff_path = child_root / "handoff.json"
+            handoff_path.write_text(json.dumps(handoff, sort_keys=True) + "\n", encoding="utf-8")
+            (child_root / "rehydration.json").write_text(json.dumps({
+                "status": "passed",
+                "materializationStatus": "passed",
+                "handoffStatus": "failed",
+                "nativeImageSha256": native_sha,
+                "protectedImageSha256": protected_sha,
+                "handoffRecordSha256": hashlib.sha256(handoff_path.read_bytes()).hexdigest(),
+                "preHandoffRecordSha256": pre_handoff_sha,
+            }, sort_keys=True) + "\n", encoding="utf-8")
+
+            def invoke(child_status: int) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    [sys.executable, str(policy), "--child-status", str(child_status), "--rehydration-root", str(child_root)],
+                    capture_output=True,
+                    text=True,
+                )
+
+            permitted = invoke(1)
+            self.assertEqual(permitted.returncode, 0, permitted.stderr)
+            self.assertEqual(permitted.stdout.strip(), "diagnostic-only")
+            self.assertNotEqual(invoke(0).returncode, 0)
+
+            handoff["firstFailureStage"] = "target-loader"
+            handoff_path.write_text(json.dumps(handoff, sort_keys=True) + "\n", encoding="utf-8")
+            rehydration = json.loads((child_root / "rehydration.json").read_text(encoding="utf-8"))
+            rehydration["handoffRecordSha256"] = hashlib.sha256(handoff_path.read_bytes()).hexdigest()
+            (child_root / "rehydration.json").write_text(json.dumps(rehydration, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertNotEqual(invoke(1).returncode, 0)
+
+            handoff["firstFailureStage"] = "native-handoff"
+            handoff_path.write_text(json.dumps(handoff, sort_keys=True) + "\n", encoding="utf-8")
+            rehydration["handoffRecordSha256"] = hashlib.sha256(handoff_path.read_bytes()).hexdigest()
+            rehydration["nativeImageSha256"] = "b" * 64
+            (child_root / "rehydration.json").write_text(json.dumps(rehydration, sort_keys=True) + "\n", encoding="utf-8")
+            self.assertNotEqual(invoke(1).returncode, 0)
+
     def test_path_preserving_launcher_requests_exec_memfd_with_legacy_fallback(self) -> None:
         launcher = (ROOT / "native/urprotect-launcher/launcher_main.c").read_text(encoding="utf-8")
         makefile = (ROOT / "native/urprotect-launcher/Makefile").read_text(encoding="utf-8")

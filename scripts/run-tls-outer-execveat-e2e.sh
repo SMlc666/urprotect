@@ -208,14 +208,27 @@ PROTECTED_IMAGE_ARTIFACT_ROOT="$child_root" URPROTECT_PREBUILT_CLI=1 \
   >"$row_root/rehydration-runner.stdout" 2>"$row_root/rehydration-runner.stderr"
 rehydration_runner_status=$?
 set -e
+rehydration_diagnostic_only=0
 if [[ "$rehydration_runner_status" -ne 0 ]]; then
-  echo "outer TLS rehydration child failed with status $rehydration_runner_status" >&2
-  exit 1
+  if ! python3 "$repo_root/scripts/tls_outer_diagnostic_continuation.py" \
+      --child-status "$rehydration_runner_status" --rehydration-root "$child_root" \
+      >"$row_root/rehydration-continuation.stdout" 2>"$row_root/rehydration-continuation.stderr"; then
+    echo "outer TLS rehydration child failed with status $rehydration_runner_status and does not have a validated materialization for downstream diagnostics" >&2
+    exit 1
+  fi
+  rehydration_diagnostic_only=1
+  echo "outer TLS rehydration child failed with status $rehydration_runner_status; continuing outer-profile diagnostics without changing the row failure" >&2
+fi
+rehydration_checker_args=(
+  "$repo_root/scripts/check-rehydration-evidence.py" "$child_root"
+  --tier "$tier" --runtime glibc --unit "$child_unit"
+  --sanitized-real-sample --source-sha256 "$source_sha"
+)
+if [[ "$rehydration_diagnostic_only" -eq 1 ]]; then
+  rehydration_checker_args+=(--expect-failure)
 fi
 set +e
-python3 "$repo_root/scripts/check-rehydration-evidence.py" "$child_root" \
-  --tier "$tier" --runtime glibc --unit "$child_unit" \
-  --sanitized-real-sample --source-sha256 "$source_sha" \
+python3 "${rehydration_checker_args[@]}" \
   >"$row_root/rehydration-checker.stdout" 2>"$row_root/rehydration-checker.stderr"
 rehydration_checker_status=$?
 set -e
@@ -310,11 +323,13 @@ done
 
 python3 - "$row_root" "$unit" "$model" "$child_unit" "$protected_unit" "$negative_unit" \
   "$function_id" "$entry_status" "$source_sha" "$path_fixture" "$path_fixture_rel" "$runtime" \
-  "$protected_checker_status" "$rehydration_checker_status" "$negative_checker_status" "$negative_runner_status" <<'PY'
+  "$protected_checker_status" "$rehydration_checker_status" "$negative_checker_status" "$negative_runner_status" \
+  "$rehydration_runner_status" "$rehydration_diagnostic_only" <<'PY'
 import hashlib, json, pathlib, subprocess, sys
 root=pathlib.Path(sys.argv[1]).resolve()
 unit,model,child_unit,protected_unit,negative_unit,selector,entry_status,source_sha,path_fixture,path_fixture_rel,runtime=sys.argv[2:13]
 protected_check,rehydration_check,negative_check,negative_runner=map(int,sys.argv[13:17])
+rehydration_runner_status,rehydration_diagnostic_only=map(int,sys.argv[17:19])
 def sha(path): return hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
 readelf=subprocess.run(["readelf","-dW",str(root/"source-image.bin")],check=True,text=True,capture_output=True).stdout
 runpath=next((line.split("[",1)[1].split("]",1)[0] for line in readelf.splitlines() if "(RUNPATH)" in line),None)
@@ -345,6 +360,8 @@ record={
   "nearestNegativeManifestSha256":sha(root/"children/nearest-negative"/negative_unit/"SHA256SUMS"),
   "childCheckerResultsPath":f"{unit}/child-checker-results.json",
   "childCheckers":{"protectedImage":protected_check,"rehydration":rehydration_check,"nearestNegative":negative_check},
+  "rehydrationRunnerExitStatus":rehydration_runner_status,
+  "rehydrationExecutionStatus":"diagnostic-only-failed-native-handoff" if rehydration_diagnostic_only else "passed",
   "nearestNegative":{"kind":"wrong-dynsym-selector","functionSelector":"dynsym:0","runnerExitStatus":negative_runner,"publication":"not-published"},
 }
 (root/"outer-model.json").write_text(json.dumps(record,indent=2,sort_keys=True)+"\n",encoding="utf-8")
@@ -382,4 +399,8 @@ oracle={**comparison,"stage":"outer-behavioral-oracle","status":"passed" if pass
 if not passed: raise SystemExit("outer baseline/target behavior did not match the exact TLS oracle")
 PY
 
+if [[ "$rehydration_diagnostic_only" -eq 1 ]]; then
+  echo "outer TLS diagnostic stages completed, but rehydration child failure status $rehydration_runner_status keeps the row runtime-failure" >&2
+  exit 1
+fi
 printf 'TLS transformed outer-execveat evidence: PASS (%s, %s)\n' "$model" "$function_id"
