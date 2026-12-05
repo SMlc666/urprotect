@@ -604,6 +604,18 @@ approved projects; no diff-path, label, or affected-sample filter is allowed.
 Nightly and release reuse the exact registry and oracle implementation and may
 only add repetition/retention/environment strength.
 
+The Phase 2 selected-function lane records a measurement for every tracked
+policy row. Its ratified ceilings are 600,000 ms runtime and 16,777,216 bytes
+of sanitized evidence per row, plus 536,870,912 bytes of uncompressed visible
+evidence per tier. The row gate compares retained monotonic nanoseconds with
+the runtime ceiling and recounts sanitized regular files; either per-row
+overage fails the gate. CI totals the visible uncompressed payload before
+upload and skips the artifact upload if the tier ceiling is exceeded. The CI
+summary reports all 80 tracked rows and their row and tier budget status. A
+systematic overage requires renegotiating the budget with the user; CI must not
+raise a ceiling silently. The execution-policy details and current PR-tier
+observations are recorded in `fixtures/real-samples/README.md`.
+
 The bounded extractor and its schema share archive/member/expanded-size limits
 through `scripts/real_sample_schema.py`. Alpine v3.22 APKs are gzip-compressed
 tar archives with `.SIGN.*`, `.PKGINFO`, and payload paths directly in the
@@ -659,8 +671,12 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   feature objects are bounded and retain `unknownFields` instead of guessing.
 - Results contain all four layers (`static`, `baseline`, `outerWrapper`, and
   `hostContext`) and use only the shared result vocabulary. `firstFailureLayer`
-  is one of `acquisition`, `fingerprint`, `parse-model`,
-  `static-validation`, `outer`, `host-context`, or `environment`.
+  is derived from retained layer outcomes. When no layer has run, a pre-layer
+  acquisition, fingerprint, or parse-model value is accepted only when the
+  retained fingerprint error establishes that failure boundary. A summary
+  field cannot otherwise override the retained evidence. The supported values
+  are `acquisition`, `fingerprint`, `parse-model`,
+  `static-validation`, `outer`, `host-context`, and `environment`.
 - Schema-2 aggregate output contains `identityCount`, `coverage` with target,
   current count, and shortfall, `featureHistogram`, `firstFailureLayers`, and
   project IDs. Feature frequency is counted by distinct `identityKey`, not by
@@ -678,11 +694,19 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   evidence gates determine the lane result, and a rejected transform never
   counts as a passed transformation. A missing terminal report or a report
   that fails validation must fail the lane.
+- If a candidate fails before a sanitized producer classification is
+  available, retain the exact `Unknown` / `ProducerOutcomeUnavailable`
+  classification and a terminal candidate-stage and selected-function outcome.
+  An unclassified abort with no terminal records is incomplete evidence and
+  fails the gate.
 - A row that claims end-to-end success must bind each Protected Image,
   rehydration, and baseline/target behavior success to passing retained child
   stage records. In sanitized real-sample evidence, baseline status and stream
   hashes in behavior comparisons must match the retained
   `baseline-isolation.json`; equality flags alone are not evidence of equality.
+- Before Protected Image child `SHA256SUMS` closure, stage and role evidence
+  paths are normalized to unit-relative paths. The closed child evidence must
+  remain relocatable and independently verifiable after artifact extraction.
 
 #### 4. Validation & Error Matrix
 

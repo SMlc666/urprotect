@@ -750,7 +750,8 @@ MAX_RUNTIME_CLOSURE_EXPANDED_BYTES = MAX_REAL_SAMPLE_UNCOMPRESSED_BYTES
 MAX_RUNTIME_CLOSURE_OPERATION_SECONDS = 120
 # The registry-locked Debian mpv closure resolves 246 distinct packages and
 # 129,293,382 compressed archive bytes. Its clean-cache build exceeded 120s;
-# five minutes stays below half of the ratified 600s per-row runtime ceiling.
+# the 300-second assembly bound is exactly half of the ratified 600s per-row
+# runtime ceiling.
 MAX_DEBIAN_CLOSURE_OPERATION_SECONDS = 300
 
 

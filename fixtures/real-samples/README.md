@@ -52,6 +52,13 @@ oracles. The lock metadata and candidate provenance are not runtime evidence:
 the bionic compatibility status remains not established until a native ARM64
 CI run produces and verifies positive baseline and outer-wrapper results.
 
+The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
+resolves to 246 unique packages from the registry-locked Debian index; package
+archives are checked by size and SHA-256, and the assembled closure remains
+bound to the registry closure digest. Debian assembly has a bounded 300-second
+window, exactly half of the ratified 600-second per-row runtime budget. Other
+closure families retain their existing 120-second assembly window.
+
 
 A maintainer may dispatch CI with `capture_bionic_node_closure=true` to produce
 `.artifacts/bionic/c-termux-bionic-pie/nodejs-candidate-lock.json`. This is
@@ -148,26 +155,42 @@ classifications, and the fixed first-failure taxonomy
 (`acquisition`, `fingerprint`, `parse-model`, `static-validation`, `outer`,
 `host-context`, `environment`).
 
-The four locked pilot members also retain per-input function-protection
-evidence under `<project>/function-protection/`. `inventory.json` contains a
-bounded, metadata-only inventory of defined, sized `STT_FUNC` symbols;
-`report.json` records the locked input bindings, the selector outcome —
-resolved, measured terminal ineligibility, blocked, missing-selector, or
-ambiguous-selector — and function outcome fields. An unavailable input
-produces a blocked report with an empty inventory rather than no report. The policy fixes
-selectors for gnu-bash, caddy, and nodejs, and records alpine-7zip as
-ineligible from its measured `_init`/`_fini` inventory. No function is selected
-automatically or via an all-functions selector. Slice 1 reports mark candidate
-execution as not started at that checkpoint, and these files contain no sample
-binaries. In exact-head PR run #1093, the gnu-bash candidate failed independent
-behavior validation, alpine-7zip remained ineligible with zero candidates
-while baseline and wrapper passed, and the selected nodejs candidate was
-unavailable after the `PassUnsupported` / `AddressUnmapped` producer failure.
-Caddy candidate execution remains not started; no row has an independently
-validated transformed function. The root README records the per-row elapsed
-and sanitized-byte measurements plus uploaded payload totals. Payload bytes
-are the uncompressed contents of retained evidence files, not the compressed
-artifact size.
+Function-protection evidence under `<project>/function-protection/` now covers
+all 78 registry-declared glibc rows. Each `inventory.json` contains a bounded,
+metadata-only inventory of defined, sized `STT_FUNC` symbols, and each
+`report.json` binds the inventory and selection outcome to the locked input.
+Thirty-one rows have individually reviewed exact selectors; the other 47 are
+measured-ineligible with their complete inventories and reasons retained. No
+function is selected automatically or via an all-functions selector. A row
+with no selectable function still receives an explicit measured report.
+
+Every selected function has a terminal outcome. When a candidate fails without
+a sanitized producer classification, the report records an explicit `Unknown`
+classification and the fixed `ProducerOutcomeUnavailable` diagnostic, then
+retains the candidate-stage and function-level terminal rejection:
+
+```json
+{
+  "classification": "Unknown",
+  "diagnostic": {
+    "code": "ProducerOutcomeUnavailable",
+    "message": "No sanitized producer classification was retained."
+  }
+}
+```
+
+`firstFailureLayer` is derived from retained layer outcomes; a supplied summary
+value cannot override them. Before Protected Image `SHA256SUMS` is closed,
+stage and role evidence paths are normalized to unit-relative paths so the
+checksummed child evidence remains relocatable.
+
+The PR run #47556788568 at head `801b6eb` measured all 80 tracked function-
+protection rows (78 glibc rows plus the Alpine 7zip and Node.js controls). The
+independent gate passed all 100 project reports and layers. The glibc maximum
+was 15,085 ms (`mpv`) and 7,956,186 sanitized bytes (Python). The tier upload
+contained 52,280,884 uncompressed bytes across 2,744 files. Nightly and release
+Slice 4a evidence remains pending. Payload bytes count retained file contents,
+not the compressed artifact size.
 
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
@@ -198,6 +221,19 @@ of `accepted-and-runs` never promotes a registry `not-applicable` policy. A
 missing policy, runtime closure, or isolation capability is recorded as an
 explicit failure and fails the required CI job; it is not relabeled as a
 compatibility pass.
+
+### Ratified Phase 2 row and upload budgets
+
+The ratified limits are 600,000 ms (10 minutes) and 16,777,216 sanitized
+evidence bytes (16 MiB) per row, plus 536,870,912 bytes (512 MiB, uncompressed)
+for the complete tier upload. The row gate compares the retained monotonic
+nanosecond interval directly with the runtime ceiling and independently
+recounts sanitized regular-file bytes. Either per-row overage fails the gate.
+Before upload, CI totals the visible uncompressed evidence payload and skips
+the artifact upload when it exceeds the tier ceiling. The CI summary lists all
+80 tracked rows and their row and tier budget status. If a Slice 4a row
+systematically exceeds a ratified limit, that limit must be renegotiated with
+the user; it is never raised silently.
 
 ## CI-first compatibility workflow
 
