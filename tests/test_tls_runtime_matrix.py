@@ -737,6 +737,60 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                         identity,
                     )
 
+    def test_outer_accepted_evidence_cannot_be_borrowed_from_another_row(self) -> None:
+        checker = load_matrix_checker()
+        row_ids = (
+            "local-exec.outer-execveat.glibc.current-thread",
+            "initial-exec.outer-execveat.glibc.current-thread",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rows = {}
+            evidence_paths = {}
+            for row_id in row_ids:
+                row_root = root / row_id
+                row_root.mkdir()
+                for name in checker.OUTER_ACCEPTED_ARTIFACT_NAMES:
+                    content = b"TLS:43\n" if name.endswith(".stdout") else f"{row_id}:{name}\n".encode()
+                    (row_root / name).write_bytes(content)
+                nested_manifest = row_root / "children/protected/real-sample.protected/SHA256SUMS"
+                nested_manifest.parent.mkdir(parents=True)
+                nested_manifest.write_text("nested manifest\n")
+                manifest_entries = []
+                for path in sorted(path for path in row_root.rglob("*") if path.is_file()):
+                    if path == row_root / "SHA256SUMS":
+                        continue
+                    manifest_entries.append(
+                        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(row_root).as_posix()}"
+                    )
+                (row_root / "SHA256SUMS").write_text("\n".join(manifest_entries) + "\n")
+                rows[row_id] = {"rowId": row_id}
+                evidence_paths[row_id] = [
+                    root / row_id / name for name in checker.OUTER_ACCEPTED_ARTIFACT_NAMES
+                ] + [root / row_id / "SHA256SUMS", nested_manifest]
+
+            genuine = checker.check_outer_accepted_evidence_paths(
+                root, rows[row_ids[0]], evidence_paths[row_ids[0]],
+            )
+            self.assertEqual(genuine["outer-target.stdout"].read_bytes(), b"TLS:43\n")
+            self.assertEqual(genuine["outer-target.stdout"].parent, root / row_ids[0])
+
+            borrowed = list(evidence_paths[row_ids[0]])
+            borrowed_index = next(i for i, path in enumerate(borrowed) if path.name == "outer-target.stdout")
+            borrowed[borrowed_index] = root / row_ids[1] / "outer-target.stdout"
+            self.assertEqual(
+                borrowed[borrowed_index].read_bytes(),
+                evidence_paths[row_ids[0]][borrowed_index].read_bytes(),
+            )
+            with self.assertRaisesRegex(SystemExit, "outer-target.stdout is not bound to its row-local path"):
+                checker.check_outer_accepted_evidence_paths(root, rows[row_ids[0]], borrowed)
+            duplicate = list(evidence_paths[row_ids[0]]) + [root / row_ids[1] / "outer-target.stdout"]
+            with self.assertRaisesRegex(
+                SystemExit,
+                "consumed outer artifact outer-target.stdout has 2 copies",
+            ):
+                checker.check_outer_accepted_evidence_paths(root, rows[row_ids[0]], duplicate)
+
     def test_protection_tls_ci_installs_bubblewrap_before_the_outer_matrix(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         install = "Install bubblewrap for outer TLS preflight"
@@ -1329,6 +1383,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 mock.patch.object(checker, "check_profile_inapplicability"),
                 mock.patch.object(checker, "check_outer_native_preflight"),
                 mock.patch.object(checker, "check_pt_tls"),
+                mock.patch.object(checker, "check_closed_manifest"),
                 mock.patch.object(
                     checker,
                     "check_outer_behavioral_oracle",

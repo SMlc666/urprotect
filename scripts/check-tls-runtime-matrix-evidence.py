@@ -47,6 +47,15 @@ OUTER_SOURCE_FIXTURES = {
     "tlsdesc": "native/urprotect-runtime/build/tls-outer-tlsdesc-fixture",
 }
 OUTER_PATH_FIXTURE = "native/urprotect-runtime/build/libtls-outer-path-provider.so"
+OUTER_ACCEPTED_ARTIFACT_NAMES = frozenset({
+    "source-image.bin", "protected-image.bin", "native-image.bin", "pt-tls-template.bin",
+    "path-provider.so", "outer-profile-invocation.json", "outer-model.json", "outer-pack.json",
+    "outer-pack-invocation.json", "outer-wrapper.bin", "outer-launcher", "outer-baseline.stdout",
+    "outer-baseline.stderr", "outer-target.stdout", "outer-target.stderr",
+    "outer-baseline-isolation.json", "outer-target-isolation.json", "outer-behavior-comparison.json",
+    "outer-behavioral-oracle.json", "child-checker-results.json", "outer-isolation-probe.json",
+    "outer-isolation-probe.stdout", "outer-isolation-probe.stderr",
+})
 PROMOTED_ROWS = (
     "general-dynamic.host-context-entry.glibc.current-thread",
     "initial-exec.host-context-entry.glibc.current-thread",
@@ -942,6 +951,37 @@ def check_outer_isolation_result(row_id: str, name: str, record: dict[str, Any])
     return record
 
 
+def check_outer_accepted_evidence_paths(
+    root: Path,
+    row: dict[str, Any],
+    evidence_paths: list[Path],
+) -> dict[str, Path]:
+    """Select only unique row-local artifacts and verify the row's closed manifest."""
+    row_id = row["rowId"]
+    selected: dict[str, Path] = {}
+    for name in sorted(OUTER_ACCEPTED_ARTIFACT_NAMES):
+        matches = [path for path in evidence_paths if path.name == name]
+        if len(matches) != 1:
+            fail(f"{row_id}: consumed outer artifact {name} has {len(matches)} copies")
+        relative = matches[0].relative_to(root).as_posix()
+        if relative != f"{row_id}/{name}":
+            fail(f"{row_id}: {name} is not bound to its row-local path")
+        selected[name] = matches[0]
+
+    row_manifest_relative = f"{row_id}/SHA256SUMS"
+    row_manifests = [
+        path for path in evidence_paths
+        if path.relative_to(root).as_posix() == row_manifest_relative
+    ]
+    if len(row_manifests) != 1:
+        fail(f"{row_id}: outer evidence must select exactly its top-level SHA256SUMS")
+    row_root = root / row_id
+    if row_root.is_symlink() or not row_root.is_dir():
+        fail(f"{row_id}: outer evidence row root is missing or unsafe")
+    check_closed_manifest(row_root)
+    return selected
+
+
 def check_outer_behavioral_oracle(
     root: Path,
     row: dict[str, Any],
@@ -955,17 +995,7 @@ def check_outer_behavioral_oracle(
         if handoff.get("stage") == "host-context-handoff":
             fail(f"{row_id}: HostContext handoff cannot serve as an outer-execveat result")
 
-    required = {
-        "source-image.bin", "protected-image.bin", "native-image.bin", "path-provider.so",
-        "outer-profile-invocation.json",
-        "outer-model.json", "outer-pack.json", "outer-pack-invocation.json", "outer-wrapper.bin",
-        "outer-launcher", "outer-baseline.stdout", "outer-baseline.stderr",
-        "outer-target.stdout", "outer-target.stderr", "outer-baseline-isolation.json",
-        "outer-target-isolation.json", "outer-behavior-comparison.json",
-        "outer-behavioral-oracle.json", "child-checker-results.json",
-        "outer-isolation-probe.json", "outer-isolation-probe.stdout", "outer-isolation-probe.stderr",
-    }
-    missing = sorted(required - set(by_name))
+    missing = sorted(OUTER_ACCEPTED_ARTIFACT_NAMES - set(by_name))
     if missing:
         fail(f"{row_id}: outer-execveat evidence is missing: {missing}")
     check_outer_profile_invocation(root, row, by_name)
@@ -1498,7 +1528,8 @@ def check_row(
         expected_zero_fill = "not-run" if row["ptTls"]["zeroFillSize"] > 0 else "not-applicable"
         if row["zeroFill"] != expected_zero_fill:
             fail(f"{row_id}: outer zero-fill status overstates observations of uninitialized TLS storage")
-        check_outer_behavioral_oracle(root, row, by_name)
+        outer_by_name = check_outer_accepted_evidence_paths(root, row, evidence_paths)
+        check_outer_behavioral_oracle(root, row, outer_by_name)
         if row["publicationResult"] != "published" or row["rollbackResult"] != "not-applicable":
             fail(f"{row_id}: accepted outer row has invalid publication/rollback")
         if row["firstFailureStage"] is not None:
