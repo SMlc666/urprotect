@@ -173,7 +173,7 @@ internal static partial class ElfFixture
         return bytes;
     }
 
-    public static byte[] TlsLocalExecFunctionPie()
+    public static byte[] TlsLocalExecFunctionPie(string functionName = "tls_fixture")
     {
         var bytes = TlsStaticRelocationPie();
         Array.Resize(ref bytes, 0x700);
@@ -196,7 +196,8 @@ internal static partial class ElfFixture
             0x1000);
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (4 * ElfConstants.SectionHeaderSize64) + 32, codeSize);
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (1 * ElfConstants.SectionHeaderSize64) + 24, stringTableOffset);
-        WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (1 * ElfConstants.SectionHeaderSize64) + 32, 23);
+        var stringTable = Encoding.ASCII.GetBytes($"\0tls_value\0{functionName}\0");
+        WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (1 * ElfConstants.SectionHeaderSize64) + 32, (ulong)stringTable.Length);
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (2 * ElfConstants.SectionHeaderSize64) + 24, symbolTableOffset);
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (2 * ElfConstants.SectionHeaderSize64) + 32, 3 * ElfConstants.SymbolEntrySize64);
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (5 * ElfConstants.SectionHeaderSize64) + 24, relocationTableOffset);
@@ -211,7 +212,7 @@ internal static partial class ElfFixture
             4);
         WriteUInt64(bytes.AsSpan(), symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 8, 0x1200);
         WriteUInt64(bytes.AsSpan(), symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16, codeSize);
-        "\0tls_value\0tls_fixture\0"u8.CopyTo(bytes.AsSpan(stringTableOffset));
+        stringTable.CopyTo(bytes.AsSpan(stringTableOffset));
 
         WriteUInt64(bytes.AsSpan(), relocationTableOffset, 0x1204);
         WriteUInt64(bytes.AsSpan(), relocationTableOffset + 8, (1UL << 32) | ElfConstants.RArm64TlsLeAddTprelHi12);

@@ -69,6 +69,10 @@ elif [[ -n "$real_sample_function_id" || -n "$runtime_root_arg" || -n "$baseline
   echo "real-sample rehydration flags require --real-sample-input" >&2
   exit 2
 fi
+isolation_checker_mode_args=()
+if [[ -n "$real_sample_input" ]]; then
+  isolation_checker_mode_args+=(--require-isolation-mode root)
+fi
 if [[ "$unit_set" -eq 0 ]]; then
   if [[ "$profile" == 'host-context-entry' ]]; then
     unit='compat.protection-host-context-fixture.glibc.host-context-entry'
@@ -115,6 +119,28 @@ handoff_path="$artifact_root/handoff.json"
 target_loader_path="$artifact_root/target-loader.json"
 behavior_path="$artifact_root/behavioral-oracle.json"
 producer_parent="$(dirname "$artifact_root")"
+
+retain_isolation_helper_diagnostic() {
+  local side="$1"
+  local result_path="$2"
+  local wrapper_stdout_path="$3"
+  local wrapper_stderr_path="$4"
+  local isolation_stdout_path="$5"
+  local isolation_stderr_path="$6"
+  python3 "$repo_root/scripts/rehydration-isolation-diagnostics.py" \
+    --root "$artifact_root" --side "$side" --result "$result_path" \
+    --wrapper-stdout "$wrapper_stdout_path" --wrapper-stderr "$wrapper_stderr_path" \
+    --isolation-stdout "$isolation_stdout_path" --isolation-stderr "$isolation_stderr_path"
+}
+
+close_manifest() {
+  (
+    cd "$artifact_root"
+    find . -type f ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.tmp' -printf '%P\n' \
+      | LC_ALL=C sort \
+      | while IFS= read -r path; do sha256sum "$path"; done
+  ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
+}
 
 real_sample_sanitize() {
   [[ -n "$real_sample_input" ]] || return 0
@@ -165,6 +191,24 @@ else
 fi
 producer_runner_status=$?
 set -e
+isolation_dropper=''
+if [[ -n "$real_sample_input" ]]; then
+  isolation_dropper_source="$repo_root/scripts/isolation-dropper.c"
+  isolation_dropper_dir="$work_root/isolation-dropper"
+  isolation_dropper="$isolation_dropper_dir/urp-dropper"
+  mkdir -p "$isolation_dropper_dir"
+  chmod 711 "$work_root"
+  chmod 755 "$isolation_dropper_dir"
+  if ! command -v musl-gcc >/dev/null 2>&1; then
+    echo 'real-sample rehydration requires musl-gcc for the launch-boundary dropper' >&2
+    exit 2
+  fi
+  if ! musl-gcc -static -O2 -s "$isolation_dropper_source" -o "$isolation_dropper"; then
+    echo 'could not build the real-sample launch-boundary dropper' >&2
+    exit 2
+  fi
+  chmod 755 "$isolation_dropper"
+fi
 rm -f -- "$native_path" "$native_role_path" "$rehydration_path" "$handoff_path" \
   "$target_loader_path" "$behavior_path" "$artifact_root/behavior-comparison.json" \
   "$artifact_root/baseline.stdout" "$artifact_root/baseline.stderr" "$artifact_root/baseline.status" \
@@ -192,7 +236,7 @@ document = {
     "architecture": platform.machine(),
     "kernel": platform.release(),
     "pageSize": os.sysconf("SC_PAGESIZE"),
-    "strictLoader": "kernel.execveat-at-empty-path",
+    "strictLoader": "kernel.execveat-at-empty-path-with-descriptor-derived-proc-self-fd-eacces-fallback",
 }
 pathlib.Path(path).write_text(json.dumps(document, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
@@ -295,14 +339,6 @@ if not (root / "benchmark.json").is_file():
     "maxRssBytes": None, "targetStatus": None, "firstFailureStage": stage,
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
-}
-close_manifest() {
-  (
-    cd "$artifact_root"
-    find . -type f ! -name 'SHA256SUMS' ! -name 'SHA256SUMS.tmp' -printf '%P\n' \
-      | LC_ALL=C sort \
-      | while IFS= read -r path; do sha256sum "$path"; done
-  ) >"$artifact_root/SHA256SUMS.tmp" && mv -f "$artifact_root/SHA256SUMS.tmp" "$artifact_root/SHA256SUMS"
 }
 write_real_sample_replay() {
   local path="$1" command_id="$2" argv_json="$3" status="$4" stdout_file="$5" stderr_file="$6"
@@ -456,7 +492,7 @@ if [[ -n "$failure_stage" ]]; then
   : >"$artifact_root/rehydration-run.stdout"
   close_manifest
   set +e
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure >/dev/null
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure "${isolation_checker_mode_args[@]}" >/dev/null
   strict_checker_status=$?
   set -e
   if [[ -n "$real_sample_input" ]]; then
@@ -464,7 +500,8 @@ if [[ -n "$failure_stage" ]]; then
     set +e
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256" >/dev/null
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}" >/dev/null
     sanitized_checker_status=$?
     set -e
     if [[ "$strict_checker_status" -ne 0 || "$sanitized_checker_status" -ne 0 ]]; then
@@ -563,15 +600,69 @@ for item in value:
 PY_BASELINE_ARGV
   mapfile -d '' -t baseline_argv <"$work_root/baseline-argv.nul"
   [[ "${#baseline_argv[@]}" -gt 0 && "${#baseline_argv[@]}" -le 32 ]] || { echo "baseline command JSON produced an invalid argv" >&2; exit 2; }
+  baseline_argv0="${baseline_argv[0]}"
+  baseline_exec_argv=("${baseline_argv[@]}")
+  baseline_runtime_root=''
+  baseline_runtime_container='/tmp/urp-baseline-runtime'
+  baseline_runtime_bind_args=()
+  baseline_library_path_args=()
+  if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then
+    baseline_runtime_root="$work_root/baseline-runtime"
+    baseline_runtime_bind_args=(--read-bind "$baseline_runtime_root" "$baseline_runtime_container")
+    baseline_library_path_args=(--library-path-dir "$baseline_runtime_container")
+    baseline_runtime_source="$baseline_runtime_root/source-image"
+    mkdir -m 0755 "$baseline_runtime_root"
+    cp -- "$source_path" "$baseline_runtime_source"
+    chmod 0755 "$baseline_runtime_source"
+    if [[ "$(sha256_file "$baseline_runtime_source")" != "$source_hash" || "$source_hash" != "$expected_source_sha256" ]]; then
+      echo 'read-only baseline runtime source does not match the protected-image source binding' >&2
+      exit 2
+    fi
+    baseline_runtime_provider="$(dirname "$real_sample_input")/libtls-outer-path-provider.so"
+    if [[ -e "$baseline_runtime_provider" || -L "$baseline_runtime_provider" ]]; then
+      [[ -f "$baseline_runtime_provider" && ! -L "$baseline_runtime_provider" ]] || {
+        echo 'real-sample TLS path provider is not a regular file' >&2
+        exit 2
+      }
+      cp -- "$baseline_runtime_provider" "$baseline_runtime_root/libtls-outer-path-provider.so"
+      chmod 0644 "$baseline_runtime_root/libtls-outer-path-provider.so"
+    fi
+    chmod 0755 "$baseline_runtime_root"
+    python3 - "$artifact_root/baseline-runtime.json" "$source_hash" "$baseline_runtime_container" "$baseline_runtime_root" <<'PY_BASELINE_RUNTIME'
+import hashlib
+import json
+import pathlib
+import sys
+record_path, source_hash, container_path, runtime_root = sys.argv[1:]
+root = pathlib.Path(runtime_root)
+provider = root / "libtls-outer-path-provider.so"
+record = {
+    "schemaVersion": 1,
+    "kind": "rehydration-baseline-read-only-runtime-bind",
+    "sourceSha256": source_hash,
+    "sourcePath": container_path + "/source-image",
+    "providerSha256": hashlib.sha256(provider.read_bytes()).hexdigest() if provider.is_file() else None,
+    "providerPath": container_path + "/libtls-outer-path-provider.so" if provider.is_file() else None,
+    "readOnly": True,
+    "originalArgv0Preserved": True,
+}
+pathlib.Path(record_path).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_BASELINE_RUNTIME
+    baseline_exec_argv[0]="$baseline_runtime_container/source-image"
+  fi
   : > "$artifact_root/baseline.stdout"
   : > "$artifact_root/baseline.stderr"
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+    --mode auto --require-mode root \
     --rootfs "$runtime_root_arg" \
+    "${baseline_runtime_bind_args[@]}" \
+    "${baseline_library_path_args[@]}" \
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
-    -- "${baseline_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
+    --dropper "$isolation_dropper" --argv0 "$baseline_argv0" \
+    -- "${baseline_exec_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
   baseline_helper_return=$?
   set -e
   if [[ -s "$work_root/baseline-result.json" ]]; then
@@ -591,6 +682,9 @@ PY_BASELINE_STATUS
   cp "$work_root/baseline.stderr" "$artifact_root/baseline.stderr" 2>/dev/null || : >"$artifact_root/baseline.stderr"
   if [[ "$baseline_helper_return" -ne 0 && ! -s "$work_root/baseline-result.json" ]]; then
     baseline_status=125
+  fi
+  if [[ -f "$work_root/baseline-result.json" && ! -L "$work_root/baseline-result.json" ]]; then
+    cp -- "$work_root/baseline-result.json" "$artifact_root/baseline-isolation-result.json"
   fi
   python3 - "$work_root/baseline-result.json" "$artifact_root/baseline-isolation.json" \
     "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr" <<'PY_BASELINE_RECORD'
@@ -613,6 +707,7 @@ if type(target_signal) is not int or target_signal <= 0:
     target_signal = None
 pathlib.Path(record_path).write_text(json.dumps({
     "schemaVersion": 1,
+    "modeSelection": result.get("modeSelection"),
     "helperStatus": result.get("helperStatus") if type(result.get("helperStatus")) is int else None,
     "targetStatus": result.get("targetStatus") if type(result.get("targetStatus")) is int else None,
     "targetSignal": target_signal,
@@ -621,6 +716,17 @@ pathlib.Path(record_path).write_text(json.dumps({
     "stderrSha256": digest(stderr_path),
 }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY_BASELINE_RECORD
+  if baseline_isolation_diagnostic="$(retain_isolation_helper_diagnostic \
+    baseline "$work_root/baseline-result.json" \
+    "$work_root/baseline-helper.stdout" "$work_root/baseline-helper.stderr" \
+    "$work_root/baseline.stdout" "$work_root/baseline.stderr" 2>/dev/null)"; then
+    if [[ -n "$baseline_isolation_diagnostic" ]]; then
+      printf '%s\n' "$baseline_isolation_diagnostic" >&2
+    fi
+  else
+    baseline_isolation_diagnostic='could not retain baseline isolation helper diagnostics'
+    printf '%s\n' "$baseline_isolation_diagnostic" >&2
+  fi
   write_real_sample_replay "$artifact_root/baseline-command.json" \
     real-sample.baseline-isolation '["real-sample.baseline-isolation","<LOCKED-ARGV>"]' \
     "$baseline_status" "$work_root/baseline.stdout" "$work_root/baseline.stderr"
@@ -665,34 +771,66 @@ else
   else
     if [[ -n "$real_sample_input" ]]; then
       target_evidence_root="$work_root/target-evidence"
-      target_runtime_bin="/opt/urprotect-e2e/${unit}"
-      mkdir -p "$target_evidence_root" "$runtime_root_arg${target_runtime_bin}"
-      cp --preserve=mode "$native_helper" "$runtime_root_arg${target_runtime_bin}/native-image-handoff"
-      cp --preserve=mode "$native_path" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
-      chmod 0755 "$runtime_root_arg${target_runtime_bin}/native-image-handoff" "$runtime_root_arg${target_runtime_bin}/native-image.bin"
+      target_runtime_host="$target_evidence_root/$unit"
+      target_runtime_bin="/tmp/urprotect-evidence/${unit}"
+      mkdir -p "$target_runtime_host"
+      chmod 0733 "$target_evidence_root"
+      cp --preserve=mode "$native_helper" "$target_runtime_host/native-image-handoff"
+      cp --preserve=mode "$native_path" "$target_runtime_host/native-image.bin"
+      chmod 0755 "$target_runtime_host/native-image-handoff" "$target_runtime_host/native-image.bin"
       set +e
       python3 "$repo_root/scripts/run-isolated-real-sample.py" \
+        --mode auto --require-mode root \
         --rootfs "$runtime_root_arg" \
-        --write-bind "$target_evidence_root" /evidence \
+        --write-bind "$target_evidence_root" /tmp/urprotect-evidence \
+        "${baseline_runtime_bind_args[@]}" \
+        "${baseline_library_path_args[@]}" \
         --stdout "$work_root/handoff-isolation.stdout" \
         --stderr "$work_root/handoff-isolation.stderr" \
         --result-json "$work_root/handoff-isolation-result.json" \
         --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
+        --dropper "$isolation_dropper" \
         -- "$target_runtime_bin/native-image-handoff" \
         "$target_runtime_bin/native-image.bin" "$(sha256_file "$native_path")" "$(sha256_file "$rehydration_path")" \
-        /evidence/handoff.json /evidence/target.stdout /evidence/target.stderr 1048576 \
+        /tmp/urprotect-evidence/handoff.json /tmp/urprotect-evidence/target.stdout /tmp/urprotect-evidence/target.stderr 1048576 \
         -- "${baseline_argv[@]}" >"$work_root/handoff.stdout" 2>"$work_root/handoff.stderr"
       helper_status=$?
       set -e
+      if [[ -f "$work_root/handoff-isolation-result.json" && ! -L "$work_root/handoff-isolation-result.json" ]]; then
+        cp -- "$work_root/handoff-isolation-result.json" "$artifact_root/handoff-isolation.json"
+      fi
+      if handoff_isolation_diagnostic="$(retain_isolation_helper_diagnostic \
+        handoff "$work_root/handoff-isolation-result.json" \
+        "$work_root/handoff.stdout" "$work_root/handoff.stderr" \
+        "$work_root/handoff-isolation.stdout" "$work_root/handoff-isolation.stderr" 2>/dev/null)"; then
+        if [[ -n "$handoff_isolation_diagnostic" ]]; then
+          printf '%s\n' "$handoff_isolation_diagnostic" >&2
+        fi
+      else
+        handoff_isolation_diagnostic='could not retain handoff isolation helper diagnostics'
+        printf '%s\n' "$handoff_isolation_diagnostic" >&2
+      fi
+      handoff_evidence_reclaim_status=0
+      python3 "$repo_root/scripts/reclaim-root-isolated-evidence.py" \
+        --root "$target_evidence_root" --child-uid 65534 --child-gid 65534 \
+        >"$work_root/handoff-evidence-reclaim.stdout" 2>"$work_root/handoff-evidence-reclaim.stderr" \
+        || handoff_evidence_reclaim_status=$?
+      if [[ "$handoff_evidence_reclaim_status" -ne 0 ]]; then
+        handoff_isolation_diagnostic='root-mode handoff evidence ownership validation failed'
+        printf '%s\n' "$handoff_isolation_diagnostic" >&2
+        cat "$work_root/handoff-evidence-reclaim.stderr" >&2
+      fi
       write_real_sample_replay "$artifact_root/handoff-command.json" \
         real-sample.native-image-handoff \
         '["native-image-handoff","<NATIVE-IMAGE>","<LOCKED-ARGV>"]' \
         "$helper_status" "$work_root/handoff.stdout" "$work_root/handoff.stderr"
-      for evidence_name in handoff.json target.stdout target.stderr; do
-        if [[ -f "$target_evidence_root/$evidence_name" ]]; then
-          cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
-        fi
-      done
+      if [[ "$handoff_evidence_reclaim_status" -eq 0 ]]; then
+        for evidence_name in handoff.json target.stdout target.stderr; do
+          if [[ -f "$target_evidence_root/$evidence_name" ]]; then
+            cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
+          fi
+        done
+      fi
       [[ -f "$artifact_root/handoff.stdout" ]] || : > "$artifact_root/handoff.stdout"
       [[ -f "$artifact_root/handoff.stderr" ]] || : > "$artifact_root/handoff.stderr"
     else
@@ -706,7 +844,11 @@ else
     fi
     if [[ "$helper_status" -ne 0 || ! -s "$handoff_path" ]]; then
       failure_stage='native-handoff'
-      failure_reason="native handoff helper returned status ${helper_status}"
+      if [[ -n "${handoff_isolation_diagnostic:-}" ]]; then
+        failure_reason="$handoff_isolation_diagnostic"
+      else
+        failure_reason="native handoff helper returned status ${helper_status}"
+      fi
       if [[ ! -s "$handoff_path" ]]; then
         write_failure_records "$failure_stage" "$failure_reason"
       fi
@@ -768,9 +910,10 @@ native = root / "native-image.bin"
 handoff_path = root / "handoff.json"
 image_hash = hashlib.sha256(native.read_bytes()).hexdigest() if native.is_file() else None
 handoff_hash = hashlib.sha256(handoff_path.read_bytes()).hexdigest() if handoff_path.is_file() else None
+handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
 (root / "target-loader.json").write_text(json.dumps({
     "schemaVersion": 1, "stage": "target-loader", "status": "not-run",
-    "loaderId": "kernel.execveat-at-empty-path", "nativeImageSha256": image_hash,
+    "loaderId": handoff.get("loaderId", "kernel.execveat-at-empty-path"), "nativeImageSha256": image_hash,
     "evidenceSha256": handoff_hash, "handoffRecordSha256": handoff_hash,
     "targetStatus": None, "targetSignal": None, "firstFailureStage": first_failure,
 }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
@@ -803,7 +946,7 @@ stage = {
     "schemaVersion": 1,
     "stage": "target-loader",
     "status": "passed" if passed else "failed",
-    "loaderId": "kernel.execveat-at-empty-path",
+    "loaderId": handoff.get("loaderId"),
     "nativeImageSha256": image_hash,
     "evidenceSha256": handoff_hash,
     "handoffRecordSha256": handoff_hash,
@@ -929,10 +1072,10 @@ fi
 close_manifest
 set +e
 if [[ -n "$failure_stage" ]]; then
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure "${isolation_checker_mode_args[@]}"
   checker_status=$?
 else
-  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit"
+  python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" --tier "$tier" --runtime "$runtime" --unit "$unit" "${isolation_checker_mode_args[@]}"
   checker_status=$?
 fi
 strict_checker_status=$checker_status
@@ -941,11 +1084,13 @@ if [[ -n "$real_sample_input" ]]; then
   if [[ -n "$failure_stage" ]]; then
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" --expect-failure \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}"
   else
     python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
       --tier "$tier" --runtime "$runtime" --unit "$unit" \
-      --sanitized-real-sample --source-sha256 "$expected_source_sha256"
+      --sanitized-real-sample --source-sha256 "$expected_source_sha256" \
+      "${isolation_checker_mode_args[@]}"
   fi
   sanitized_checker_status=$?
   set -e

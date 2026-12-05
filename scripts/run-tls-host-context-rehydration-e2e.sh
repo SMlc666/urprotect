@@ -39,11 +39,12 @@ case "$runtime" in glibc) ;; *) echo "TLS transformed HostContext evidence requi
 case "$profile" in host-context-entry) ;; *) echo "TLS transformed evidence requires explicit profile host-context-entry" >&2; exit 2 ;; esac
 case "$lifecycle" in current-thread) ;; *) echo "TLS transformed evidence requires explicit lifecycle current-thread" >&2; exit 2 ;; esac
 case "$model" in
+  local-exec) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsle-fixture ;;
   initial-exec) selector_table=symtab; selector_name=urp_tls_read; expected_producer=gcc-c-tls-initial-exec ;;
   local-dynamic) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsld-fixture ;;
   general-dynamic) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsgd-fixture ;;
   tlsdesc) selector_table=dynsym; selector_name=urp_entry; expected_producer=gcc-aarch64-tlsdesc-fixture ;;
-  *) echo "TLS transformed evidence requires one of the four promoted models" >&2; exit 2 ;;
+  *) echo "TLS transformed evidence requires a registered glibc current-thread model" >&2; exit 2 ;;
 esac
 [[ "$producer_id" == "$expected_producer" ]] || { echo "producer ID does not belong to TLS model $model" >&2; exit 2; }
 [[ "$expected_entry_status" == 43 ]] || { echo "TLS row expected entry status must be 43" >&2; exit 2; }
@@ -86,6 +87,10 @@ expected_function_id="$selector_table:${selector_indices[0]}"
 
 artifact_parent="${TLS_EVIDENCE_ARTIFACT_ROOT:-${PROTECTED_IMAGE_ARTIFACT_ROOT:-$repo_root/.artifacts/protected-image/tls}}"
 artifact_parent="$(realpath -m -- "$artifact_parent")"
+mkdir -p "$artifact_parent/$unit"
+runner_capture="$(mktemp -d "${TMPDIR:-/tmp}/tls-hctx-runner.XXXXXX")"
+trap 'rm -rf -- "$runner_capture"' EXIT
+set +e
 PROTECTED_IMAGE_ARTIFACT_ROOT="$artifact_parent/$unit" \
   "$repo_root/scripts/run-host-context-rehydration-e2e.sh" \
   --tier "$tier" \
@@ -94,11 +99,22 @@ PROTECTED_IMAGE_ARTIFACT_ROOT="$artifact_parent/$unit" \
   --source "$source_file" \
   --function-id "$function_id" \
   --entry-status "$expected_entry_status" \
-  --producer-id "$producer_id"
+  --producer-id "$producer_id" \
+  >"$runner_capture/stdout" \
+  2>"$runner_capture/stderr"
+runner_status=$?
+set -e
 
 artifact_root="$artifact_parent/$unit"
+cp -- "$runner_capture/stdout" "$artifact_root/host-context-runner.stdout"
+cp -- "$runner_capture/stderr" "$artifact_root/host-context-runner.stderr"
+printf '%s\n' "$runner_status" > "$artifact_root/host-context-runner.status"
+[[ -s "$artifact_root/stage.json" && -s "$artifact_root/rehydration.json" && -s "$artifact_root/handoff.json" ]] || {
+  cat "$artifact_root/host-context-runner.stderr" >&2
+  exit "$runner_status"
+}
 readelf -hW -lW -rW -sW "$artifact_root/source-image.bin" > "$artifact_root/tls-readelf.txt"
-python3 - "$artifact_root" "$model" "$runtime" "$profile" "$lifecycle" "$unit" "$expected_entry_status" "$repo_root" <<'PY'
+python3 - "$artifact_root" "$model" "$runtime" "$profile" "$lifecycle" "$unit" "$expected_entry_status" "$repo_root" "$runner_status" <<'PY'
 from __future__ import annotations
 
 import hashlib
@@ -114,6 +130,7 @@ root = Path(sys.argv[1]).resolve()
 model, runtime, profile, lifecycle, unit = sys.argv[2:7]
 expected_entry_status = int(sys.argv[7])
 repo_root = Path(sys.argv[8]).resolve()
+runner_status = int(sys.argv[9])
 if not all((model, runtime, profile, lifecycle, unit)):
     raise SystemExit("TLS enrichment requires explicit model/runtime/profile/lifecycle/unit")
 if model not in {"local-exec", "initial-exec", "local-dynamic", "general-dynamic", "tlsdesc"} or runtime != "glibc" or profile != "host-context-entry" or lifecycle != "current-thread":
@@ -181,6 +198,7 @@ stage = json.loads(stage_path.read_text(encoding="utf-8"))
 artifact = root / "protected-image.bin"
 native_image = root / "native-image.bin"
 rehydration = json.loads((root / "rehydration.json").read_text(encoding="utf-8"))
+behavior = json.loads((root / "behavioral-oracle.json").read_text(encoding="utf-8"))
 source_hash = digest(source)
 artifact_hash = digest(artifact)
 native_hash = digest(native_image)
@@ -200,7 +218,7 @@ evidence = {
     "runtime": runtime,
     "lifecycle": lifecycle,
     "expectedEntryStatus": expected_entry_status,
-    "result": "accepted-and-runs",
+    "result": "accepted-and-runs" if behavior.get("status") == "passed" and runner_status == 0 else "runtime-failure",
     "sourcePath": "source-image.bin",
     "sourceSha256": source_hash,
     "transformedPath": "protected-image.bin",
@@ -225,7 +243,7 @@ evidence = {
     "perThread": "observed",
     "zeroFill": "not-run" if memory_size > file_size else "not-applicable",
     "teardown": "observed",
-    "firstFailureStage": None,
+    "firstFailureStage": None if behavior.get("status") == "passed" and runner_status == 0 else behavior.get("firstFailureStage") or "behavioral-oracle",
     "publicationResult": "published",
     "rollbackResult": "not-applicable",
 }
@@ -242,8 +260,48 @@ PY
   cd "$artifact_root"
   find . -type f ! -name 'SHA256SUMS' -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum
 ) > "$artifact_root/SHA256SUMS"
+evidence_result="$(python3 - "$artifact_root/stage.json" <<'PY_RESULT'
+import json,sys
+print(json.load(open(sys.argv[1],encoding="utf-8"))["tlsEvidence"]["result"])
+PY_RESULT
+)"
+checker_work="$(mktemp -d "${TMPDIR:-/tmp}/tls-hctx-checkers.XXXXXX")"
+set +e
 python3 "$repo_root/scripts/check-protected-image-evidence.py" "$artifact_root" \
-  --tier "$tier" --runtime glibc --unit "$unit"
+  --tier "$tier" --runtime glibc --unit "$unit" \
+  >"$checker_work/protected.stdout" 2>"$checker_work/protected.stderr"
+protected_checker_status=$?
 python3 "$repo_root/scripts/check-rehydration-evidence.py" "$artifact_root" \
-  --tier "$tier" --runtime glibc --unit "$unit"
+  --tier "$tier" --runtime glibc --unit "$unit" \
+  >"$checker_work/rehydration.stdout" 2>"$checker_work/rehydration.stderr"
+rehydration_checker_status=$?
+set -e
+python3 - "$artifact_root/independent-checker-results.json" "$runner_status" "$protected_checker_status" "$rehydration_checker_status" "$checker_work" <<'PY_CHECKERS'
+import json,pathlib,sys
+path,runner,protected,rehydration,work=sys.argv[1:]
+work=pathlib.Path(work)
+def text(name):
+ value=(work/name).read_text(encoding="utf-8",errors="replace")
+ if len(value.encode())>16384: raise SystemExit("independent checker output exceeds the retained bound")
+ return value
+pathlib.Path(path).write_text(json.dumps({
+  "schemaVersion":1,"runnerStatus":int(runner),
+  "protectedImageCheckerStatus":int(protected),
+  "rehydrationCheckerStatus":int(rehydration),
+  "protectedImageCheckerStdout":text("protected.stdout"),
+  "protectedImageCheckerStderr":text("protected.stderr"),
+  "rehydrationCheckerStdout":text("rehydration.stdout"),
+  "rehydrationCheckerStderr":text("rehydration.stderr"),
+},indent=2,sort_keys=True)+"\n",encoding="utf-8")
+PY_CHECKERS
+rm -rf -- "$checker_work"
+(
+  cd "$artifact_root"
+  find . -type f ! -name 'SHA256SUMS' -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum
+) > "$artifact_root/SHA256SUMS"
+if [[ "$evidence_result" == runtime-failure || "$runner_status" -ne 0 ]]; then
+  echo "HostContext TLS runtime failure retained for $unit (runner=$runner_status, protected-checker=$protected_checker_status, rehydration-checker=$rehydration_checker_status)" >&2
+  exit 1
+fi
+[[ "$protected_checker_status" -eq 0 && "$rehydration_checker_status" -eq 0 ]] || exit 1
 printf 'TLS transformed HostContext evidence: PASS (model %s, entry status %s)\n' "$model" "$expected_entry_status"

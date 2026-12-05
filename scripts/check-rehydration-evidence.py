@@ -15,6 +15,16 @@ sys.dont_write_bytecode = True
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from real_sample_schema import (
+    ISOLATION_ENVIRONMENT_STATUS,
+    ISOLATION_PROTOCOL_VERSION,
+    validate_isolation_mode_selection,
+    validate_isolation_result,
+)
+
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
 MAX_FILES = 1000
 MAX_DIRECTORIES = 512  # Includes the evidence root.
@@ -444,6 +454,274 @@ def check_closed_manifest(root: Path) -> dict[str, str]:
         fail(f"SHA256SUMS is not closed (missing={sorted(files - set(entries))}, extra={sorted(set(entries) - files)})")
     snapshot.verify_unchanged()
     return entries
+
+
+def check_isolation_helper_diagnostics(root: Path) -> None:
+    """Validate helper-environment records without treating target output as safe."""
+    outcomes = {"helper-environment", "helper-protocol", "helper-timeout"}
+    for side in ("baseline", "handoff"):
+        stem = f"{side}-isolation"
+        record_path = root / f"{stem}-diagnostic.json"
+        companion_paths = (
+            root / f"{stem}-result.json",
+            root / f"{stem}-helper.stdout",
+            root / f"{stem}-helper.stderr",
+            root / f"{stem}.stdout",
+            root / f"{stem}.stderr",
+        )
+        if record_path.is_symlink():
+            fail(f"{side} isolation diagnostic must not be a symlink")
+        if not record_path.exists():
+            # A successful baseline run retains its protocol-v2 helper result
+            # so the schema-v1 summary can be bound to the selected mode. That
+            # normal result is not a helper-failure diagnostic sidecar.
+            diagnostic_companions = companion_paths[1:] if side == "baseline" else companion_paths
+            if any(path.exists() or path.is_symlink() for path in diagnostic_companions):
+                fail(f"{side} isolation diagnostic has orphaned retained files")
+            if side == "baseline" and (companion_paths[0].exists() or companion_paths[0].is_symlink()):
+                baseline_result = read_json(require_file(root, f"{stem}-result.json"))
+                baseline_errors = validate_isolation_result(baseline_result)
+                if baseline_errors:
+                    fail("baseline isolation helper result is invalid: " + "; ".join(baseline_errors))
+                if (
+                    baseline_result.get("producer") != "run-isolated-real-sample.py"
+                    or baseline_result.get("modeSelection", {}).get("requestedMode") != "auto"
+                    or baseline_result.get("attempted") is not True
+                    or baseline_result.get("readinessSeen") is not True
+                    or baseline_result.get("outcome") != "target-exit"
+                    or baseline_result.get("helperStatus") is not None
+                    or type(baseline_result.get("targetStatus")) is not int
+                ):
+                    fail("baseline isolation result without a diagnostic does not prove a completed target observation")
+            continue
+
+        record = read_json(record_path)
+        expected_fields = {
+            "schemaVersion", "kind", "side", "outcome", "attempted",
+            "helperStatus", "targetStatus", "modeSelection", "resultPath", "resultSha256",
+            "helperStdoutPath", "helperStdoutSha256", "helperStderrPath",
+            "helperStderrSha256", "isolationStdoutPath", "isolationStdoutSha256",
+            "isolationStderrPath", "isolationStderrSha256",
+        }
+        if set(record) != expected_fields:
+            fail(f"{side} isolation diagnostic fields are unsupported")
+        if (
+            record.get("schemaVersion") != 1
+            or record.get("kind") != "rehydration-isolation-helper-diagnostic"
+            or record.get("side") != side
+            or record.get("outcome") not in outcomes
+            or record.get("attempted") is not False
+            or record.get("targetStatus") is not None
+        ):
+            fail(f"{side} isolation diagnostic does not prove a pre-launch helper failure")
+        helper_status = record.get("helperStatus")
+        if record["outcome"] in {"helper-environment", "helper-timeout"}:
+            expected_status = 125 if record["outcome"] == "helper-environment" else 124
+            if type(helper_status) is not int or helper_status != expected_status:
+                fail(f"{side} isolation diagnostic status does not match its outcome")
+        elif helper_status is not None:
+            fail(f"{side} helper-protocol diagnostic must not claim a helper status")
+
+        expected_paths = {
+            "resultPath": f"{stem}-result.json",
+            "helperStdoutPath": f"{stem}-helper.stdout",
+            "helperStderrPath": f"{stem}-helper.stderr",
+            "isolationStdoutPath": f"{stem}.stdout",
+            "isolationStderrPath": f"{stem}.stderr",
+        }
+        for path_field, expected_name in expected_paths.items():
+            if record.get(path_field) != expected_name:
+                fail(f"{side} isolation diagnostic {path_field} is not the exact retained path")
+        result_path, stdout_path, stderr_path, isolation_stdout_path, isolation_stderr_path = companion_paths
+        if any(path.is_symlink() or not path.is_file() for path in companion_paths):
+            fail(f"{side} isolation diagnostic is missing a retained helper file")
+        result_bytes = read_evidence_file(result_path, 1024 * 1024)
+        try:
+            result = json.loads(result_bytes.decode("utf-8"))
+        except (UnicodeError, json.JSONDecodeError) as error:
+            fail(f"{side} isolation helper result is malformed: {error}")
+        if not isinstance(result, dict):
+            fail(f"{side} isolation helper result is not an object")
+        if set(result) != {
+            "schemaVersion", "producer", "attempted", "helperStatus", "targetStatus",
+            "readinessSeen", "outcome", "modeSelection",
+        }:
+            fail(f"{side} isolation helper result fields are unsupported")
+        protocol_errors = validate_isolation_result(result)
+        if protocol_errors:
+            fail(f"{side} isolation helper result is invalid: {'; '.join(protocol_errors)}")
+        if (
+            result.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
+            or result.get("producer") != "run-isolated-real-sample.py"
+            or result.get("modeSelection", {}).get("requestedMode") != "auto"
+            or result.get("attempted") is not False
+            or result.get("readinessSeen") is not False
+            or result.get("outcome") != record.get("outcome")
+            or result.get("helperStatus") != helper_status
+            or result.get("targetStatus") is not None
+            or result.get("modeSelection") != record.get("modeSelection")
+        ):
+            fail(f"{side} isolation diagnostic differs from the retained helper result")
+        retained = (
+            (result_path, record.get("resultSha256")),
+            (stdout_path, record.get("helperStdoutSha256")),
+            (stderr_path, record.get("helperStderrSha256")),
+            (isolation_stdout_path, record.get("isolationStdoutSha256")),
+            (isolation_stderr_path, record.get("isolationStderrSha256")),
+        )
+        for path, expected_digest in retained:
+            require_digest(expected_digest, f"{side} isolation {path.name} SHA-256")
+            if digest(path) != expected_digest:
+                fail(f"{side} isolation helper diagnostic hash mismatch: {path.name}")
+
+        if side == "baseline":
+            full_result = read_evidence_file(
+                require_file(root, "baseline-isolation-result.json"), 1024 * 1024
+            )
+            if full_result != result_bytes:
+                fail("baseline isolation result differs from its retained helper diagnostic")
+            baseline = read_json(require_file(root, "baseline-isolation.json"))
+            expected_effective_status = helper_status if type(helper_status) is int else 125
+            if (
+                baseline.get("helperStatus") != helper_status
+                or baseline.get("targetStatus") is not None
+                or baseline.get("effectiveStatus") != expected_effective_status
+                or baseline.get("modeSelection") != result.get("modeSelection")
+            ):
+                fail("baseline isolation status differs from its retained helper diagnostic")
+            if (
+                baseline.get("stdoutSha256") != record.get("isolationStdoutSha256")
+                or baseline.get("stderrSha256") != record.get("isolationStderrSha256")
+            ):
+                fail("baseline isolation streams differ from their retained helper diagnostic")
+        else:
+            full_result = read_evidence_file(require_file(root, "handoff-isolation.json"), 1024 * 1024)
+            if full_result != result_bytes:
+                fail("handoff isolation result differs from its retained helper diagnostic")
+            expected_return = {
+                "helper-environment": 125,
+                "helper-timeout": 124,
+                "helper-protocol": 2,
+            }[record["outcome"]]
+            command = read_json(require_file(root, "handoff-command.json"))
+            if (
+                command.get("exitStatus") != expected_return
+                or command.get("stdoutSha256") != record.get("helperStdoutSha256")
+                or command.get("stderrSha256") != record.get("helperStderrSha256")
+            ):
+                fail("handoff command differs from its retained isolation helper diagnostic")
+            handoff = read_json(require_file(root, "handoff.json"))
+            expected_message = (
+                f"run-isolated-real-sample reported {record['outcome']} before target execution "
+                f"(helper status {helper_status}); handoff target was not invoked"
+            )
+            if (
+                handoff.get("stage") != "native-handoff"
+                or handoff.get("status") != "failed"
+                or handoff.get("firstFailureStage") != "native-handoff"
+                or handoff.get("helperStatus") != "not-run"
+                or handoff.get("execveatInvoked") is not False
+                or handoff.get("targetStatus") is not None
+                or handoff.get("diagnostic") != expected_message
+            ):
+                fail("handoff stage diagnostic differs from its retained isolation helper result")
+
+
+def check_isolation_mode_records(
+    root: Path,
+    *,
+    required_mode: str | None = None,
+    expect_failure: bool = False,
+) -> None:
+    """Bind sanitized baseline and handoff mode claims to helper protocol results."""
+    def require_mode(result: dict[str, Any], side: str) -> None:
+        if required_mode is None:
+            return
+        selection = result.get("modeSelection")
+        selected = selection.get("mode") if isinstance(selection, dict) else None
+        requested = selection.get("requestedMode") if isinstance(selection, dict) else None
+        criterion = selection.get("criterion") if isinstance(selection, dict) else None
+        if selected == required_mode and (
+            (requested == "auto" and criterion == "root-capability-probe-passed")
+            or (requested == required_mode and criterion == "explicit-root-policy")
+        ):
+            return
+        if (
+            expect_failure
+            and result.get("attempted") is False
+            and result.get("readinessSeen") is False
+            and result.get("helperStatus") == ISOLATION_ENVIRONMENT_STATUS
+            and result.get("targetStatus") is None
+            and result.get("outcome") == "helper-environment"
+        ):
+            return
+        fail(f"{side} isolation did not use required root mode")
+
+    baseline_result: dict[str, Any] | None = None
+    baseline_record_path = root / "baseline-isolation.json"
+    baseline_result_path = root / "baseline-isolation-result.json"
+    if baseline_record_path.exists() or baseline_record_path.is_symlink() or baseline_result_path.exists() or baseline_result_path.is_symlink():
+        baseline_record = read_json(require_file(root, "baseline-isolation.json"))
+        baseline_result = read_json(require_file(root, "baseline-isolation-result.json"))
+        baseline_errors = validate_isolation_result(baseline_result)
+        if baseline_errors:
+            fail("baseline isolation helper result is invalid: " + "; ".join(baseline_errors))
+        if (
+            baseline_result.get("producer") != "run-isolated-real-sample.py"
+            or baseline_result.get("modeSelection", {}).get("requestedMode") != "auto"
+            or baseline_record.get("modeSelection") != baseline_result.get("modeSelection")
+        ):
+            fail("baseline isolation mode selection differs from its retained helper result")
+        require_mode(baseline_result, "baseline")
+        expected_baseline_status = (
+            baseline_result.get("targetStatus")
+            if type(baseline_result.get("targetStatus")) is int
+            else baseline_result.get("helperStatus")
+            if type(baseline_result.get("helperStatus")) is int
+            else 125
+        )
+        if (
+            type(baseline_record.get("targetStatus")) is not type(baseline_result.get("targetStatus"))
+            or type(baseline_record.get("helperStatus")) is not type(baseline_result.get("helperStatus"))
+            or type(baseline_record.get("effectiveStatus")) is not int
+            or baseline_record.get("targetStatus") != baseline_result.get("targetStatus")
+            or baseline_record.get("helperStatus") != baseline_result.get("helperStatus")
+            or baseline_record.get("effectiveStatus") != expected_baseline_status
+        ):
+            fail("baseline isolation status differs from its retained helper result")
+
+    handoff_result_path = root / "handoff-isolation.json"
+    handoff_command_path = root / "handoff-command.json"
+    if not handoff_result_path.exists() and not handoff_result_path.is_symlink():
+        if handoff_command_path.exists() or handoff_command_path.is_symlink():
+            fail("handoff command lacks its retained isolation mode record")
+        return
+    handoff_result_path = require_file(root, "handoff-isolation.json")
+    handoff_result = read_json(handoff_result_path)
+    handoff_errors = validate_isolation_result(handoff_result)
+    if handoff_errors:
+        fail("handoff isolation helper result is invalid: " + "; ".join(handoff_errors))
+    if (
+        handoff_result.get("producer") != "run-isolated-real-sample.py"
+        or handoff_result.get("modeSelection", {}).get("requestedMode") != "auto"
+    ):
+        fail("handoff isolation result does not retain automatic mode selection")
+    require_mode(handoff_result, "handoff")
+    if (
+        baseline_result is not None
+        and baseline_result.get("modeSelection") != handoff_result.get("modeSelection")
+    ):
+        fail("baseline and handoff isolation mode decisions differ")
+    handoff_status = (
+        handoff_result.get("targetStatus")
+        if type(handoff_result.get("targetStatus")) is int
+        else handoff_result.get("helperStatus")
+        if type(handoff_result.get("helperStatus")) is int
+        else 125
+    )
+    handoff_command = read_json(require_file(root, "handoff-command.json"))
+    if type(handoff_command.get("exitStatus")) is not int or handoff_command.get("exitStatus") != handoff_status:
+        fail("handoff command status differs from its retained isolation helper result")
 
 
 def require_digest(value: Any, label: str, *, optional: bool = False) -> None:
@@ -991,10 +1269,81 @@ def check_handoff(
         except ValueError as error:
             fail(f"native runtime identity invalid: {error}")
         return record, native_hash
-    if record.get("schemaVersion") != 1 or record.get("stage") != "native-handoff":
+    handoff_schema = record.get("schemaVersion")
+    if type(handoff_schema) is not int or handoff_schema not in {1, 2, 3} or record.get("stage") != "native-handoff":
         fail("native handoff record schema or stage is unsupported")
     if record.get("status") not in {"passed", "failed", "not-run"}:
         fail("native handoff record status is unsupported")
+    if handoff_schema in {2, 3}:
+        for field in ("memfdCreateInvoked", "memfdExecFlagRequested", "legacyMemfdFallback", "memfdCreated", "execveatInvoked"):
+            if type(record.get(field)) is not bool:
+                fail(f"native handoff syscall observation {field} is malformed")
+        scope = record.get("memfdNoexecScope")
+        if scope is not None and (type(scope) is not int or scope not in {0, 1, 2}):
+            fail("native handoff memfd noexec scope is malformed")
+        create_errno = record.get("memfdCreateErrno")
+        if record["memfdCreateInvoked"]:
+            if type(create_errno) is not int or not 0 <= create_errno <= 65535:
+                fail("native handoff memfd_create errno is malformed")
+            if record["memfdCreated"] != (create_errno == 0):
+                fail("native handoff memfd_create status differs from its errno")
+            if not record["memfdExecFlagRequested"]:
+                fail("native handoff did not retain its executable memfd request")
+        elif create_errno is not None or record["memfdCreated"] or record["memfdExecFlagRequested"] or record["legacyMemfdFallback"]:
+            fail("native handoff retained memfd_create results without an invocation")
+        exec_errno = record.get("execveatErrno")
+        if record.get("diagnostic") == "ExecveatFailed" and (
+            not record["execveatInvoked"]
+            or type(exec_errno) is not int
+            or exec_errno <= 0
+            or record.get("helperExitCode") != 67
+        ):
+            fail("native handoff execveat failure lacks a retained errno")
+        if record["execveatInvoked"]:
+            if type(exec_errno) is not int or not 0 <= exec_errno <= 65535:
+                fail("native handoff execveat errno is malformed")
+        elif exec_errno is not None:
+            fail("native handoff retained execveat errno without an invocation")
+        if handoff_schema == 3:
+            if record["execveatInvoked"] and (
+                (exec_errno == 0) != (record.get("execveatStatus") == "passed")
+            ):
+                fail("native handoff primary execveat status differs from its errno")
+            fallback_invoked = record.get("execveatFallbackInvoked")
+            fallback_status = record.get("execveatFallbackStatus")
+            fallback_errno = record.get("execveatFallbackErrno")
+            fallback_path = record.get("execveatFallbackPath")
+            fallback_loader = "kernel.execveat-at-empty-path-with-proc-self-fd-fallback"
+            if type(fallback_invoked) is not bool:
+                fail("native handoff fallback invocation flag is malformed")
+            if fallback_invoked:
+                if (
+                    exec_errno != 13
+                    or fallback_status not in {"passed", "failed"}
+                    or type(fallback_errno) is not int
+                    or not 0 <= fallback_errno <= 65535
+                    or not isinstance(fallback_path, str)
+                    or not re.fullmatch(r"/proc/self/fd/[0-9]+", fallback_path)
+                    or record.get("loaderId") != fallback_loader
+                ):
+                    fail("native handoff fallback path must identify the same proc fd after EACCES")
+                if (fallback_status == "passed") != (fallback_errno == 0):
+                    fail("native handoff fallback status differs from its retained errno")
+            elif (
+                fallback_status != "not-run"
+                or fallback_errno is not None
+                or fallback_path is not None
+                or record.get("loaderId") != "kernel.execveat-at-empty-path"
+            ):
+                fail("native handoff without a fallback retains fallback evidence")
+        if record["status"] == "passed":
+            primary_passed = exec_errno == 0
+            fallback_passed = handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed"
+            status_matches_execution = record.get("execveatStatus") == "passed"
+            if handoff_schema == 3 and fallback_passed and exec_errno == 13:
+                status_matches_execution = record.get("execveatStatus") == "failed"
+            if create_errno != 0 or not (primary_passed or fallback_passed) or not status_matches_execution:
+                fail("passing native handoff has inconsistent syscall errno observations")
     if record["status"] == "passed":
         if rehydration.get("status") != "passed" or native_hash is None:
             fail("native handoff passed without a passed Native Image stage")
@@ -1003,7 +1352,10 @@ def check_handoff(
                 fail(f"native handoff is missing {field}")
         if record.get("helperStatus") != "passed" or record.get("helperExitCode") != 0:
             fail("native handoff helper status is not a successful helper result")
-        if record.get("loaderId") != "kernel.execveat-at-empty-path":
+        supported_loaders = {"kernel.execveat-at-empty-path"}
+        if handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed":
+            supported_loaders.add("kernel.execveat-at-empty-path-with-proc-self-fd-fallback")
+        if record.get("loaderId") not in supported_loaders:
             fail("strict native handoff used an unsupported loader boundary")
         if record.get("nativeImageSha256") != native_hash:
             fail("native handoff image hash does not match the Native Image")
@@ -1013,7 +1365,11 @@ def check_handoff(
         for field in ("memfdCreated", "sealsSupported", "sealsApplied", "execveatInvoked"):
             if record.get(field) is not True:
                 fail(f"strict native handoff did not prove {field}")
-        if record.get("fchmodStatus") != "passed" or record.get("fsyncStatus") != "passed" or record.get("execveatStatus") != "passed":
+        primary_execveat_passed = record.get("execveatStatus") == "passed"
+        fallback_execveat_passed = handoff_schema == 3 and record.get("execveatFallbackStatus") == "passed"
+        if record.get("fchmodStatus") != "passed" or record.get("fsyncStatus") != "passed" or not (
+            primary_execveat_passed or fallback_execveat_passed
+        ):
             fail("strict native handoff setup or execveat failed")
         target_status = record.get("targetStatus")
         if not isinstance(target_status, int) or not 0 <= target_status <= 255 or record.get("targetSignal") is not None:
@@ -1072,7 +1428,13 @@ def check_target_loader(
     if record.get("status") == "passed":
         if handoff.get("status") != "passed" or native_hash is None or handoff_hash is None:
             fail("target loader passed without a successful handoff")
-        expected_loader = "host-context.sealed-memfd.dlopen" if handoff.get("stage") == "host-context-handoff" else "kernel.execveat-at-empty-path"
+        expected_loader = "host-context.sealed-memfd.dlopen" if handoff.get("stage") == "host-context-handoff" else handoff.get("loaderId")
+        if expected_loader not in {
+            "host-context.sealed-memfd.dlopen",
+            "kernel.execveat-at-empty-path",
+            "kernel.execveat-at-empty-path-with-proc-self-fd-fallback",
+        }:
+            fail("target loader record names an unsupported loader")
         if record.get("loaderId") != expected_loader:
             fail("target loader record names an unsupported loader")
         if record.get("nativeImageSha256") != native_hash or record.get("evidenceSha256") != handoff_hash:
@@ -1268,6 +1630,12 @@ def check_behavior(
             baseline_isolation = read_json(require_file(root, "baseline-isolation.json"))
             if baseline_isolation.get("schemaVersion") != 1:
                 fail("baseline-isolation record schema is unsupported")
+            mode_selection = baseline_isolation.get("modeSelection")
+            mode_errors = validate_isolation_mode_selection(mode_selection)
+            if mode_errors:
+                fail("baseline-isolation mode selection is invalid: " + "; ".join(mode_errors))
+            if not isinstance(mode_selection, dict) or mode_selection.get("requestedMode") != "auto":
+                fail("baseline-isolation must retain the automatic isolation mode request")
             baseline_effective_status = baseline_isolation.get("effectiveStatus")
             if type(baseline_effective_status) is not int or not 0 <= baseline_effective_status <= 255:
                 fail("baseline-isolation effectiveStatus is malformed")
@@ -1421,6 +1789,12 @@ def main() -> None:
     parser.add_argument("--unit", required=True)
     parser.add_argument("--expect-failure", action="store_true")
     parser.add_argument(
+        "--require-isolation-mode",
+        choices=("root",),
+        default=None,
+        help="require the selected isolation mode for any stage that executes the handoff target",
+    )
+    parser.add_argument(
         "--sanitized-real-sample",
         action="store_true",
         help="recheck retained real-sample child evidence after source and raw streams were removed",
@@ -1441,6 +1815,13 @@ def main() -> None:
     if args.sanitized_real_sample:
         validate_sanitized_real_sample_payloads(root)
     manifest_entries = check_closed_manifest(root)
+    check_isolation_helper_diagnostics(root)
+    if args.sanitized_real_sample or args.require_isolation_mode is not None:
+        check_isolation_mode_records(
+            root,
+            required_mode=args.require_isolation_mode,
+            expect_failure=args.expect_failure,
+        )
     producer_stage, role, source, protected = check_producer(
         root,
         args.unit,
@@ -1473,7 +1854,13 @@ def main() -> None:
         sanitized_streams=args.sanitized_real_sample,
     )
     handoff_hash = digest(root / "handoff.json") if handoff.get("status") == "passed" else None
-    target_loader = check_target_loader(root, handoff, handoff_hash, native_hash if handoff.get("status") == "passed" else None)
+    target_loader = check_target_loader(
+        root,
+        handoff,
+        handoff_hash,
+        native_hash if handoff.get("status") == "passed" else None,
+        sanitized_streams=args.sanitized_real_sample,
+    )
     source_hash = role.get("sourceSha256") if role else rehydration.get("sourceSha256")
     tls_evidence = producer_stage.get("tlsEvidence")
     expected_tls_entry_status = tls_evidence.get("expectedEntryStatus") if isinstance(tls_evidence, dict) else None

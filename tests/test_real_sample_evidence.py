@@ -23,7 +23,17 @@ BIONIC_NODE_LOCK = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
 BIONIC_NODE_LOCK_DOCUMENT = json.loads(BIONIC_NODE_LOCK.read_text(encoding="utf-8"))
 BIONIC_NODE_LOCK_SHA256 = hashlib.sha256(BIONIC_NODE_LOCK.read_bytes()).hexdigest()
 sys.path.insert(0, str(ROOT / "scripts"))
-from real_sample_schema import effective_execution_policy  # noqa: E402
+from real_sample_schema import effective_execution_policy, validate_isolation_result  # noqa: E402
+
+
+ROOT_ISOLATION_MODE_SELECTION = {
+    "requestedMode": "root",
+    "mode": "root",
+    "criterion": "explicit-root-policy",
+    "callerEuid": 1000,
+    "credentialPath": "sudo-root",
+    "rootProbe": None,
+}
 
 
 def write_function_protection_fixture(project: dict, project_root: Path, source_sha256: str, tier: str) -> None:
@@ -116,6 +126,79 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
+    def test_real_sample_matrix_uses_the_shared_launch_boundary_dropper(self) -> None:
+        runner = (ROOT / "scripts/run-real-sample-matrix.sh").read_text(encoding="utf-8")
+        self.assertIn('isolation_dropper_source="${repo_root}/scripts/isolation-dropper.c"', runner)
+        self.assertIn('musl-gcc -static -O2 -s "${isolation_dropper_source}" -o "${isolation_dropper}"', runner)
+        self.assertIn('--dropper "${isolation_dropper}"', runner)
+        self.assertIn('--mode root', runner)
+        self.assertNotIn('cat > "${isolation_dropper_dir}/urp-dropper.c"', runner)
+
+    def test_checker_requires_the_real_sample_row_to_bind_frozen_root_mode(self) -> None:
+        specification = importlib.util.spec_from_file_location("real_sample_evidence_gate_root_mode", GATE)
+        self.assertIsNotNone(specification)
+        self.assertIsNotNone(specification.loader)
+        gate = importlib.util.module_from_spec(specification)
+        sys.modules[specification.name] = gate
+        specification.loader.exec_module(gate)
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        project = next(row for row in manifest["corpus"]["projects"] if row["projectId"] == "busybox")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "evidence"
+            root.mkdir()
+            self.write_complete_text_evidence(root)
+            sample = root / "busybox"
+            helper_path = sample / "logs/baseline.helper.json"
+            helper = json.loads(helper_path.read_text(encoding="utf-8"))
+            helper["modeSelection"] = {
+                "requestedMode": "auto",
+                "mode": "rootless",
+                "criterion": "root-capability-probe-denied",
+                "callerEuid": 1000,
+                "credentialPath": "sudo-setpriv",
+                "rootProbe": {
+                    "status": 125,
+                    "stdoutHex": "",
+                    "stderrHex": b"dropper: setgid: Operation not permitted\n".hex(),
+                    "stdoutTruncated": False,
+                    "stderrTruncated": False,
+                },
+            }
+            self.assertEqual([], validate_isolation_result(helper))
+            helper_path.write_text(json.dumps(helper) + "\n", encoding="utf-8")
+            errors = gate.check_sample(
+                project, "pr", root, json.loads(RUNTIME_CLOSURES.read_text(encoding="utf-8"))
+            )
+        self.assertIn("busybox/baseline: real-sample isolation must request frozen root mode", errors)
+
+    def test_environment_first_failure_keeps_a_valid_fingerprint_comparison(self) -> None:
+        specification = importlib.util.spec_from_file_location("real_sample_evidence_gate_round9", GATE)
+        self.assertIsNotNone(specification)
+        self.assertIsNotNone(specification.loader)
+        gate = importlib.util.module_from_spec(specification)
+        sys.modules[specification.name] = gate
+        specification.loader.exec_module(gate)
+        manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
+        project = next(row for row in manifest["corpus"]["projects"] if row["projectId"] == "busybox")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "evidence"
+            root.mkdir()
+            self.write_complete_text_evidence(root)
+            result_path = root / "busybox" / "result.json"
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            result["firstFailureLayer"] = "environment"
+            result["layers"]["baseline"].update({
+                "actual": "environment-unavailable",
+                "status": "failed",
+                "reason": "isolation setup is unavailable",
+            })
+            result_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
+            errors = gate.check_sample(project, "pr", root, json.loads(RUNTIME_CLOSURES.read_text(encoding="utf-8")))
+        self.assertNotIn(
+            "busybox: early failure fingerprint comparison must retain a structured reason",
+            errors,
+        )
+
     def run_gate(
         self,
         root: Path,
@@ -426,13 +509,14 @@ class RealSampleEvidenceTests(unittest.TestCase):
                 (project_root / "logs" / "baseline.status").write_text("0\n", encoding="utf-8")
                 (project_root / "logs" / "baseline.helper.json").write_text(
                     json.dumps({
-                        "schemaVersion": 1,
+                        "schemaVersion": 2,
                         "producer": "run-isolated-real-sample.py",
                         "attempted": True,
                         "helperStatus": None,
                         "targetStatus": 0,
                         "readinessSeen": True,
                         "outcome": "target-exit",
+                        "modeSelection": ROOT_ISOLATION_MODE_SELECTION,
                     }) + "\n",
                     encoding="utf-8",
                 )
@@ -440,13 +524,14 @@ class RealSampleEvidenceTests(unittest.TestCase):
                 (project_root / "logs" / "outer.status").write_text("0\n", encoding="utf-8")
                 (project_root / "logs" / "outer.helper.json").write_text(
                     json.dumps({
-                        "schemaVersion": 1,
+                        "schemaVersion": 2,
                         "producer": "run-isolated-real-sample.py",
                         "attempted": True,
                         "helperStatus": None,
                         "targetStatus": 0,
                         "readinessSeen": True,
                         "outcome": "target-exit",
+                        "modeSelection": ROOT_ISOLATION_MODE_SELECTION,
                     }) + "\n",
                     encoding="utf-8",
                 )
@@ -1617,13 +1702,14 @@ PY'''
             (sample / "logs" / "baseline.helper-status").write_text("125\n", encoding="utf-8")
             (sample / "logs" / "baseline.helper.json").write_text(
                 json.dumps({
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "producer": "run-isolated-real-sample.py",
                     "attempted": False,
                     "helperStatus": 125,
                     "targetStatus": None,
                     "readinessSeen": False,
                     "outcome": "helper-environment",
+                    "modeSelection": ROOT_ISOLATION_MODE_SELECTION,
                 }) + "\n",
                 encoding="utf-8",
             )
@@ -1656,13 +1742,14 @@ PY'''
             (sample / "logs" / "baseline.status").write_text("125\n", encoding="utf-8")
             (sample / "logs" / "baseline.helper.json").write_text(
                 json.dumps({
-                    "schemaVersion": 1,
+                    "schemaVersion": 2,
                     "producer": "run-isolated-real-sample.py",
                     "attempted": True,
                     "helperStatus": None,
                     "targetStatus": 125,
                     "readinessSeen": True,
                     "outcome": "target-exit",
+                    "modeSelection": ROOT_ISOLATION_MODE_SELECTION,
                 }) + "\n",
                 encoding="utf-8",
             )
