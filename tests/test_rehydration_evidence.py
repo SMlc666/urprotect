@@ -968,6 +968,58 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn('handoff-isolation.json', runner)
         self.assertIn("modeSelection", checker)
 
+    def test_root_mode_handoff_reclaims_private_child_outputs_before_copy(self) -> None:
+        helper = ROOT / "scripts/reclaim-root-isolated-evidence.py"
+        self.assertTrue(helper.is_file(), "root-mode evidence ownership helper is missing")
+        runner = RUNNER.read_text(encoding="utf-8")
+        reclaim_call = runner.index("reclaim-root-isolated-evidence.py")
+        copy_call = runner.index('for evidence_name in handoff.json target.stdout target.stderr')
+        self.assertLess(reclaim_call, copy_call)
+
+        sudo = shutil.which("sudo")
+        if os.geteuid() != 0 and (sudo is None or subprocess.run(
+            [sudo, "-n", "true"], check=False, capture_output=True
+        ).returncode != 0):
+            self.skipTest("the root ownership integration requires passwordless sudo")
+        with tempfile.TemporaryDirectory(prefix="root-isolated-evidence-ownership-") as directory:
+            root = Path(directory) / "target-evidence"
+            root.mkdir()
+            root.chmod(0o733)
+            expected = {
+                "handoff.json": b'{"status":"passed"}\n',
+                "target.stdout": b"TLS:43\n",
+                "target.stderr": b"",
+            }
+            for name, contents in expected.items():
+                path = root / name
+                path.write_bytes(contents)
+                path.chmod(0o600)
+                if os.geteuid() == 0:
+                    os.chown(path, 65534, 65534)
+                else:
+                    assert sudo is not None
+                    changed = subprocess.run(
+                        [sudo, "-n", "chown", "65534:65534", "--", str(path)],
+                        check=False,
+                        capture_output=True,
+                    )
+                    self.assertEqual(0, changed.returncode, changed.stderr.decode(errors="replace"))
+
+            completed = subprocess.run(
+                [sys.executable, str(helper), "--root", str(root), "--child-uid", "65534", "--child-gid", "65534"],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(0, completed.returncode, completed.stdout + completed.stderr)
+            self.assertEqual(0o700, root.stat().st_mode & 0o777)
+            for name, contents in expected.items():
+                path = root / name
+                self.assertEqual(contents, path.read_bytes())
+                self.assertEqual(os.getuid(), path.stat().st_uid)
+                self.assertEqual(os.getgid(), path.stat().st_gid)
+                self.assertEqual(0o600, path.stat().st_mode & 0o777)
+
     def test_required_root_checker_rejects_executed_rootless_handoff(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
         self.addCleanup(

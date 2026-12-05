@@ -756,15 +756,27 @@ else
         handoff_isolation_diagnostic='could not retain handoff isolation helper diagnostics'
         printf '%s\n' "$handoff_isolation_diagnostic" >&2
       fi
+      handoff_evidence_reclaim_status=0
+      python3 "$repo_root/scripts/reclaim-root-isolated-evidence.py" \
+        --root "$target_evidence_root" --child-uid 65534 --child-gid 65534 \
+        >"$work_root/handoff-evidence-reclaim.stdout" 2>"$work_root/handoff-evidence-reclaim.stderr" \
+        || handoff_evidence_reclaim_status=$?
+      if [[ "$handoff_evidence_reclaim_status" -ne 0 ]]; then
+        handoff_isolation_diagnostic='root-mode handoff evidence ownership validation failed'
+        printf '%s\n' "$handoff_isolation_diagnostic" >&2
+        cat "$work_root/handoff-evidence-reclaim.stderr" >&2
+      fi
       write_real_sample_replay "$artifact_root/handoff-command.json" \
         real-sample.native-image-handoff \
         '["native-image-handoff","<NATIVE-IMAGE>","<LOCKED-ARGV>"]' \
         "$helper_status" "$work_root/handoff.stdout" "$work_root/handoff.stderr"
-      for evidence_name in handoff.json target.stdout target.stderr; do
-        if [[ -f "$target_evidence_root/$evidence_name" ]]; then
-          cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
-        fi
-      done
+      if [[ "$handoff_evidence_reclaim_status" -eq 0 ]]; then
+        for evidence_name in handoff.json target.stdout target.stderr; do
+          if [[ -f "$target_evidence_root/$evidence_name" ]]; then
+            cp --no-dereference -- "$target_evidence_root/$evidence_name" "$artifact_root/$evidence_name"
+          fi
+        done
+      fi
       [[ -f "$artifact_root/handoff.stdout" ]] || : > "$artifact_root/handoff.stdout"
       [[ -f "$artifact_root/handoff.stderr" ]] || : > "$artifact_root/handoff.stderr"
     else
