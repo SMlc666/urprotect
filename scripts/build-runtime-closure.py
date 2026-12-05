@@ -810,6 +810,13 @@ def build_apk(args: argparse.Namespace, runtime: dict, project: dict) -> dict:
             f"source APK version differs from the locked index: "
             f"{source_record.get('V')} != {source_version}"
         )
+    source_archive_sha256 = project["provenance"].get("archiveSha256")
+    if (
+        not isinstance(source_archive_sha256, str)
+        or re.fullmatch(r"[0-9a-fA-F]{64}", source_archive_sha256) is None
+    ):
+        fail(f"source APK package {source_package} has no valid registry SHA-256")
+    source_archive_sha256 = source_archive_sha256.lower()
     pending = deque([source_package])
     selected: dict[str, dict] = {}
     project_policy = closure_project_policy(args.closure, project)
@@ -859,6 +866,15 @@ def build_apk(args: argparse.Namespace, runtime: dict, project: dict) -> dict:
             digest,
             expected_size,
         )
+        archive_sha256 = file_digest(archive, "sha256")
+        registry_sha256 = None
+        if name == source_package:
+            registry_sha256 = source_archive_sha256
+            if archive_sha256 != registry_sha256:
+                fail(
+                    f"package {name}: registry SHA-256 mismatch for source APK "
+                    f"{archive_sha256}, expected {registry_sha256}"
+                )
         if archive.stat().st_size > MAX_PACKAGE_BYTES:
             fail(f"package exceeds bounded size: {archive}")
         budget.reserve_package(name)
@@ -868,12 +884,14 @@ def build_apk(args: argparse.Namespace, runtime: dict, project: dict) -> dict:
             "version": record.get("V", ""),
             "architecture": record.get("A", ""),
             "filename": filename,
+            "sha256": archive_sha256,
             "sha1": file_digest(archive, "sha1"),
             "size": expected_size,
             "indexChecksum": record.get("C", ""),
             "verifiedChecksum": digest,
             "verifiedChecksumAlgorithm": algorithm.removeprefix("apk-"),
             "depends": record.get("D", ""),
+            **({"registrySha256": registry_sha256} if registry_sha256 is not None else {}),
         })
     return {
         "schemaVersion": 1,

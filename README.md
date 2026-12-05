@@ -379,8 +379,22 @@ gnu-bash, caddy, and nodejs have exact selectors, while alpine-7zip is recorded
 as measured-ineligible from its `_init`/`_fini` inventory. Each pilot row gets
 `function-protection/inventory.json` and `report.json` with its input bindings,
 inventory and selection results, and function outcome fields. Slice 1 records
-candidate execution as not started; function selection is never automatic or
-all-functions.
+candidate execution as not started at that checkpoint; function selection is
+never automatic or all-functions. Current hosted outcomes and costs are from
+the exact-head PR run #1093:
+
+| Pilot row | Candidate outcome | Elapsed | Sanitized evidence bytes |
+| --- | --- | ---: | ---: |
+| `gnu-bash/glibc` | `dynsym:260` candidate generated; independent behavior validation failed | 13,150 ms | 2,335,238 |
+| `alpine-7zip/musl` | measured-ineligible; zero selectors/candidates; baseline and wrapper passed | 1,922 ms | 235,673 |
+| `nodejs/bionic` | `dynsym:20826` producer failed with `PassUnsupported` / `AddressUnmapped`; no candidate | 200,204 ms | 9,976,100 |
+
+`caddy/glibc` candidate execution remains not started. No pilot row has an
+independently validated transformed function. The PR-tier job wall time was
+5m03s, and the uploaded evidence payload totaled 41,056,191 bytes across 2,310
+files. Payload bytes count uncompressed retained file contents; the artifact
+ZIP was 5,169,503 bytes. Per-row sanitized byte totals match retained-file
+recounts.
 
 The result gate distinguishes static validation from execution: static success
 is `validated` (the sample process did not run), while execution success is

@@ -266,6 +266,30 @@ project_fields() {
   python3 "${repo_root}/scripts/real_sample_project_fields.py" "$1" "${runtime_closures}" "${requested_tier}"
 }
 
+project_identity() {
+  python3 - "$1" <<'PY_PROJECT_IDENTITY'
+import json
+import sys
+project = json.loads(sys.argv[1])
+target = project.get("target")
+if not isinstance(project.get("projectId"), str) or not isinstance(target, dict) or not isinstance(target.get("runtime"), str):
+    raise SystemExit("project identity is malformed")
+print(f"{project['projectId']}\t{target['runtime']}")
+PY_PROJECT_IDENTITY
+}
+
+write_pilot_row_end() {
+  local id="${worker_project_id:-}" runtime="${worker_runtime:-}" sample_root timestamp
+  case "${id}:${runtime}" in
+    gnu-bash:glibc|alpine-7zip:musl|nodejs:bionic) ;;
+    *) return 0 ;;
+  esac
+  sample_root="${artifact_root}/${id}"
+  [[ -d "${sample_root}" && ! -L "${sample_root}" ]] || return 0
+  timestamp="$(python3 -c 'import time; print(time.monotonic_ns())')" || return 1
+  printf '%s\n' "${timestamp}" > "${sample_root}/e2e-row-end-ns.txt"
+}
+
 write_result() {
   local sample_root="$1" id="$2" expected_static="$3" expected_baseline="$4" expected_outer="$5" expected_host="$6"
   local actual_static="$7" actual_baseline="$8" actual_outer="$9" actual_host="${10}" artifact_sha="${11}" reason_static="${12}" reason_baseline="${13}" reason_outer="${14}"
@@ -907,7 +931,9 @@ process_project() {
   archive="${sample_tmp}/source.archive"
   extract_root="${sample_tmp}/extract"
   rm -rf -- "${sample_root}" "${sample_tmp}"; mkdir -p "${sample_root}/logs" "${sample_tmp}"
-  if [[ "${id}" == "gnu-bash" && "${runtime}" == "glibc" ]]; then
+  if [[ ( "${id}" == "gnu-bash" && "${runtime}" == "glibc" ) || \
+        ( "${id}" == "alpine-7zip" && "${runtime}" == "musl" ) || \
+        ( "${id}" == "nodejs" && "${runtime}" == "bionic" ) ]]; then
     printf '%s\n' "${row_start_ns}" > "${sample_root}/e2e-row-start-ns.txt"
   fi
   chmod 711 "${sample_tmp}"
@@ -1402,6 +1428,21 @@ PY_BIONIC_PACK_PRESENT
     fi
   fi
 
+  if [[ "${id}" == "nodejs" && "${runtime}" == "bionic" ]]; then
+    mkdir -p "${runtime_root}"
+    if python3 "${repo_root}/scripts/run-real-sample-protection-e2e.py" \
+        --repo-root "${repo_root}" --manifest "${manifest}" \
+        --protection-policy "${protection_policy}" --project-id "${id}" \
+        --tier "${requested_tier}" --input "${artifact}" --sample-root "${sample_root}" \
+        --runtime-root "${runtime_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/bionic/real-sample.${id}" \
+        > "${sample_root}/logs/function-protection-e2e.log" 2>&1; then
+      protection_e2e_status=0
+    else
+      protection_e2e_status=$?
+    fi
+  fi
+
   local path_sensitive=false
   path_sensitive="$(python3 - "${sample_root}/elf-fingerprint.json" <<'PYPATH'
 import json, sys
@@ -1783,6 +1824,8 @@ while IFS= read -r project_json; do
       'shift'
     declare -f \
       project_fields \
+      project_identity \
+      write_pilot_row_end \
       write_result \
       write_runtime_closure_record \
       record_pack_cli_status \
@@ -1801,6 +1844,8 @@ while IFS= read -r project_json; do
     printf '%s\n' \
       'set -euo pipefail' \
       'dotnet_cli=(dotnet "${cli_dll}")' \
+      'IFS=$'"'\t'"' read -r worker_project_id worker_runtime < <(project_identity "$1")' \
+      'if [[ ( "${worker_project_id}" == "gnu-bash" && "${worker_runtime}" == "glibc" ) || ( "${worker_project_id}" == "alpine-7zip" && "${worker_runtime}" == "musl" ) || ( "${worker_project_id}" == "nodejs" && "${worker_runtime}" == "bionic" ) ]]; then trap write_pilot_row_end EXIT; fi' \
       'process_project "$1"'
   } > "${worker_script}"
   if ! normalize_worker_script "${worker_script}" "${worker_registry_dir}" "${worker_registry_index}"; then
@@ -1845,23 +1890,37 @@ while (( ${#active_pids[@]} > 0 )); do
   reap_next_project_worker
 done
 
+sanitize_status=0
 if ! sanitize_evidence; then
   overall_status=1
-else
-  gnu_bash_sample_root="${artifact_root}/gnu-bash"
-  if [[ -d "${gnu_bash_sample_root}" || -L "${gnu_bash_sample_root}" ]]; then
-    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
-        --sample-root "${gnu_bash_sample_root}" \
-        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/glibc/real-sample.gnu-bash" \
-        --tier "${requested_tier}" --project-id "gnu-bash"; then
-      overall_status=1
-    fi
-  fi
+  sanitize_status=1
 fi
 python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
   --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
   --output-markdown "${artifact_root}/aggregate.md" --require-evidence || overall_status=1
+if (( sanitize_status == 0 )); then
+  for pilot_id in gnu-bash alpine-7zip nodejs; do
+    case "${pilot_id}" in
+      gnu-bash) pilot_runtime=glibc ;;
+      alpine-7zip) pilot_runtime=musl ;;
+      nodejs) pilot_runtime=bionic ;;
+      *) echo "unknown measurement pilot: ${pilot_id}" >&2; overall_status=1; continue ;;
+    esac
+    pilot_sample_root="${artifact_root}/${pilot_id}"
+    if [[ ! -d "${pilot_sample_root}" || -L "${pilot_sample_root}" ]]; then
+      printf 'measurement pilot row is missing or unsafe: %s\n' "${pilot_id}" >&2
+      overall_status=1
+      continue
+    fi
+    if ! python3 "${repo_root}/scripts/finalize-real-sample-measurements.py" \
+        --sample-root "${pilot_sample_root}" \
+        --protected-root "${repo_root}/.artifacts/protected-image/${requested_tier}/${pilot_runtime}/real-sample.${pilot_id}" \
+        --tier "${requested_tier}" --project-id "${pilot_id}" --runtime "${pilot_runtime}"; then
+      overall_status=1
+    fi
+  done
+fi
 python3 "${repo_root}/scripts/check-real-sample-evidence.py" "${manifest}" --candidates "${candidates}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
   --tier "${requested_tier}" --artifact-root "${artifact_root}" || overall_status=1

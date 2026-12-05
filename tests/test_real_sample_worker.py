@@ -15,6 +15,8 @@ ROOT = Path(__file__).resolve().parents[1]
 MATRIX = ROOT / "scripts/run-real-sample-matrix.sh"
 WORKER_FUNCTIONS = (
     "project_fields",
+    "project_identity",
+    "write_pilot_row_end",
     "write_result",
     "write_runtime_closure_record",
     "record_pack_cli_status",
@@ -80,22 +82,30 @@ class RealSampleWorkerTests(unittest.TestCase):
             "launcher_path must be inherited by every generated worker",
         )
 
-    def test_first_glibc_pilot_forces_runtime_closure_and_runs_real_sample_e2e(self) -> None:
+    def test_slice2_and_slice3_pilots_force_the_declared_closure_and_run_their_e2e(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         self.assertIn('"${id}" == "gnu-bash"', source)
+        self.assertIn('"${id}" == "alpine-7zip"', source)
+        self.assertIn('"${id}" == "nodejs"', source)
         self.assertIn("run-real-sample-protection-e2e.py", source)
         self.assertIn("e2e-row-start-ns.txt", source)
+        self.assertIn("e2e-row-end-ns.txt", source)
 
-    def test_slice2_measurement_runs_after_sanitization_and_uploads_both_evidence_roots(self) -> None:
+    def test_slice2_and_slice3_measurements_run_after_sanitization_for_each_pilot(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         sanitize = source.rindex("if ! sanitize_evidence; then")
         finalizer = source.index("finalize-real-sample-measurements.py")
         aggregate = source.index("render-real-sample-report.py", sanitize)
         evidence_gate = source.index("check-real-sample-evidence.py", aggregate)
         self.assertLess(sanitize, finalizer)
-        self.assertLess(finalizer, aggregate)
+        self.assertLess(sanitize, aggregate)
+        self.assertLess(aggregate, finalizer)
         self.assertLess(aggregate, evidence_gate)
+        self.assertLess(finalizer, evidence_gate)
         self.assertEqual(source.count("finalize-real-sample-measurements.py"), 1)
+        self.assertIn("gnu-bash alpine-7zip nodejs", source)
+        self.assertIn("--runtime", source)
+        self.assertIn("trap write_pilot_row_end EXIT", source)
 
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         upload_start = workflow.index("- name: Upload real-sample evidence (never raw inputs)")

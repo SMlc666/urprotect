@@ -82,6 +82,28 @@ class RealSampleManifestTests(unittest.TestCase):
             {"validated"},
         )
 
+    def test_alpine_7zip_pr_pilot_uses_its_musl_closure_without_freezing_a_function(self) -> None:
+        project = next(
+            item for item in self.manifest["corpus"]["projects"]
+            if item["projectId"] == "alpine-7zip"
+        )
+        overrides = project["executionPolicy"]["tierOverrides"]["pr"]
+        protection = json.loads(
+            (ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8")
+        )["projects"]["alpine-7zip"]
+
+        self.assertEqual("musl", project["target"]["runtime"])
+        self.assertTrue(overrides["baseline"]["applicable"])
+        self.assertEqual("accepted-and-runs", overrides["baseline"]["expectedResult"])
+        self.assertTrue(overrides["outerWrapper"]["applicable"])
+        self.assertEqual("accepted-and-runs", overrides["outerWrapper"]["expectedResult"])
+        self.assertEqual("ineligible", protection["selectionStatus"])
+        self.assertEqual([], protection["selectors"])
+        self.assertEqual(
+            "The locked member inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+            protection["reason"],
+        )
+
     def test_candidate_ledger_is_broader_than_locked_selection(self) -> None:
         self.assertGreaterEqual(len(self.candidates["candidates"]), self.manifest["corpus"]["targetProjectCount"])
         self.assertTrue(all(len(candidate["provenance"]["archiveSha256"]) == 64 for candidate in self.candidates["candidates"]))
@@ -295,7 +317,7 @@ class RealSampleManifestTests(unittest.TestCase):
 
     def test_pr_tier_override_is_explicit_and_does_not_weaken_nightly_policy(self) -> None:
         projects = {project["projectId"]: project for project in self.manifest["corpus"]["projects"]}
-        for project_id in set(projects) - {"busybox", "gnu-coreutils", "nodejs"}:
+        for project_id in set(projects) - {"busybox", "gnu-coreutils", "nodejs", "alpine-7zip"}:
             override = projects[project_id]["executionPolicy"]["tierOverrides"]["pr"]
             self.assertFalse(override["baseline"]["applicable"])
             self.assertEqual(override["baseline"]["expectedResult"], "not-applicable")

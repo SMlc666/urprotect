@@ -54,6 +54,13 @@ FUNCTION_IDENTITY = {
     "address": "0x1040",
     "size": 96,
 }
+NODEJS_IDENTITY = {
+    "table": "dynsym",
+    "index": 20826,
+    "name": "main",
+    "address": "0x240ef80",
+    "size": 8,
+}
 
 
 def end_to_end_record(case: str) -> dict:
@@ -601,6 +608,88 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         )
         self.assertTrue(any("replay" in message and "sanitized" in message for message in errors), errors)
 
+    def test_bionic_candidate_failure_binds_the_reviewed_lock_loader_and_exact_producer_offset(self) -> None:
+        record = end_to_end_record("no-candidate")
+        lock_path = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
+        lock_sha256 = hashlib.sha256(lock_path.read_bytes()).hexdigest()
+        record.update({
+            "projectId": "nodejs",
+            "sourceSha256": "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6",
+            "selectorIdentity": NODEJS_IDENTITY,
+            "runtimeIdentity": {
+                "runtime": "bionic",
+                "closureSha256": RUNTIME_CLOSURE_SHA256,
+                "loaderPath": "/system/bin/linker64",
+                "loaderSha256": None,
+                "lockSha256": lock_sha256,
+            },
+            "producerOutcome": {
+                "classification": "PassUnsupported",
+                "diagnostic": {
+                    "code": "AddressUnmapped",
+                    "message": "Function 'main' has a branch target outside its symbol range.",
+                    "offset": 37810052,
+                },
+            },
+        })
+        record["stages"][0]["sourceSha256"] = record["sourceSha256"]
+        function = {
+            "identity": NODEJS_IDENTITY,
+            "candidateGenerated": False,
+            "productSha256": None,
+            "firstFailure": {
+                "diagnostic": record["firstFailure"]["diagnostic"],
+            },
+        }
+
+        errors = GATE.check_real_sample_protection_end_to_end(
+            record,
+            expected_project_id="nodejs",
+            expected_tier="pr",
+            expected_runtime="bionic",
+            expected_source_sha256=record["sourceSha256"],
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_runtime_lock_sha256=lock_sha256,
+            expected_runtime_loader_path="/system/bin/linker64",
+            function=function,
+        )
+        self.assertEqual([], errors)
+
+        record["producerOutcome"] = {
+            "classification": "InvalidInput",
+            "diagnostic": {
+                "code": "DifferentFailure",
+                "message": "A different sanitized producer failure.",
+                "offset": 7,
+            },
+        }
+        errors = GATE.check_real_sample_protection_end_to_end(
+            record,
+            expected_project_id="nodejs",
+            expected_tier="pr",
+            expected_runtime="bionic",
+            expected_source_sha256=record["sourceSha256"],
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_runtime_lock_sha256=lock_sha256,
+            expected_runtime_loader_path="/system/bin/linker64",
+            function=function,
+        )
+        self.assertTrue(any("Bionic Node.js candidate failure" in error for error in errors), errors)
+
+        record["runtimeIdentity"]["lockSha256"] = "f" * 64
+        errors = GATE.check_real_sample_protection_end_to_end(
+            record,
+            expected_project_id="nodejs",
+            expected_tier="pr",
+            expected_runtime="bionic",
+            expected_source_sha256=record["sourceSha256"],
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_runtime_lock_sha256=lock_sha256,
+            expected_runtime_loader_path="/system/bin/linker64",
+            function=function,
+        )
+        self.assertTrue(any("Bionic lock" in error for error in errors), errors)
+
     def test_candidate_rejection_requires_preserved_producer_cause(self) -> None:
         errors, report, root = self.check_case("candidate-rejected")
         self.assertEqual([], errors)
@@ -1044,6 +1133,11 @@ Symbol table '.dynsym' contains 3 entries:
             self.assertEqual("ineligible", report["selection"]["status"])
             self.assertEqual([], report["selection"]["resolutions"])
             self.assertEqual("MeasuredIneligibility", report["selection"]["firstFailure"]["diagnostic"]["code"])
+            self.assertEqual(0, report["selection"]["requestedSelectorCount"])
+            self.assertEqual([], report["functions"])
+            self.assertEqual(0, report["counts"]["eligible"])
+            self.assertEqual(0, report["counts"]["attempted"])
+            self.assertEqual(0, report["counts"]["candidateGenerated"])
             close_root(evidence_root)
             errors = GATE.check_function_protection_report(
                 evidence_root,

@@ -125,7 +125,7 @@ PROTECTION_COUNT_FIELDS = (
 )
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
-REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_-]{1,256}$")
+REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
 REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -134,6 +134,14 @@ REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+NODEJS_BIONIC_CANDIDATE_FAILURE = {
+    "classification": "PassUnsupported",
+    "diagnostic": {
+        "code": "AddressUnmapped",
+        "message": "Function 'main' has a branch target outside its symbol range.",
+        "offset": 37810052,
+    },
+}
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
     "urprotect.protect",
     "urprotect.protect-image",
@@ -254,6 +262,8 @@ def check_real_sample_protection_end_to_end(
     expected_runtime: str,
     expected_source_sha256: str,
     expected_runtime_closure_sha256: str,
+    expected_runtime_lock_sha256: str | None = None,
+    expected_runtime_loader_path: str | None = None,
     function: dict[str, Any],
 ) -> list[str]:
     """Validate one selected function's retained end-to-end result projection."""
@@ -284,6 +294,16 @@ def check_real_sample_protection_end_to_end(
     loader_path = runtime_identity.get("loaderPath")
     if not isinstance(loader_path, str) or not loader_path.startswith("/") or "\x00" in loader_path:
         errors.append(f"{label} runtime loader path is missing or invalid")
+    if expected_runtime == "bionic":
+        if expected_runtime_lock_sha256 is None or expected_runtime_loader_path is None:
+            errors.append(f"{label} Bionic validation lacks the reviewed lock and loader identity")
+        else:
+            if runtime_identity.get("lockSha256") != expected_runtime_lock_sha256:
+                errors.append(f"{label} Bionic lock digest differs from the reviewed runtime lock")
+            if loader_path != expected_runtime_loader_path:
+                errors.append(f"{label} Bionic loader path differs from the reviewed runtime lock")
+    elif "lockSha256" in runtime_identity:
+        errors.append(f"{label} non-Bionic row must not contain a Bionic lock identity")
     loader_hash = runtime_identity.get("loaderSha256")
     if loader_hash is None:
         if status == "passed":
@@ -367,8 +387,10 @@ def check_real_sample_protection_end_to_end(
             ):
                 errors.append(f"{label} producer outcome classification is unsupported")
             diagnostic = producer_outcome.get("diagnostic")
-            if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
-                errors.append(f"{label} producer outcome diagnostic must contain only code and message")
+            if not isinstance(diagnostic, dict) or set(diagnostic) not in (
+                {"code", "message"}, {"code", "message", "offset"}
+            ):
+                errors.append(f"{label} producer outcome diagnostic has unsupported fields")
             else:
                 code = diagnostic.get("code")
                 message = diagnostic.get("message")
@@ -378,6 +400,21 @@ def check_real_sample_protection_end_to_end(
                     errors.append(f"{label} producer outcome must preserve a product-specific diagnostic")
                 if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
                     errors.append(f"{label} producer outcome diagnostic message is not sanitized")
+                if "offset" in diagnostic:
+                    offset = diagnostic.get("offset")
+                    if (
+                        not isinstance(offset, int)
+                        or isinstance(offset, bool)
+                        or offset < 0
+                        or offset > 0xFFFFFFFFFFFFFFFF
+                    ):
+                        errors.append(f"{label} producer outcome diagnostic offset is invalid")
+
+    if expected_project_id == "nodejs" and status == "rejected" and first_failure_stage == "candidate":
+        if producer_outcome != NODEJS_BIONIC_CANDIDATE_FAILURE:
+            errors.append(
+                f"{label} Bionic Node.js candidate failure differs from the reviewed producer outcome"
+            )
 
     source_stage = stage_values.get("original-input", {})
     if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:
@@ -556,6 +593,8 @@ def check_function_protection_report(
     expected_runtime_closure_sha256: str,
     expected_passes: list[str],
     policy_selectors: list[str],
+    expected_runtime_lock_sha256: str | None = None,
+    expected_runtime_loader_path: str | None = None,
     policy_selection_status: str = "selected",
     measured_ineligible_symbols: list[dict[str, Any]] | None = None,
     measured_ineligibility_reason: str | None = None,
@@ -1074,6 +1113,8 @@ def check_function_protection_report(
                     expected_runtime=expected_runtime,
                     expected_source_sha256=expected_source_sha256,
                     expected_runtime_closure_sha256=expected_runtime_closure_sha256,
+                    expected_runtime_lock_sha256=expected_runtime_lock_sha256,
+                    expected_runtime_loader_path=expected_runtime_loader_path,
                     function=function,
                 )
             )
@@ -2448,13 +2489,51 @@ def _read_measurement(path: Path) -> dict[str, Any]:
     return value
 
 
+def _read_optional_measurement_input(path: Path, label: str) -> dict[str, Any] | None:
+    try:
+        before = path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise EvidenceError(f"{label} is unavailable") from error
+    if not stat.S_ISREG(before.st_mode) or before.st_size > 16 * 1024 * 1024:
+        raise EvidenceError(f"{label} is unsafe or exceeds its read bound")
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            opened = os.fstat(descriptor)
+            if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+                raise EvidenceError(f"{label} changed while opening")
+            if not stat.S_ISREG(opened.st_mode) or opened.st_size > 16 * 1024 * 1024:
+                raise EvidenceError(f"{label} exceeds its read bound")
+            data = bytearray()
+            while len(data) <= 16 * 1024 * 1024:
+                chunk = os.read(descriptor, min(65536, 16 * 1024 * 1024 + 1 - len(data)))
+                if not chunk:
+                    break
+                data.extend(chunk)
+            if len(data) > 16 * 1024 * 1024:
+                raise EvidenceError(f"{label} exceeds its read bound")
+        finally:
+            os.close(descriptor)
+        value = json.loads(data.decode("utf-8"))
+    except EvidenceError:
+        raise
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise EvidenceError(f"{label} is malformed") from error
+    if not isinstance(value, dict):
+        raise EvidenceError(f"{label} root must be an object")
+    return value
+
+
 def check_real_sample_measurement(
     sample_root: Path,
     protected_root: Path,
     *,
     expected_project_id: str,
     expected_tier: str,
-    expected_source_sha256: str,
+    expected_runtime: str,
+    expected_source_sha256: str | None,
 ) -> list[str]:
     label = f"{expected_project_id}: end-to-end measurement"
     errors: list[str] = []
@@ -2465,7 +2544,13 @@ def check_real_sample_measurement(
         if protected_root.is_symlink():
             raise EvidenceError("Protected Image evidence root is a symlink")
         expected_unit = f"real-sample.{expected_project_id}"
-        if protected_root.name != expected_unit or protected_root.parent.name != "glibc":
+        if (
+            expected_runtime not in {"glibc", "musl", "bionic"}
+            or sample_root.name != expected_project_id
+            or protected_root.name != expected_unit
+            or protected_root.parent.name != expected_runtime
+            or protected_root.parent.parent.name != expected_tier
+        ):
             errors.append(f"{label} Protected Image path does not match the selected row")
         if protected_present and not protected_root.is_dir():
             errors.append(f"{label} Protected Image root is not a directory")
@@ -2473,14 +2558,59 @@ def check_real_sample_measurement(
             errors.append(f"{label} Protected Image root presence does not match its measurement")
         if protected_present and measurement.get("protectedImageRootPresent") is not True:
             errors.append(f"{label} Protected Image root presence does not match its measurement")
-        if (sample_root / "e2e-row-start-ns.txt").exists() or (sample_root / "e2e-row-start-ns.txt").is_symlink():
-            errors.append(f"{label} row start marker remains after finalization")
-        if measurement.get("schemaVersion") != 1:
-            errors.append(f"{label} schemaVersion must be 1")
+        for marker_name in ("e2e-row-start-ns.txt", "e2e-row-end-ns.txt"):
+            marker_path = sample_root / marker_name
+            if marker_path.exists() or marker_path.is_symlink():
+                errors.append(f"{label} row marker {marker_name} remains after finalization")
+        if measurement.get("schemaVersion") != 2:
+            errors.append(f"{label} schemaVersion must be 2")
         if measurement.get("tier") != expected_tier or measurement.get("projectId") != expected_project_id:
             errors.append(f"{label} tier/project identity does not match the locked row")
-        if measurement.get("sourceSha256") != expected_source_sha256 or not SHA256.fullmatch(expected_source_sha256):
+        if measurement.get("runtime") != expected_runtime:
+            errors.append(f"{label} runtime does not match the declared row")
+        if measurement.get("sourceSha256") != expected_source_sha256:
             errors.append(f"{label} source digest does not match the locked member ELF")
+        if expected_source_sha256 is not None and not SHA256.fullmatch(expected_source_sha256):
+            errors.append(f"{label} expected source digest is invalid")
+        row_disposition = measurement.get("rowDisposition")
+        if row_disposition not in {
+            "passed", "rejected", "environment-unavailable", "ineligible", "incomplete"
+        }:
+            errors.append(f"{label} rowDisposition is unsupported")
+        report = _read_optional_measurement_input(
+            sample_root / "function-protection" / "report.json", "function-protection report"
+        )
+        result = _read_optional_measurement_input(sample_root / "result.json", "real-sample result")
+        closure = _read_optional_measurement_input(sample_root / "runtime-closure.json", "runtime closure")
+        if report is not None:
+            if report.get("projectId") != expected_project_id or report.get("tier") != expected_tier:
+                errors.append(f"{label} function-protection report identity does not match the row")
+            report_source_sha256 = report.get("sourceSha256")
+            if report_source_sha256 is not None and report_source_sha256 != expected_source_sha256:
+                errors.append(f"{label} function-protection source digest does not match the measurement")
+        if result is not None and (
+            result.get("projectId") != expected_project_id or result.get("tier") != expected_tier
+        ):
+            errors.append(f"{label} real-sample result identity does not match the row")
+        if closure is not None and closure.get("runtime") != expected_runtime:
+            errors.append(f"{label} runtime closure does not match the declared row")
+        expected_disposition = "incomplete"
+        if report is not None:
+            end_to_end = report.get("endToEnd")
+            selection = report.get("selection")
+            if isinstance(end_to_end, dict):
+                expected_disposition = end_to_end.get("status", "incomplete")
+            elif isinstance(selection, dict) and selection.get("status") == "ineligible":
+                expected_disposition = "ineligible"
+        if expected_disposition == "incomplete" and result is not None:
+            layers = result.get("layers")
+            if isinstance(layers, dict) and any(
+                isinstance(layer, dict) and layer.get("actual") == "environment-unavailable"
+                for layer in layers.values()
+            ):
+                expected_disposition = "environment-unavailable"
+        if row_disposition != expected_disposition:
+            errors.append(f"{label} rowDisposition does not match retained row evidence")
         elapsed = measurement.get("elapsedMilliseconds")
         if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed < 0:
             errors.append(f"{label} elapsedMilliseconds must be a nonnegative integer")
@@ -2494,7 +2624,7 @@ def check_real_sample_measurement(
         expected_roots = [f"real-samples/{expected_tier}/{expected_project_id}"]
         roots = [sample_root]
         if protected_present:
-            expected_roots.append(f"protected-image/{expected_tier}/glibc/{expected_unit}")
+            expected_roots.append(f"protected-image/{expected_tier}/{expected_runtime}/{expected_unit}")
             roots.append(protected_root)
         if measurement.get("evidenceRoots") != expected_roots:
             errors.append(f"{label} evidenceRoots do not match the retained evidence trees")
@@ -2641,6 +2771,7 @@ def check_pilot_function_protection(
     root: Path,
     protection_policy: dict[str, Any] | None,
     source_sha256: str | None,
+    bionic_policy: dict[str, Any] | None = None,
 ) -> list[str]:
     project_id = project.get("projectId")
     if not isinstance(project_id, str):
@@ -2711,6 +2842,16 @@ def check_pilot_function_protection(
             expected_runtime_closure_sha256=runtime_closure_sha256,
             expected_passes=passes,
             policy_selectors=selectors,
+            expected_runtime_lock_sha256=(
+                str(bionic_policy.get("lockSha256"))
+                if project_id == "nodejs" and isinstance(bionic_policy, dict)
+                else None
+            ),
+            expected_runtime_loader_path=(
+                str(bionic_policy.get("loader"))
+                if project_id == "nodejs" and isinstance(bionic_policy, dict)
+                else None
+            ),
             policy_selection_status=selection_status,
             measured_ineligible_symbols=(
                 ineligible_inventory.get("symbols", []) if isinstance(ineligible_inventory, dict) else []
@@ -3096,8 +3237,27 @@ def check_sample(
             root,
             protection_policy,
             source_hash_from_file if source_hash_from_file else None,
+            bionic_policy=bionic_policy,
         )
     )
+    pilot_runtimes = {"gnu-bash": "glibc", "alpine-7zip": "musl", "nodejs": "bionic"}
+    if project_id in pilot_runtimes:
+        expected_runtime = project.get("target", {}).get("runtime") if isinstance(project.get("target"), dict) else None
+        if expected_runtime != pilot_runtimes[project_id]:
+            errors.append(f"{project_id}: registry runtime does not match the measured pilot row")
+        else:
+            protected_root = (
+                root.parent.parent / "protected-image" / tier / expected_runtime
+                / f"real-sample.{project_id}"
+            )
+            errors.extend(check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id=project_id,
+                expected_tier=tier,
+                expected_runtime=expected_runtime,
+                expected_source_sha256=source_hash_from_file or None,
+            ))
     if project_id == "gnu-bash":
         function_report_path = sample_root / "function-protection" / "report.json"
         try:
@@ -3106,14 +3266,6 @@ def check_sample(
             function_report = None
         end_to_end = function_report.get("endToEnd") if isinstance(function_report, dict) else None
         if end_to_end is not None:
-            protected_root = root.parent.parent / "protected-image" / tier / "glibc" / "real-sample.gnu-bash"
-            errors.extend(check_real_sample_measurement(
-                sample_root,
-                protected_root,
-                expected_project_id=project_id,
-                expected_tier=tier,
-                expected_source_sha256=source_hash_from_file or "",
-            ))
             if isinstance(end_to_end, dict):
                 errors.extend(check_real_sample_child_evidence(
                     sample_root,
