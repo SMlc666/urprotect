@@ -84,7 +84,28 @@ The independent checker must reject duplicate function identities, selector/coun
 
 Bind Phase 2 to the existing `real-sample-matrix` lane on PR, nightly, and release. The current job has a 90-minute timeout and four concurrent workers ([workflow job limits](../../../.github/workflows/ci.yml#L920-L929)). Each isolated sample command is limited to 30 seconds, 536,870,912 bytes of address space, 32 processes, and 1,048,576 output bytes ([runner invocation](../../../scripts/run-real-sample-matrix.sh#L848-L854)). Source archive acquisition is capped at 64 MiB ([schema constant](../../../scripts/real_sample_schema.py#L38), [download limit use](../../../scripts/run-real-sample-matrix.sh#L923-L930)). The evidence checker rejects an individual retained text file over 16 MiB ([file bound](../../../scripts/check-real-sample-evidence.py#L429-L435)); CI uploads the sanitized `.artifacts/real-samples/` tree ([artifact step](../../../.github/workflows/ci.yml#L1051-L1057)). The workflow does not configure an aggregate artifact-byte ceiling, so the per-file bound is not an aggregate budget.
 
-These existing controls are hard lane limits, not an invented Phase 2 scale budget. During the pilot, measure each row's elapsed wall time from the project worker's start through its terminal row evidence, and sum regular-file bytes in that project's evidence directory after final sanitization and before upload. Key both values by tier and project. Also publish the tier's full job wall time and total uploaded evidence bytes so setup, parallel work, sanitizer, and aggregate evidence costs remain visible. The pilot acceptance must ratify explicit numeric per-row runtime and artifact-byte budgets and an aggregate artifact-byte budget in this plan, using those measurements. The runtime budget must fit the existing 90-minute job ceiling at four workers, and the evidence must continue to satisfy the existing per-command, archive, and per-file bounds. Do not start Slice 4 until the measured costs and exact budgets are published and ratified here.
+These existing controls are hard lane limits, not an invented Phase 2 scale budget. During the pilot, measure each row's elapsed wall time from the project worker's start through its terminal row evidence, and sum regular-file bytes in that project's evidence directory after final sanitization and before upload. Key both values by tier and project. Also publish the tier's full job wall time and total uploaded evidence bytes so setup, parallel work, sanitizer, and aggregate evidence costs remain visible. The runtime budget must fit the existing 90-minute job ceiling at four workers, and the evidence must continue to satisfy the existing per-command, archive, and per-file bounds.
+
+### Ratified pilot budgets — RATIFIED 2026-12-05
+
+The user approved these numeric budgets before Slice 4a. Both hosted observations are recorded below; budget derivations use the maximum observed value, never the average. Node.js elapsed time varied 5.4× across the two runs.
+
+| PR run | Project / declared runtime | Elapsed row time | Sanitized retained evidence |
+| --- | --- | ---: | ---: |
+| #1093 | gnu-bash / glibc | 13,150 ms | 2,335,238 B |
+| #1093 | alpine-7zip / musl | 1,922 ms | 235,673 B |
+| #1093 | nodejs / Bionic | 200,204 ms | 9,976,100 B |
+| #1095 | gnu-bash / glibc | 13,930 ms | 2,335,238 B |
+| #1095 | alpine-7zip / musl | 2,568 ms | 236,022 B |
+| #1095 | nodejs / Bionic | 37,041 ms | 9,962,361 B |
+
+Run #1093 reports a 5m03s job wall time and 41,056,191 uncompressed uploaded evidence bytes across 2,310 files (5,169,503-byte ZIP). Per-row byte totals matched retained-file recounts. Run #1095 independently confirmed the row measurements on the review-confirmation head.
+
+1. **Per-row runtime: 600,000 ms (10 minutes).** The slowest observation was nodejs at 200,204 ms in run #1093. Three times that value is 600,612 ms; the approved 600,000 ms limit is the rounded 10-minute value (2.997× the observed maximum).
+2. **Per-row sanitized evidence: 16,777,216 bytes (16 MiB).** The largest observation was nodejs at 9,976,100 bytes in run #1093. A 1.68× margin is 16,759,848 bytes; the approved 16 MiB limit is 1.6817× that observation and aligns with the existing per-file bound.
+3. **Per-tier job uploaded evidence total: 536,870,912 bytes (512 MiB, uncompressed).** The 100-row estimate is approximately 195 MB; the approved ceiling provides approximately 2.6× headroom over that estimate.
+
+A row over a ratified per-row limit fails that budget check. If any Slice 4a row systematically exceeds a ratified budget, the budget is **RE-NEGOTIATED with the user**; a limit is never silently raised. These ceilings do not relax the existing 90-minute job, four-worker, 30-second isolated-command, 512 MiB address-space, 32-process, 1 MiB command-output, 64 MiB source-archive, or 16 MiB retained-file bounds.
 
 ## PR-Sized Slices
 
@@ -154,7 +175,8 @@ Open: Slice 2 still needs a real unmodified glibc candidate that passes the full
 - [x] Run alpine-7zip and nodejs only in their registry-declared musl and Bionic closures with their exact selectors frozen from Slice 1.
 - [ ] Bind the musl runtime identity and locked Bionic Termux closure/loader identity; compare unmodified and transformed execution inside the same runtime-specific isolation path.
 - [x] Record elapsed time and sanitized retained evidence bytes for every pilot row executed in Slice 2 or Slice 3, keyed by tier and project; publish per-row measurements, per-tier job wall time, and total uploaded evidence bytes, including rows ending in rejection or environment failure.
-- [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open; pilot cost measurements are published and the exact numeric per-row runtime, per-row evidence-byte, and aggregate evidence-byte budgets are ratified in this plan before Slice 4. No runtime may borrow another runtime's result.
+- [x] Publish the pilot cost measurements and ratify the numeric per-row runtime, per-row evidence-byte, and aggregate evidence-byte budgets before Slice 4 (see Runtime and Artifact Budget above).
+- [ ] Acceptance: one independently validated transformed function per declared runtime is recorded, or the exact candidate failure is retained and the affected runtime row remains open. No runtime may borrow another runtime's result.
 
 Round 7 local checkpoint (2026-12-05; implementation only, no pilot execution):
 
