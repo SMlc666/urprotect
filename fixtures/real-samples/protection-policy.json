@@ -44,11 +44,28 @@
         },
         "behaviorProbe": {
           "name": "test-binop-numeric-greater-than",
-          "argv": ["/bin/bash", "-c", "test 7 -gt 4"],
+          "argv": [
+            "/bin/bash",
+            "-c",
+            "test 7 -gt 4"
+          ],
           "purpose": "Exercise the selected Bash test_binop implementation in baseline and transformed runs."
         },
         "reason": "Slice 2 investigation selector added after the original Slice 1 main selector returned PassUnsupported; the original outcome remains recorded above."
-      }
+      },
+      "selectorReview": [
+        {
+          "selector": "dynsym:260",
+          "identity": {
+            "address": "0x86810",
+            "index": 260,
+            "name": "test_binop",
+            "size": 256,
+            "table": "dynsym"
+          },
+          "reason": "Retain the reviewed Slice 2 test_binop selector; Slice 4a does not amend it."
+        }
+      ]
     },
     "caddy": {
       "selectors": [
@@ -61,7 +78,20 @@
       "memberPath": "usr/bin/caddy",
       "archiveSha256": "84fe201ea3c869bb23144e72e3f643b7d00395704ba98d958a4f780ce15b79ff",
       "sourceSha256": "3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6",
-      "selectionStatus": "selected"
+      "selectionStatus": "selected",
+      "selectorReview": [
+        {
+          "selector": "dynsym:140",
+          "identity": {
+            "address": "0x4714f0",
+            "index": 140,
+            "name": "main",
+            "size": 32,
+            "table": "dynsym"
+          },
+          "reason": "Retain the previously frozen exact Caddy main selector."
+        }
+      ]
     },
     "alpine-7zip": {
       "selectionStatus": "ineligible",
@@ -106,6 +136,2047 @@
       "archiveSha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
       "sourceSha256": "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6",
       "selectionStatus": "selected"
+    },
+    "gnu-coreutils": {
+      "archiveSha256": "ec8f090a14c684879dce251254d8d9ed0876d4480f750d5807ef04e5435e1c4d",
+      "memberPath": "bin/ls",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "8d0a90d5aa1f9151e09f0550a9db8522c0a9a035633de3d94debd2701299a255",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only generic _obstack_* support functions; no application entry/function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 6,
+        "symbols": [
+          {
+            "address": "0x13160",
+            "index": 123,
+            "name": "_obstack_newchunk",
+            "size": 332,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x13140",
+            "index": 124,
+            "name": "_obstack_begin_1",
+            "size": 24,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x132b0",
+            "index": 125,
+            "name": "_obstack_allocated_p",
+            "size": 52,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x13124",
+            "index": 126,
+            "name": "_obstack_begin",
+            "size": 20,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x13390",
+            "index": 127,
+            "name": "_obstack_memory_used",
+            "size": 40,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x132e4",
+            "index": 128,
+            "name": "_obstack_free",
+            "size": 164,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "curl": {
+      "archiveSha256": "880d20cb636d2c36b2f57c58ab284b442a1680365b488d3e696c147c4d84ef25",
+      "memberPath": "usr/bin/curl",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "bf8f7fbd808dcdd8fc5e414ea69700643f66d6d95e709777548cd835cbcf98b4",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "git": {
+      "archiveSha256": "435176549a9f5c8bbadaa126b64a036b38ea34ad9f3eb128dc40b8407a5b5620",
+      "memberPath": "usr/bin/git",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "54af380ba6ca1b36305358e99427a31ae4b0af5dc5cb6d0198c6f2f16e97651d",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:262"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:262",
+          "identity": {
+            "address": "0x27aa60",
+            "index": 262,
+            "name": "error",
+            "size": 188,
+            "table": "dynsym"
+          },
+          "reason": "Git diagnostic helper selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "openssl": {
+      "archiveSha256": "e7ba824de1e659c12e81f885bc0757a50c4d7a9f71de02687ad63d5a9e936e00",
+      "memberPath": "usr/bin/openssl",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "bc840e25ecb71ae7e84aed1e61980481b246fddb718159484f5a68ce1e199d09",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "perl": {
+      "archiveSha256": "8257ca5f2debe0b4229d98667fe0ed24a8b3b9421c96f847f4f48e9012659174",
+      "memberPath": "usr/bin/perl",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "a87e4138d1e33d240bd31be3dd5ec59017f729b7aa9bd6b3dc012dfcab85d69b",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:289"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:289",
+          "identity": {
+            "address": "0x4ac00",
+            "index": 289,
+            "name": "main",
+            "size": 348,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "sqlite": {
+      "archiveSha256": "1f14747c3e019164bc6ed4c1aba47d9705fd7ec990594669b073cd8e3ddc737d",
+      "memberPath": "usr/bin/sqlite3",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "b6af4211dd3def7d1755225d71009b8366ff01f997ff3fe84736d8376689f377",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "vim": {
+      "archiveSha256": "f5978404b9f661e634523910cabbb43d658ef032b76631580c624cc01c6551b7",
+      "memberPath": "usr/bin/vim.tiny",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "cedf060d3ba7f58a3e338258b8b223011fd9378d8e14bdb2814f909d11e72e13",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "nano": {
+      "archiveSha256": "5bff6e5ebceacca19a3df4777ac967aedaf6fe1148bbb51c2ed4b14a93d4a858",
+      "memberPath": "bin/nano",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "18bd9894ba278019a19762e9bfe892bd808bc54eb8ebff6363fda3c292de0568",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "jq": {
+      "archiveSha256": "c232e9407e0f47006dd6077804c1274fd2e4f8be02efc78822db748ed65bea99",
+      "memberPath": "usr/bin/jq",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "7783b0cb91736bb073d0cdeac6e3e05464abb0a5bddc235d03dd2cabad4aa080",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "ripgrep": {
+      "archiveSha256": "82bd2ff67cedf892c1906d7ecd2831605ec1f8ad74825f576f5519a9c82a02a3",
+      "memberPath": "usr/bin/rg",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "1f1f7f0dce26cf47dd44ea064ff3c22f1d7111671e53e55713be437806680b78",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "cmake": {
+      "archiveSha256": "457c1e246b50bbfc2cd6f0f0d1da09889c8bc24677b9acb8946c4c778eaa74e5",
+      "memberPath": "usr/bin/cmake",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "f9cdf554a4e27fa35a19e0ceeee9240faf09706d4a2f2db2d67d8bead877a013",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only C++ standard-library support functions; no CMake application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 12,
+        "symbols": [
+          {
+            "address": "0x4c9d0",
+            "index": 613,
+            "name": "_ZNSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaIS5_EED1Ev",
+            "size": 144,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x4d900",
+            "index": 614,
+            "name": "_ZNSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaIS5_EE17_M_realloc_insertIJRKS5_EEEvN9__gnu_cxx17__normal_iteratorIPS5_S7_EEDpOT_",
+            "size": 760,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x679b0",
+            "index": 615,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES5_St9_IdentityIS5_ESt4lessIS5_ESaIS5_EE29_M_get_insert_hint_unique_posESt23_Rb_tree_const_iteratorIS5_ERKS5_",
+            "size": 636,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x4c9d0",
+            "index": 616,
+            "name": "_ZNSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaIS5_EED2Ev",
+            "size": 144,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x4cc50",
+            "index": 617,
+            "name": "_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_",
+            "size": 224,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x4cb10",
+            "index": 618,
+            "name": "_ZNSt6vectorINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESaIS5_EE7reserveEm",
+            "size": 308,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xd5380",
+            "index": 619,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED0Ev",
+            "size": 108,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x32b8b0",
+            "index": 620,
+            "name": "_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EERKS8_SA_",
+            "size": 308,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x4c6d0",
+            "index": 621,
+            "name": "_ZNKSt5ctypeIcE8do_widenEc",
+            "size": 8,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xd5320",
+            "index": 622,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED1Ev",
+            "size": 96,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x66c70",
+            "index": 623,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES5_St9_IdentityIS5_ESt4lessIS5_ESaIS5_EE24_M_get_insert_unique_posERKS5_",
+            "size": 340,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xd5320",
+            "index": 624,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED2Ev",
+            "size": 96,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "ffmpeg": {
+      "archiveSha256": "7890aeb19a94d73e5d9281afa5ca07005804c1fca4f10791f4f2ce0df741b610",
+      "memberPath": "usr/bin/ffmpeg",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "249e6abb898538aeae5165a6cee0748b73f4791afb02e088d19bc5321dfe2a4e",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:371"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:371",
+          "identity": {
+            "address": "0xc240",
+            "index": 371,
+            "name": "main",
+            "size": 616,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "nginx": {
+      "archiveSha256": "c50ba73501e353702a748a57aab4817bfe7d1e8d6cc7a2e24c97248bd91462de",
+      "memberPath": "usr/sbin/nginx",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "0d4a817a083056083c1edd2e349312820a78f7ea5aa0d14b2e1d5509f34d67fb",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:1073"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:1073",
+          "identity": {
+            "address": "0x25540",
+            "index": 1073,
+            "name": "main",
+            "size": 2904,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "python": {
+      "archiveSha256": "6a07dd571f1a15af2f855d64571766fe44b73a57cc3b5ca79502bc89156a5e12",
+      "memberPath": "usr/bin/python3.11",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "304aa87a76ebb13fd22d253ac157f14980ff2cdb23e6274f3b045571405e07dc",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:785"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:785",
+          "identity": {
+            "address": "0x5d1a30",
+            "index": 785,
+            "name": "Py_BytesMain",
+            "size": 44,
+            "table": "dynsym"
+          },
+          "reason": "Python command-line entry routine Py_BytesMain selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "postgresql": {
+      "archiveSha256": "06559d42ee971439e6def8e4359e84577455f3172214b78bcb7d2a3ab74f9efd",
+      "memberPath": "usr/lib/postgresql/15/bin/psql",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "e73662103607154d9f84fb5073df581b4b9ba3b969d161bd14f715f4b25df876",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:221"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:221",
+          "identity": {
+            "address": "0x6f710",
+            "index": 221,
+            "name": "pg_encoding_to_char",
+            "size": 40,
+            "table": "dynsym"
+          },
+          "reason": "PostgreSQL encoding API pg_encoding_to_char selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "redis": {
+      "archiveSha256": "a25bf48365275f484203e35932a5105b40ac5d90fa873473b1c608918c777588",
+      "memberPath": "usr/bin/redis-check-rdb",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "de32db208c5d741b2ebaf104355aee133068d0c2ed10e405587eed1a7d9cff36",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:4007"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:4007",
+          "identity": {
+            "address": "0x61d80",
+            "index": 4007,
+            "name": "main",
+            "size": 2580,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "ruby": {
+      "archiveSha256": "e0a7c23c674cb6f952530d5b4ff8d100bf0a5357cc20b2487bbbcd66e2d1648c",
+      "memberPath": "usr/bin/ruby3.1",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "6d94663b02164f4d072f7ce7c875a97d8242d6e8162ef901b150736ca580006d",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only the _start process-entry stub; no Ruby application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 1,
+        "symbols": [
+          {
+            "address": "0xb80",
+            "index": 22,
+            "name": "_start",
+            "size": 52,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "gawk": {
+      "archiveSha256": "38f1cfc73847954dd2a0a94e414472a0d6ea0d1bb0c399d1f6e1948e15ff5880",
+      "memberPath": "usr/bin/gawk",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "8c1047d2cba2bc915c7c6ae3a1f1bc756c20c8c3d00238759f8353bba6ba2c43",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:316"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:316",
+          "identity": {
+            "address": "0x4667e0",
+            "index": 316,
+            "name": "error",
+            "size": 208,
+            "table": "dynsym"
+          },
+          "reason": "Gawk diagnostic helper error selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "grep": {
+      "archiveSha256": "2caf08393ef6ea18a52e7e4609a7bd13811ff53733b4e45d2c7b0957e8d592cf",
+      "memberPath": "bin/grep",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "d4323504915163bfb15b27d84d7dd7c35369d6a2bbba89e239d758044c1135b1",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only generic _obstack_* support functions; no grep application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 6,
+        "symbols": [
+          {
+            "address": "0x1d340",
+            "index": 156,
+            "name": "_obstack_newchunk",
+            "size": 332,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1d280",
+            "index": 157,
+            "name": "_obstack_begin_1",
+            "size": 188,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1d490",
+            "index": 158,
+            "name": "_obstack_allocated_p",
+            "size": 52,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1d1c4",
+            "index": 159,
+            "name": "_obstack_begin",
+            "size": 184,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1d570",
+            "index": 160,
+            "name": "_obstack_memory_used",
+            "size": 40,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1d4c4",
+            "index": 161,
+            "name": "_obstack_free",
+            "size": 168,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "sed": {
+      "archiveSha256": "a0ba2ac0e2f4fe2bfe9d74793b66061dbdf3a89a007e85c5277d6232e087e4e4",
+      "memberPath": "bin/sed",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "b5d4c730f921851b46db74b6a3d84e99c6a0e3797ba126061be24b4d86878f61",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only generic _obstack_* support functions; no sed application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 6,
+        "symbols": [
+          {
+            "address": "0x12030",
+            "index": 141,
+            "name": "_obstack_newchunk",
+            "size": 332,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x12010",
+            "index": 142,
+            "name": "_obstack_begin_1",
+            "size": 24,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x12180",
+            "index": 143,
+            "name": "_obstack_allocated_p",
+            "size": 52,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x11ff4",
+            "index": 144,
+            "name": "_obstack_begin",
+            "size": 20,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x12260",
+            "index": 145,
+            "name": "_obstack_memory_used",
+            "size": 40,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x121b4",
+            "index": 146,
+            "name": "_obstack_free",
+            "size": 164,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "findutils": {
+      "archiveSha256": "cc8792e769ff4a1280ff1a43b11a1858a72d858fb6eb871ec327ec8eebe99eaa",
+      "memberPath": "usr/bin/find",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "02953b247cc5538ed853c4a21d50dd789a964b21ae9908c0dfdf46358188f9fe",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "gnu-tar": {
+      "archiveSha256": "04a945d4f24068f9d4c44294014ef5a33fc6179a57021978afc7d08358e13df3",
+      "memberPath": "bin/tar",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "fa2df5eddc2295398bf869b103818b45184cfaa99ec66ae1af7ed3bdf4c94423",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:240"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:240",
+          "identity": {
+            "address": "0x3fd90",
+            "index": 240,
+            "name": "argp_parse",
+            "size": 3432,
+            "table": "dynsym"
+          },
+          "reason": "GNU tar option parser argp_parse selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "gnu-gzip": {
+      "archiveSha256": "cf0f383667fb65f0b0fd730198efc67c8c23582542bcb3c2b61f240c62e43ba9",
+      "memberPath": "bin/gzip",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "d3afaebcb97bf6fa214a813d89b108f48955665ea596228340ec80580ee55a0e",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "less": {
+      "archiveSha256": "eb430d92921f98b163031ee3ac81a96110d1f20bd84f67faab06dad50c75d744",
+      "memberPath": "usr/bin/less",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "2dd8d7734f5b43961b1d7243198ffaf1037539b122f2e266fccc9621104ed33b",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:94"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:94",
+          "identity": {
+            "address": "0x1c350",
+            "index": 94,
+            "name": "error",
+            "size": 560,
+            "table": "dynsym"
+          },
+          "reason": "Less diagnostic helper error selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "screen": {
+      "archiveSha256": "ebfe508503384aeae0578bf70a90556f9d3e0b78156ec73e2c6c172ec80c5c06",
+      "memberPath": "usr/bin/screen",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "19784efcc52ba72b528ca1c668cfa3fc539385ef93100f118b490937ec1cc0d7",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "tmux": {
+      "archiveSha256": "bbf91233312841253fb0c79c28d28d08680d23056674b4499aac14bd4831ac28",
+      "memberPath": "usr/bin/tmux",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "39d32aa901e277eea6eb447eeab472c0cc850ef783711ed26ce3ffee4e3f9011",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "rsync": {
+      "archiveSha256": "217a855088547e384e67c3a3ff2f8f57b159f9f829be1f78d552b3da15796484",
+      "memberPath": "usr/bin/rsync",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "9e5f67e9f13b62bbded845a3cfd2b29974273b014f8639e02bf1579cd99e5f3c",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "wget": {
+      "archiveSha256": "a5ff67df5132ab6792524b18b7139833d5fabc85512976bdd1ebf9eac695921c",
+      "memberPath": "usr/bin/wget",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "1687aab628a60ee9a2d9066e033062cbb636657c1adac7591e1b4236f3d9bb34",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:256"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:256",
+          "identity": {
+            "address": "0x498e0",
+            "index": 256,
+            "name": "locale_charset",
+            "size": 64,
+            "table": "dynsym"
+          },
+          "reason": "Wget locale_charset helper selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "lua": {
+      "archiveSha256": "fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b",
+      "memberPath": "usr/bin/lua5.4",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:107"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:107",
+          "identity": {
+            "address": "0x9d34",
+            "index": 107,
+            "name": "lua_pushfstring@@LUA_5.4",
+            "size": 208,
+            "table": "dynsym"
+          },
+          "reason": "Lua 5.4 formatted-string API selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "php": {
+      "archiveSha256": "adbd3c9ba7a301f04711a4d0afdb7930541388320a8f4d3d067b8666294cd0da",
+      "memberPath": "usr/bin/php8.2",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "da775982e70a7b95a81668745c0625bd24fbe67f307357d35cb8f94520f127d2",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:2339"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:2339",
+          "identity": {
+            "address": "0x28ab44",
+            "index": 2339,
+            "name": "sapi_startup",
+            "size": 96,
+            "table": "dynsym"
+          },
+          "reason": "PHP CLI SAPI startup routine selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "graphviz": {
+      "archiveSha256": "74f3147ffdf33c58ee70189b350d6f719c387806aff6c6786c7975bb0b6f91d4",
+      "memberPath": "usr/bin/dot_builtins",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "da7bcc5d49d04c60337091f3cd4a9279b0455c1dfa1af6763caf42c7678c3512",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:46"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:46",
+          "identity": {
+            "address": "0x1340",
+            "index": 46,
+            "name": "main",
+            "size": 740,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "strace": {
+      "archiveSha256": "751817724af91cb95df566a21a154f9a7dcdd938e700e5cb9a5a47eb19752ea2",
+      "memberPath": "usr/bin/strace",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "0e69fa123b3d9732645ce1ac8c89819d100f83cdc9e52a80565d9ad8e7d8cf28",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "file": {
+      "archiveSha256": "de027231666482a8ae108f7f9c64711e08382b23476bb1f67979f9e3c39905c6",
+      "memberPath": "usr/bin/file",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "19f8ec6c7cb2497d5f34d24ea24786c20857a0f859a9ca022bd77b809729d178",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "m4": {
+      "archiveSha256": "54238d48d2b7b90c9146d156cfa0d80254c4892730c5b57fce8dee0747127228",
+      "memberPath": "usr/bin/m4",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "8182c64018ae3a0affdf0f6f90c2a2065ca72f0de8a5d76f0f6de489f63be133",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only generic _obstack_* support functions; no m4 application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 6,
+        "symbols": [
+          {
+            "address": "0x20350",
+            "index": 158,
+            "name": "_obstack_newchunk",
+            "size": 332,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x20330",
+            "index": 159,
+            "name": "_obstack_begin_1",
+            "size": 24,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x204a0",
+            "index": 160,
+            "name": "_obstack_allocated_p",
+            "size": 52,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x20314",
+            "index": 161,
+            "name": "_obstack_begin",
+            "size": 20,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x20580",
+            "index": 162,
+            "name": "_obstack_memory_used",
+            "size": 40,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x204d4",
+            "index": 163,
+            "name": "_obstack_free",
+            "size": 164,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "bzip2": {
+      "archiveSha256": "7624d678ce308bc301f2932fb5c60392de09c569b9be4f2ae2dfe9a59cd73868",
+      "memberPath": "bin/bzip2",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "40cbbed6f2decef80c0620931b095623705422c19cb5c14b8b27f125a3a5be21",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "ncdu": {
+      "archiveSha256": "ccab8e1edffe96f6b6e4a8159779d6a5c9480d2aa0a166a88128f4b0da42bf43",
+      "memberPath": "usr/bin/ncdu",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "90a8f29b9976acc7f8958b07dfa0c882b178fbdb825daed722228039a1ba081f",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "htop": {
+      "archiveSha256": "3cd8f5612c694a1748fbf661f71d83ca3d8b6d71e629dd492f3ef6ab641c3b0a",
+      "memberPath": "usr/bin/htop",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "b1c570f3697d34828f9006c0215be3390bb0a9a710002c957525447c3d435954",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:616"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:616",
+          "identity": {
+            "address": "0x10d80",
+            "index": 616,
+            "name": "main",
+            "size": 20,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "nmap": {
+      "archiveSha256": "5ca4664fa66d56eae827b9c8c481916244f778c6649b8fba59def665dd74779c",
+      "memberPath": "usr/bin/nmap",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "5cd0d099170314bbf1bfbfae0392e38ac26175b9f5d1b1c47260c52616c79994",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:539"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:539",
+          "identity": {
+            "address": "0x346c0",
+            "index": 539,
+            "name": "main",
+            "size": 516,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "socat": {
+      "archiveSha256": "068a29cfeefee80d5b96b13049d15f7e76e1ff86db39e55a33cbcdf7fff543b3",
+      "memberPath": "usr/bin/socat",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "a77e9e102014dbf0f8a6d075a61d6dc5c1cf20d41da4ebc391a4827dd0009714",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "zero-ad": {
+      "archiveSha256": "2292b5164ce1ae79d3ff1425eaf677221d5d7144a10e8d8f7212c53ac370ab94",
+      "memberPath": "usr/games/pyrogenesis",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "1825257bed7391dc428d61f193b52edb69d1c88fd81b716dbdd5e8fd9138162e",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only Boost and C++ standard-library support functions; no 0 A.D. application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 26,
+        "symbols": [
+          {
+            "address": "0x111b20",
+            "index": 1020,
+            "name": "_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_",
+            "size": 276,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xddc30",
+            "index": 1022,
+            "name": "_ZNK5boost6system6detail21system_error_category7messageB5cxx11Ei",
+            "size": 248,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x81ee0",
+            "index": 1024,
+            "name": "_ZNKSt5ctypeIcE8do_widenEc",
+            "size": 72,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x113460",
+            "index": 1026,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt4pairIKS5_iESt10_Select1stIS8_ESt4lessIS5_ESaIS8_EE24_M_get_insert_unique_posERS7_",
+            "size": 392,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd640",
+            "index": 1034,
+            "name": "_ZNK5boost6system6detail21system_error_category23default_error_conditionEi",
+            "size": 160,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x2c00a0",
+            "index": 1035,
+            "name": "_ZNSt7__cxx1115basic_stringbufIwSt11char_traitsIwESaIwEED2Ev",
+            "size": 156,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd7b0",
+            "index": 1036,
+            "name": "_ZNK5boost6system6detail21system_error_category7messageEiPcm",
+            "size": 80,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x7c1f0",
+            "index": 1037,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED2Ev",
+            "size": 152,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x32c940",
+            "index": 1039,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt4pairIKS5_S5_ESt10_Select1stIS8_ESt4lessIS5_ESaIS8_EE24_M_get_insert_unique_posERS7_",
+            "size": 392,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x2c0140",
+            "index": 1041,
+            "name": "_ZNSt7__cxx1115basic_stringbufIwSt11char_traitsIwESaIwEED0Ev",
+            "size": 164,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xddb30",
+            "index": 1042,
+            "name": "_ZNK5boost6system6detail22generic_error_category7messageB5cxx11Ei",
+            "size": 248,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdddc0",
+            "index": 1044,
+            "name": "_ZNK5boost6system14error_category23default_error_conditionEi",
+            "size": 192,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x7c290",
+            "index": 1045,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED0Ev",
+            "size": 160,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdda90",
+            "index": 1047,
+            "name": "_ZNK5boost6system14error_category10equivalentEiRKNS0_15error_conditionE",
+            "size": 152,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdf680",
+            "index": 1048,
+            "name": "_ZNK5boost6system6detail12std_category10equivalentERKSt10error_codei",
+            "size": 724,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd570",
+            "index": 1050,
+            "name": "_ZNK5boost6system14error_category10equivalentERKNS0_10error_codeEi",
+            "size": 128,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd800",
+            "index": 1051,
+            "name": "_ZNK5boost6system6detail22generic_error_category7messageEiPcm",
+            "size": 80,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd9b0",
+            "index": 1052,
+            "name": "_ZNK5boost6system14error_category7messageEiPcm",
+            "size": 220,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdc0b0",
+            "index": 1055,
+            "name": "_ZStplIwSt11char_traitsIwESaIwEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_",
+            "size": 280,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdfe90",
+            "index": 1060,
+            "name": "_ZNK5boost6system12system_error4whatEv",
+            "size": 388,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdf960",
+            "index": 1061,
+            "name": "_ZNK5boost6system6detail12std_category10equivalentEiRKSt15error_condition",
+            "size": 1316,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x32cad0",
+            "index": 1063,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt4pairIKS5_S5_ESt10_Select1stIS8_ESt4lessIS5_ESaIS8_EE29_M_get_insert_hint_unique_posESt23_Rb_tree_const_iteratorIS8_ERS7_",
+            "size": 704,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x2c00a0",
+            "index": 1066,
+            "name": "_ZNSt7__cxx1115basic_stringbufIwSt11char_traitsIwESaIwEED1Ev",
+            "size": 156,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x1135f0",
+            "index": 1070,
+            "name": "_ZNSt8_Rb_treeINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESt4pairIKS5_iESt10_Select1stIS8_ESt4lessIS5_ESaIS8_EE29_M_get_insert_hint_unique_posESt23_Rb_tree_const_iteratorIS8_ERS7_",
+            "size": 704,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x7c1f0",
+            "index": 1071,
+            "name": "_ZNSt7__cxx1115basic_stringbufIcSt11char_traitsIcESaIcEED1Ev",
+            "size": 152,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xdd5f0",
+            "index": 1076,
+            "name": "_ZNK5boost6system14error_category6failedEi",
+            "size": 76,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "acl": {
+      "archiveSha256": "e3d48025d130ba782e2753ba97b3b288d8781a036081d401ce151d5f11e673fd",
+      "memberPath": "bin/getfacl",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "f34d6ec69043be0ae2fb5113c4af036b8a0f58e16be3752e64bf86ef98a3f102",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "apache2": {
+      "archiveSha256": "4a0b6dc299783ec37966c7c17a08ba1d9ceff47f33563f83275025f750da42ab",
+      "memberPath": "usr/sbin/apache2",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "e3e2ccf3248791b8541a0913b16d2ca7ea49bff634d319133225868182a44887",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:3347"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:3347",
+          "identity": {
+            "address": "0x3f7c0",
+            "index": 3347,
+            "name": "main",
+            "size": 2848,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "aria2": {
+      "archiveSha256": "9a36a61d799cedcc4bdb550e364bd34502660fe7c451f686a05ef5c89fa418ac",
+      "memberPath": "usr/bin/aria2c",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "208b455e3d64bb505877a6baed3a3778be51dcbdc6520e03c23a26fe8b9d06f2",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:27"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:27",
+          "identity": {
+            "address": "0x1200",
+            "index": 27,
+            "name": "_ZN5aria210OutputFile6printfEPKcz",
+            "size": 176,
+            "table": "dynsym"
+          },
+          "reason": "Aria2 OutputFile::printf routine selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "attr": {
+      "archiveSha256": "d733cab725efd8f198267a129008a556edcf77ce122cca9425709aa1e912b5fd",
+      "memberPath": "usr/bin/getfattr",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "0a590849d7194fb2cafbf789afe972c13a91355a91c166c2bb8cd93dfddef1e3",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "bind9": {
+      "archiveSha256": "3d1d6796e1c2a9c0accf6f42f0d799920531a823099276d8236d892e8caf3d9c",
+      "memberPath": "usr/bin/dig",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "12718cc036b439245e74acceff6c320d1673f7eb4994d8b016a7b09e73e34258",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:372"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:372",
+          "identity": {
+            "address": "0x7ac0",
+            "index": 372,
+            "name": "main",
+            "size": 76,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "bison": {
+      "archiveSha256": "00301cacacd98f2bece7cfc1d2eaf133596bfba4c5fd89d6bf5f8c3d51d62755",
+      "memberPath": "usr/bin/bison",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "2bda3140c960bdd6de7d9706928796a44b441bd33452d860fad879e91c6c1236",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only generic _obstack_* support functions; no bison application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 6,
+        "symbols": [
+          {
+            "address": "0x5dd60",
+            "index": 147,
+            "name": "_obstack_newchunk",
+            "size": 332,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x5dd40",
+            "index": 148,
+            "name": "_obstack_begin_1",
+            "size": 24,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x5deb0",
+            "index": 149,
+            "name": "_obstack_allocated_p",
+            "size": 52,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x5dd24",
+            "index": 150,
+            "name": "_obstack_begin",
+            "size": 20,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x5df90",
+            "index": 151,
+            "name": "_obstack_memory_used",
+            "size": 40,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x5dee4",
+            "index": 152,
+            "name": "_obstack_free",
+            "size": 164,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "cpio": {
+      "archiveSha256": "9af6bd9db2643d0422cdd77ec2df50e0ca11da78456321cbeaac445f998f96fd",
+      "memberPath": "bin/cpio",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "e5762e8c23a05bdb78a7e3c1cbf2308c31d30d7801e513905ca1ddfdb93620b3",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:141"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:141",
+          "identity": {
+            "address": "0x166e0",
+            "index": 141,
+            "name": "argp_parse",
+            "size": 3440,
+            "table": "dynsym"
+          },
+          "reason": "Cpio option parser argp_parse selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "dos2unix": {
+      "archiveSha256": "23f7f216467ba7ef0102c7f1a41bc31552d850cb91d89d63c6c84260cef918e7",
+      "memberPath": "usr/bin/dos2unix",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "4ad9bd42720d8861798f32a1cdb98b7cafa890dd7f51c3ad45716dc8f6856e76",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "flex": {
+      "archiveSha256": "e457c7052b77de6526b417387d676b63e1b51d4be36be255cf868b2a3c8f23ed",
+      "memberPath": "usr/bin/flex",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "887d9fe3fbe9d44a2481694bd3586e24e78249e55db8119eaa98cd5503d92100",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "gdb": {
+      "archiveSha256": "8e195d360db0634c4048b48797f0aba9dc2abb759669acd08b2415b62c92cf4d",
+      "memberPath": "usr/bin/gdb",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "ccec5a379f1c1a06df2aa05b03ffe15c76d3c8089eddf9f19c6217f76126cf8e",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:868"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:868",
+          "identity": {
+            "address": "0x13c444",
+            "index": 868,
+            "name": "xrealloc",
+            "size": 68,
+            "table": "dynsym"
+          },
+          "reason": "GDB allocation helper xrealloc selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "git-lfs": {
+      "archiveSha256": "b6d69c986d219a5000a0f3c33a20c619a7f83d4752c163c35a588152eb71b01e",
+      "memberPath": "usr/bin/git-lfs",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "6a21bba71cee1c3cfab6ab0bc3c94e4d72d9d82d5440e3c1d68f8faf6d7ddd1c",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:83"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:83",
+          "identity": {
+            "address": "0x4684a0",
+            "index": 83,
+            "name": "main",
+            "size": 32,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "imagemagick": {
+      "archiveSha256": "d0088d83db2d0b6b43e30928570e4fdfd998c0cae0a03c2232568d7062ab7f91",
+      "memberPath": "usr/bin/identify-im6.q16",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "416d59be997e1562a3365552b75318adf4a2dce166b2ee47cb3e60c78a0a1497",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "iperf3": {
+      "archiveSha256": "a81128ba14dcac84bc668a8c90b549435e180c221c2e3408b2a05b9cae29d1bb",
+      "memberPath": "usr/bin/iperf3",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "8689224b9ce9fa94adb4ead441428947c448b141ebc8f6b0492e7034c8f378e5",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "iproute2": {
+      "archiveSha256": "58fad55c5a29be6c1e6301d0c572f2ac5e5962ff244e7da3784c1b29ffc6c6bf",
+      "memberPath": "sbin/ip",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "2c9d712b497ee2d6c436da1dd09fb88f3a7ff535bbece9bab0e9a03c5e6cb835",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:716"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:716",
+          "identity": {
+            "address": "0xedc0",
+            "index": 716,
+            "name": "main",
+            "size": 2412,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "irssi": {
+      "archiveSha256": "a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44",
+      "memberPath": "usr/bin/irssi",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "13b2602f60066a35318d2dc451250f650970c30309ccdce2b0113e5f8d147db5",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:483"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:483",
+          "identity": {
+            "address": "0x20600",
+            "index": 483,
+            "name": "main",
+            "size": 1368,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "kmod": {
+      "archiveSha256": "641057647e90b035148a40a56da51f030838f7b614e6f7896d36a18a316ef2c4",
+      "memberPath": "bin/kmod",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "94a66d567efa9ca67f80f9cb3e67ecd5073fa20cadb2242a3d02947425cb91f4",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "logrotate": {
+      "archiveSha256": "dd65bc816fa6196005330634079221faf40e41ef4bdfdba40e96e0b5794046cf",
+      "memberPath": "usr/sbin/logrotate",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "5543c8476a1d71da834f24e6b6e72e288b61d6fa3584b5d9374addcddc0b441a",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "lsof": {
+      "archiveSha256": "f3857366f016abd9a31d570b6495f8080c632753627a7f16418d27a1ce470dd4",
+      "memberPath": "usr/bin/lsof",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "d022e2f76b4e9d73de4a7c27cb887c7718144ac53fe35b843a9f946e7daee7b0",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "man-db": {
+      "archiveSha256": "baece28f5fd871b471f9e67c9172e1c06cbabe9ff297cc12051b3772be1f9c35",
+      "memberPath": "usr/bin/man",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "b10e6c1fdacff09c6f607dffa779e54a7eeee08a2fe3ed7f4e6e0c374db03cc1",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "micro": {
+      "archiveSha256": "f7470ba8c7e7fd3bbb0ed4a65a1a544eefb5bb7c74c791e6de025b48d540c498",
+      "memberPath": "usr/bin/micro",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "18798630661035a9327426ab0857c163b84cc13f26ded5d84ed672253f6a8198",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "minicom": {
+      "archiveSha256": "86d360ac680aa49ae2f4ec85a5928598e5744435c027a01ef141ac2b58d18260",
+      "memberPath": "usr/bin/minicom",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "32f2e09ff73278993836577732a777c327e47c609f5e70c1fbd8d8c0fb41b015",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "mosh": {
+      "archiveSha256": "3abbac9eba8c2713051a791f592aded7ae237b9176b63df0c2eb7aaace91e1c9",
+      "memberPath": "usr/bin/mosh-client",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "5d42730d8e0aa04b149c9bd2aa3a36a367184190007511a631f93fbde364a66d",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only Protocol Buffers runtime functions; no Mosh application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 4,
+        "symbols": [
+          {
+            "address": "0x40e40",
+            "index": 227,
+            "name": "_ZN6google8protobuf11MessageLite25OnDemandRegisterArenaDtorEPNS0_5ArenaE",
+            "size": 68,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x40fd0",
+            "index": 229,
+            "name": "_ZN6google8protobuf8internal21arena_destruct_objectINS1_16InternalMetadata9ContainerINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEEEEvPv",
+            "size": 120,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x42460",
+            "index": 231,
+            "name": "_ZN6google8protobuf8internal16InternalMetadata27mutable_unknown_fields_slowINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEEEPT_v",
+            "size": 232,
+            "table": "dynsym"
+          },
+          {
+            "address": "0x42190",
+            "index": 232,
+            "name": "_ZN6google8protobuf2io19EpsCopyOutputStream23WriteStringMaybeAliasedEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPh",
+            "size": 400,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "mpv": {
+      "archiveSha256": "7e35a287888bc6adc48ffdfb37752d6bad42962e1b3829182920c83b052678bf",
+      "memberPath": "usr/bin/mpv",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "13b23367d2c4c62dd8912c5a91c0bc121f1a316aa6579ed819d72e879c7d8c5a",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:1382"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:1382",
+          "identity": {
+            "address": "0x665c0",
+            "index": 1382,
+            "name": "main",
+            "size": 4,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "neovim": {
+      "archiveSha256": "3b236f662e330050bd35911372025074745124516f974be96e4dcdf07bccd15f",
+      "memberPath": "usr/bin/nvim",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "4f350bd91187b9ba4392cb48c8bc8f9d33bdba96e357540c2eb9e2032ff90ba4",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:2543"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:2543",
+          "identity": {
+            "address": "0x86e40",
+            "index": 2543,
+            "name": "main",
+            "size": 12780,
+            "table": "dynsym"
+          },
+          "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
+        }
+      ]
+    },
+    "ninja-build": {
+      "archiveSha256": "28e211d931c561cb48df5bfe06a98b26ba1874d677aca07ddf1172b255f8937f",
+      "memberPath": "usr/bin/ninja",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "c33483364705a23a1a2fe7daca8c0a911a507e721ceba3cdc8751d98e8232404",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF exposes only C++ standard-library support functions; no Ninja application function is available for individual selection.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "address": "0x343e0",
+            "index": 170,
+            "name": "_ZNKSt5ctypeIcE8do_widenEc",
+            "size": 8,
+            "table": "dynsym"
+          },
+          {
+            "address": "0xbf40",
+            "index": 171,
+            "name": "_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_",
+            "size": 168,
+            "table": "dynsym"
+          }
+        ]
+      }
+    },
+    "pigz": {
+      "archiveSha256": "8a5162a46e778ee7ca8e1394f8104cff7be40f510f46438781085c7f49806859",
+      "memberPath": "usr/bin/pigz",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "ec03db52a3f0042dfa10ae8bdda99198781405924a21caf69ff3257980120cf5",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "squashfs-tools": {
+      "archiveSha256": "31fe4b1315aedb076b54662662da00d52c7c6fa85d64d93f657a3cd5680f916c",
+      "memberPath": "usr/bin/mksquashfs",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "82f6a73c4ade40a9c0c58215fb576368cff385458d9c3364ea40cd60b77445e5",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "subversion": {
+      "archiveSha256": "05bd653edf0506cc26464d3dd5e81b38f97894e12b855c85a0bc041c02956c63",
+      "memberPath": "usr/bin/svn",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "a10208715d64cb50153c9c07b6a92e53fa03df988bc83a99b8c288eeca5c446c",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "sysstat": {
+      "archiveSha256": "57c46abc33af8ea88b0dee38d62d0a630c1802bdd6372bd8dfec7407a7b66c57",
+      "memberPath": "usr/bin/iostat",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "6f5c0fb3bd4355ca91fc7db897d11eaa3cccee6f6a8c29a2b3e734ed9448c19a",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "tcpdump": {
+      "archiveSha256": "a5d1953a3b31e9ab94a1dc19a566853aaae69c2ab5ccd78eb0c9cc333ea75817",
+      "memberPath": "usr/bin/tcpdump",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "274fbcdcb0fe1646e3694b9b130e0f26491561b378fd571003988ec63fc8a971",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "tig": {
+      "archiveSha256": "d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530",
+      "memberPath": "usr/bin/tig",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:197"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:197",
+          "identity": {
+            "address": "0xf120",
+            "index": 197,
+            "name": "warn",
+            "size": 240,
+            "table": "dynsym"
+          },
+          "reason": "Tig warning helper selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "traceroute": {
+      "archiveSha256": "40f8170db2901ce9eff5f619933df70992952bdd9f10ac80b6d402e26cefda1a",
+      "memberPath": "usr/bin/traceroute.db",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "6e5e0316d09bb5eacada89adcb4cd03d06804be58f603003c64a1c5e0d10903e",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:82"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:82",
+          "identity": {
+            "address": "0x7544",
+            "index": 82,
+            "name": "error",
+            "size": 52,
+            "table": "dynsym"
+          },
+          "reason": "Traceroute diagnostic helper selected by its exact dynsym identity."
+        }
+      ]
+    },
+    "unzip": {
+      "archiveSha256": "2ab1b850b61f4c5666903827f04e6c6297363868354d0a6c1ff2f5edb106d243",
+      "memberPath": "usr/bin/unzip",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "b607a8f5f7056dcccb7d81e83cd25115d73e0ef07e337581a4f591ceb01e6f41",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "util-linux": {
+      "archiveSha256": "c30366915d4dc21106d69c3d5a2bf6b010c4c2ff508a1231ede4620aed9874fc",
+      "memberPath": "bin/lsblk",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "8a797bb55c2d950f07eaf5955378fff8c219abf898eac53a88e816e84dbf55c2",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "whois": {
+      "archiveSha256": "2e0df66d52cf3ca74a06b6cb4ef69bb21c4cd92588e63e2e34ebea00873b051e",
+      "memberPath": "usr/bin/whois",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "7cabef00a2d2f6c5707ea18e693937b840a2ad9184f6f783e3a63113ed7cde01",
+      "selectionStatus": "ineligible",
+      "selectors": [],
+      "reason": "The locked ELF has no defined, sized STT_FUNC symbols in its bounded .dynsym/.symtab inventory.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 0,
+        "symbols": []
+      }
+    },
+    "zip": {
+      "archiveSha256": "466ba35ece2f7b2dbdae389a36b6b5c7a92cb2de426ec2921682ddec399379f1",
+      "memberPath": "usr/bin/zip",
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "glibc",
+      "sourceSha256": "a0ddf9602c911bcf1a4f5b3e16319bc65f375cb3b31a662ef0c3b624c6a25608",
+      "selectionStatus": "selected",
+      "selectors": [
+        "dynsym:112"
+      ],
+      "selectorReview": [
+        {
+          "selector": "dynsym:112",
+          "identity": {
+            "address": "0xeb30",
+            "index": 112,
+            "name": "error",
+            "size": 20,
+            "table": "dynsym"
+          },
+          "reason": "Zip diagnostic helper selected by its exact dynsym identity."
+        }
+      ]
     }
   },
   "pilotCandidates": {
@@ -133,6 +2204,538 @@
     "nodejs": {
       "memberPath": "data/data/com.termux/files/usr/bin/node",
       "runtime": "bionic",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "gnu-coreutils": {
+      "memberPath": "bin/ls",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "curl": {
+      "memberPath": "usr/bin/curl",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "git": {
+      "memberPath": "usr/bin/git",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "openssl": {
+      "memberPath": "usr/bin/openssl",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "perl": {
+      "memberPath": "usr/bin/perl",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "sqlite": {
+      "memberPath": "usr/bin/sqlite3",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "vim": {
+      "memberPath": "usr/bin/vim.tiny",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "nano": {
+      "memberPath": "bin/nano",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "jq": {
+      "memberPath": "usr/bin/jq",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "ripgrep": {
+      "memberPath": "usr/bin/rg",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "cmake": {
+      "memberPath": "usr/bin/cmake",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "ffmpeg": {
+      "memberPath": "usr/bin/ffmpeg",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "nginx": {
+      "memberPath": "usr/sbin/nginx",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "python": {
+      "memberPath": "usr/bin/python3.11",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "postgresql": {
+      "memberPath": "usr/lib/postgresql/15/bin/psql",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "redis": {
+      "memberPath": "usr/bin/redis-check-rdb",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "ruby": {
+      "memberPath": "usr/bin/ruby3.1",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "gawk": {
+      "memberPath": "usr/bin/gawk",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "grep": {
+      "memberPath": "bin/grep",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "sed": {
+      "memberPath": "bin/sed",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "findutils": {
+      "memberPath": "usr/bin/find",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "gnu-tar": {
+      "memberPath": "bin/tar",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "gnu-gzip": {
+      "memberPath": "bin/gzip",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "less": {
+      "memberPath": "usr/bin/less",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "screen": {
+      "memberPath": "usr/bin/screen",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "tmux": {
+      "memberPath": "usr/bin/tmux",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "rsync": {
+      "memberPath": "usr/bin/rsync",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "wget": {
+      "memberPath": "usr/bin/wget",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "lua": {
+      "memberPath": "usr/bin/lua5.4",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "php": {
+      "memberPath": "usr/bin/php8.2",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "graphviz": {
+      "memberPath": "usr/bin/dot_builtins",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "strace": {
+      "memberPath": "usr/bin/strace",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "file": {
+      "memberPath": "usr/bin/file",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "m4": {
+      "memberPath": "usr/bin/m4",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "bzip2": {
+      "memberPath": "bin/bzip2",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "ncdu": {
+      "memberPath": "usr/bin/ncdu",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "htop": {
+      "memberPath": "usr/bin/htop",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "nmap": {
+      "memberPath": "usr/bin/nmap",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "socat": {
+      "memberPath": "usr/bin/socat",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "zero-ad": {
+      "memberPath": "usr/games/pyrogenesis",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "acl": {
+      "memberPath": "bin/getfacl",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "apache2": {
+      "memberPath": "usr/sbin/apache2",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "aria2": {
+      "memberPath": "usr/bin/aria2c",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "attr": {
+      "memberPath": "usr/bin/getfattr",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "bind9": {
+      "memberPath": "usr/bin/dig",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "bison": {
+      "memberPath": "usr/bin/bison",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "cpio": {
+      "memberPath": "bin/cpio",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "dos2unix": {
+      "memberPath": "usr/bin/dos2unix",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "flex": {
+      "memberPath": "usr/bin/flex",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "gdb": {
+      "memberPath": "usr/bin/gdb",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "git-lfs": {
+      "memberPath": "usr/bin/git-lfs",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "imagemagick": {
+      "memberPath": "usr/bin/identify-im6.q16",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "iperf3": {
+      "memberPath": "usr/bin/iperf3",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "iproute2": {
+      "memberPath": "sbin/ip",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "irssi": {
+      "memberPath": "usr/bin/irssi",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "kmod": {
+      "memberPath": "bin/kmod",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "logrotate": {
+      "memberPath": "usr/sbin/logrotate",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "lsof": {
+      "memberPath": "usr/bin/lsof",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "man-db": {
+      "memberPath": "usr/bin/man",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "micro": {
+      "memberPath": "usr/bin/micro",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "minicom": {
+      "memberPath": "usr/bin/minicom",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "mosh": {
+      "memberPath": "usr/bin/mosh-client",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "mpv": {
+      "memberPath": "usr/bin/mpv",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "neovim": {
+      "memberPath": "usr/bin/nvim",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "ninja-build": {
+      "memberPath": "usr/bin/ninja",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "pigz": {
+      "memberPath": "usr/bin/pigz",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "squashfs-tools": {
+      "memberPath": "usr/bin/mksquashfs",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "subversion": {
+      "memberPath": "usr/bin/svn",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "sysstat": {
+      "memberPath": "usr/bin/iostat",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "tcpdump": {
+      "memberPath": "usr/bin/tcpdump",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "tig": {
+      "memberPath": "usr/bin/tig",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "traceroute": {
+      "memberPath": "usr/bin/traceroute.db",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "unzip": {
+      "memberPath": "usr/bin/unzip",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "util-linux": {
+      "memberPath": "bin/lsblk",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "whois": {
+      "memberPath": "usr/bin/whois",
+      "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "zip": {
+      "memberPath": "usr/bin/zip",
+      "runtime": "glibc",
       "passes": [
         "control-flow-flattening"
       ]

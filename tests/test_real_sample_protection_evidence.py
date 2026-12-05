@@ -855,10 +855,30 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             with self.subTest(selector=selector):
                 self.assertTrue(GATE.validate_protection_selectors([selector]))
 
-    def test_locked_pilot_policy_has_three_exact_selectors_and_one_measured_ineligibility(self) -> None:
+    def test_locked_policy_preserves_existing_selectors_and_records_the_glibc_tranche(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         POLICY_VALIDATOR.validate(policy)
-        self.assertEqual({"gnu-bash", "caddy", "alpine-7zip", "nodejs"}, set(policy["projects"]))
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        glibc_ids = {
+            row["projectId"]
+            for row in manifest["corpus"]["projects"]
+            if row["target"]["runtime"] == "glibc"
+        }
+        self.assertEqual(glibc_ids | {"alpine-7zip", "nodejs"}, set(policy["projects"]))
+        self.assertEqual(
+            31,
+            sum(
+                policy["projects"][project_id]["selectionStatus"] == "selected"
+                for project_id in glibc_ids
+            ),
+        )
+        self.assertEqual(
+            47,
+            sum(
+                policy["projects"][project_id]["selectionStatus"] == "ineligible"
+                for project_id in glibc_ids
+            ),
+        )
         self.assertEqual("dynsym:260", policy["projects"]["gnu-bash"]["selectors"][0])
         bash_amendment = policy["projects"]["gnu-bash"]["selectorAmendment"]
         self.assertEqual("dynsym:2385", bash_amendment["previousSelector"])
@@ -887,6 +907,40 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
+
+    def test_protection_policy_tracks_all_glibc_rows_and_existing_musl_bionic_pilots(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        glibc_ids = {
+            row["projectId"]
+            for row in manifest["corpus"]["projects"]
+            if row["target"]["runtime"] == "glibc"
+        }
+        expected = glibc_ids | {"alpine-7zip", "nodejs"}
+        self.assertEqual(78, len(glibc_ids))
+        self.assertEqual(expected, set(policy["pilotCandidates"]))
+        self.assertEqual(expected, set(policy["projects"]))
+
+    def test_policy_selector_review_identity_is_bound_to_its_exact_selector(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        policy["projects"]["gnu-bash"]["selectorReview"] = [{
+            "selector": "dynsym:260",
+            "identity": {
+                "table": "dynsym",
+                "index": 260,
+                "name": "test_binop",
+                "address": "0x86810",
+                "size": 256,
+            },
+            "reason": "Retain the reviewed Slice 2 Bash probe selector.",
+        }]
+        policy["projects"]["gnu-bash"]["selectorReview"][0]["identity"]["index"] = 261
+        with self.assertRaisesRegex(SystemExit, "review identity"):
+            POLICY_VALIDATOR.validate(policy)
+
+    def test_policy_allows_symbol_names_containing_the_all_substring(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        POLICY_VALIDATOR.validate(policy)
 
     def test_protection_policy_accepts_an_exact_empty_inventory_for_ineligible_row(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
@@ -1300,8 +1354,8 @@ Symbol table '.dynsym' contains 3 entries:
             summary = RENDER.finalize_function_protection_roots(
                 manifest["corpus"]["projects"], artifact_root, policy, "pr"
             )
-            self.assertEqual(4, summary["pilotProjectCount"])
-            self.assertEqual(4, summary["observedProjectCount"])
+            self.assertEqual(len(policy["pilotCandidates"]), summary["pilotProjectCount"])
+            self.assertEqual(len(policy["pilotCandidates"]), summary["observedProjectCount"])
             project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
             for project_id in policy["pilotCandidates"]:
                 project = project_by_id[project_id]
