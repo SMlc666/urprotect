@@ -1362,7 +1362,7 @@ Symbol table '.dynsym' contains 3 entries:
             )
             self.assertEqual([], errors)
 
-    def test_unavailable_source_gets_a_terminal_blocked_record_for_each_pilot(self) -> None:
+    def test_unavailable_source_gets_a_terminal_blocked_record_for_each_tracked_row(self) -> None:
         manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as directory:
@@ -1384,7 +1384,10 @@ Symbol table '.dynsym' contains 3 entries:
             summary = RENDER.finalize_function_protection_roots(
                 manifest["corpus"]["projects"], artifact_root, policy, "pr"
             )
-            self.assertEqual(len(policy["pilotCandidates"]), summary["pilotProjectCount"])
+            self.assertEqual(2, summary["schemaVersion"])
+            self.assertEqual(len(policy["pilotCandidates"]), summary["trackedProjectCount"])
+            self.assertEqual(78, summary["glibcProjectCount"])
+            self.assertNotIn("pilotProjectCount", summary)
             self.assertEqual(len(policy["pilotCandidates"]), summary["observedProjectCount"])
             project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
             for project_id in policy["pilotCandidates"]:

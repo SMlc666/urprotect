@@ -34,6 +34,32 @@ def load_renderer():
 
 
 class RealSampleAggregateTests(unittest.TestCase):
+    def test_function_protection_markdown_names_the_current_tracked_cohort(self) -> None:
+        renderer = load_renderer()
+        markdown = renderer.markdown_report({
+            "tier": "pr",
+            "identityCount": 100,
+            "coverage": {"approvedTargetProjectCount": 100, "shortfall": 0},
+            "evidenceMode": "ci-evidence",
+            "schemaVersion": 2,
+            "firstFailureLayers": {},
+            "records": [],
+            "functionProtection": {
+                "trackedProjectCount": 80,
+                "glibcProjectCount": 78,
+                "records": [],
+            },
+            "featureHistogram": [],
+            "runtimeCoverage": {},
+            "loaderCoverage": {},
+            "producerCoverage": {},
+            "pageSizeCoverage": {},
+            "unexpectedOutcomes": [],
+        })
+
+        self.assertIn("## Function-protection tracked rows (80 tracked; 78 glibc)", markdown)
+        self.assertNotIn("pilot", markdown.lower())
+
     def test_checked_in_baseline_is_distinct_identity_schema_two(self) -> None:
         aggregate = json.loads(BASELINE.read_text(encoding="utf-8"))
         self.assertEqual(aggregate["schemaVersion"], 2)

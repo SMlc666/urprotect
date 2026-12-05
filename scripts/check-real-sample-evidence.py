@@ -3082,14 +3082,18 @@ def expected_function_protection_aggregate(
     root: Path,
     protection_policy: dict[str, Any],
 ) -> tuple[dict[str, Any], list[str]]:
-    pilots = protection_policy.get("pilotCandidates")
-    if not isinstance(pilots, dict):
-        return {}, ["protection policy pilotCandidates must be an object"]
+    tracked_rows = protection_policy.get("pilotCandidates")
+    if not isinstance(tracked_rows, dict):
+        return {}, ["protection policy tracked rows must be an object"]
     project_by_id = {project.get("projectId"): project for project in projects}
     records: list[dict[str, Any]] = []
     errors: list[str] = []
-    for project_id in sorted(pilots):
+    glibc_count = 0
+    for project_id in sorted(tracked_rows):
         project = project_by_id.get(project_id)
+        target = project.get("target") if isinstance(project, dict) else None
+        if isinstance(target, dict) and target.get("runtime") == "glibc":
+            glibc_count += 1
         sample_root = root / project_id / "function-protection"
         try:
             report = read_json(sample_root / "report.json", f"{project_id}/function-protection/report.json")
@@ -3114,8 +3118,9 @@ def expected_function_protection_aggregate(
             "rootSha256": checksums.get("rootSha256"),
         })
     return {
-        "schemaVersion": 1,
-        "pilotProjectCount": len(pilots),
+        "schemaVersion": 2,
+        "trackedProjectCount": len(tracked_rows),
+        "glibcProjectCount": glibc_count,
         "observedProjectCount": len(records),
         "records": records,
     }, errors
