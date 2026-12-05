@@ -16,9 +16,10 @@ from real_sample_symbol_inventory import validate_protection_selectors
 PASSES = {"control-flow-flattening", "register-permutation"}
 RUNTIMES = {"glibc", "musl", "bionic"}
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
-PILOT_CANDIDATES = {
-    "gnu-bash": ("bin/bash", "glibc"),
-    "caddy": ("usr/bin/caddy", "glibc"),
+INDEX_SELECTOR = re.compile(r"^(symtab|dynsym):(0|[1-9][0-9]*)$")
+REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
+MANIFEST_PATH = REPOSITORY_ROOT / "fixtures/real-samples/manifest.json"
+NON_GLIBC_CANDIDATES = {
     "alpine-7zip": ("usr/bin/7z", "musl"),
     "nodejs": ("data/data/com.termux/files/usr/bin/node", "bionic"),
 }
@@ -62,22 +63,88 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
+def expected_candidate_rows() -> dict[str, tuple[str, str]]:
+    try:
+        manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as error:
+        fail(f"could not read locked real-sample manifest: {error}")
+    rows = manifest.get("corpus", {}).get("projects", []) if isinstance(manifest, dict) else []
+    expected = dict(NON_GLIBC_CANDIDATES)
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("projectId"), str):
+            fail("locked real-sample manifest contains a malformed project row")
+        target = row.get("target")
+        if not isinstance(target, dict) or target.get("runtime") != "glibc":
+            continue
+        provenance = row.get("provenance")
+        member_path = provenance.get("artifactPath") if isinstance(provenance, dict) else None
+        if not isinstance(member_path, str) or not member_path:
+            fail(f"{row['projectId']}: glibc manifest row has no declared member path")
+        expected[row["projectId"]] = (member_path, "glibc")
+    if sum(runtime == "glibc" for _, runtime in expected.values()) != 78:
+        fail("locked manifest must declare exactly 78 glibc project rows")
+    return expected
+
+
+def validate_selector_review(project_id: str, selectors: list[str], reviews: object) -> None:
+    if not isinstance(reviews, list) or len(reviews) != len(selectors):
+        fail(f"{project_id}: every exact glibc selector requires one reviewed identity")
+    for index, (selector, review) in enumerate(zip(selectors, reviews)):
+        label = f"{project_id}: selectorReview[{index}]"
+        if not isinstance(review, dict) or set(review) != {"selector", "identity", "reason"}:
+            fail(f"{label} must contain only selector, identity, and reason")
+        if review.get("selector") != selector:
+            fail(f"{label} selector does not match the exact policy selector")
+        identity = review.get("identity")
+        if not isinstance(identity, dict) or set(identity) != {"table", "index", "name", "address", "size"}:
+            fail(f"{label} review identity has an invalid shape")
+        table = identity.get("table")
+        symbol_index = identity.get("index")
+        name = identity.get("name")
+        address = identity.get("address")
+        size = identity.get("size")
+        if (
+            table not in {"symtab", "dynsym"}
+            or not isinstance(symbol_index, int)
+            or isinstance(symbol_index, bool)
+            or symbol_index < 0
+            or not isinstance(name, str)
+            or not name
+            or not isinstance(address, str)
+            or re.fullmatch(r"0x[0-9a-fA-F]+", address) is None
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size <= 0
+            or size > 0xFFFFFFFFFFFFFFFF
+        ):
+            fail(f"{label} review identity is malformed")
+        indexed = INDEX_SELECTOR.fullmatch(selector)
+        if indexed is not None and (table, symbol_index) != (indexed.group(1), int(indexed.group(2))):
+            fail(f"{label} review identity does not match its exact selector")
+        if selector.startswith("name:") and name != selector[5:]:
+            fail(f"{label} review identity does not match its exact selector")
+        reason = review.get("reason")
+        if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 1024:
+            fail(f"{label} must include a bounded review reason")
+
+
 def validate(policy: dict) -> None:
     if policy.get("schemaVersion") != 1:
         fail("protection policy schemaVersion must be 1")
     default = policy.get("default")
     if not isinstance(default, dict) or default.get("status") != "not-applicable":
         fail("protection policy default must be explicit not-applicable")
-    if "all" in json.dumps(policy, sort_keys=True).lower():
+    if re.search(r"(?<![A-Za-z0-9_])all(?:-functions)?(?![A-Za-z0-9_])", json.dumps(policy, sort_keys=True), re.IGNORECASE):
         fail("protection policy must not contain an all-functions selector")
     projects = policy.get("projects")
     if not isinstance(projects, dict):
         fail("protection policy projects must be an object")
     pilots = policy.get("pilotCandidates")
-    if not isinstance(pilots, dict) or set(pilots) != set(PILOT_CANDIDATES):
-        fail("protection policy pilotCandidates must contain exactly the four planned project rows")
-    if not set(PILOT_CANDIDATES).issubset(projects):
-        fail("protection policy must record a selector or measured ineligibility for every pilot row")
+    expected_candidates = expected_candidate_rows()
+    if not isinstance(pilots, dict) or set(pilots) != set(expected_candidates):
+        fail("protection policy pilotCandidates must contain all 78 glibc rows and the frozen musl/Bionic rows")
+    if set(projects) != set(expected_candidates):
+        fail("protection policy must record selection or measured ineligibility for every planned row")
     for project_id, entry in projects.items():
         if not isinstance(project_id, str) or not project_id:
             fail("protection policy project IDs must be non-empty strings")
@@ -97,6 +164,8 @@ def validate(policy: dict) -> None:
                 fail(f"{project_id}: " + "; ".join(selector_errors))
             if "ineligibleInventory" in entry or "reason" in entry:
                 fail(f"{project_id}: selected policy rows must not carry ineligibility evidence")
+            if runtime == "glibc":
+                validate_selector_review(project_id, selectors, entry.get("selectorReview"))
         elif selection_status == "ineligible":
             if selectors:
                 fail(f"{project_id}: measured-ineligible policy rows must not contain selectors")
@@ -104,10 +173,12 @@ def validate(policy: dict) -> None:
             evidence = entry.get("ineligibleInventory")
             if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
                 fail(f"{project_id}: measured ineligibility requires a bounded reason")
+            if runtime == "glibc" and "selectorReview" in entry:
+                fail(f"{project_id}: measured-ineligible policy rows must not carry selector reviews")
             if not isinstance(evidence, dict) or not isinstance(evidence.get("symbols"), list):
                 fail(f"{project_id}: measured ineligibility requires exact inventory symbols")
             symbols = evidence["symbols"]
-            if not symbols or evidence.get("selectableFunctionCount") != len(symbols):
+            if evidence.get("selectableFunctionCount") != len(symbols):
                 fail(f"{project_id}: measured ineligibility symbol count is incomplete")
             identities = set()
             for index, symbol in enumerate(symbols):
@@ -153,7 +224,7 @@ def validate(policy: dict) -> None:
             "register-permutation",
         ]:
             fail(f"{project_id}: combinedOrder must preserve flatten-then-permute")
-    for project_id, (member_path, runtime) in PILOT_CANDIDATES.items():
+    for project_id, (member_path, runtime) in expected_candidates.items():
         entry = pilots.get(project_id)
         project_entry = projects.get(project_id)
         if not isinstance(entry, dict):
@@ -161,7 +232,7 @@ def validate(policy: dict) -> None:
         if entry.get("memberPath") != member_path or entry.get("runtime") != runtime:
             fail(f"{project_id}: pilot candidate member/runtime differs from the reviewed plan")
         if entry.get("passes") != ["control-flow-flattening"]:
-            fail(f"{project_id}: pilot candidate must start with control-flow-flattening only")
+            fail(f"{project_id}: candidate must start with control-flow-flattening only")
         if not isinstance(project_entry, dict):
             fail(f"{project_id}: pilot selection state is missing from projects")
         if (
@@ -182,6 +253,12 @@ def validate(policy: dict) -> None:
     for fixture_id, entry in fixtures.items():
         if not isinstance(entry, dict) or not isinstance(entry.get("selectors"), list):
             fail(f"{fixture_id}: smoke fixture selectors are required")
+        if any(
+            not isinstance(selector, str)
+            or selector.casefold() in {"all", "all-functions", "auto", "automatic", "*"}
+            for selector in entry["selectors"]
+        ):
+            fail(f"{fixture_id}: smoke fixture must not use automatic or all-functions selection")
         if set(entry.get("runtime", [])) != RUNTIMES:
             fail(f"{fixture_id}: smoke fixture must cover glibc, musl, and bionic")
         if set(entry.get("passes", [])) != PASSES:

@@ -372,29 +372,28 @@ bounded `readelf`/UrProtect report, compares ELF64/little-endian/AArch64/ET_DYN
 identity and interpreter against the registry policy, and removes raw inputs
 on exit. It never uploads the downloaded archive, ELF, or runtime rootfs.
 
-For the four locked pilot members, the matrix also writes function-protection
-evidence. It builds a bounded, metadata-only inventory of defined, sized
-`STT_FUNC` symbols and resolves only the selectors locked in the policy:
-gnu-bash, caddy, and nodejs have exact selectors, while alpine-7zip is recorded
-as measured-ineligible from its `_init`/`_fini` inventory. Each pilot row gets
-`function-protection/inventory.json` and `report.json` with its input bindings,
-inventory and selection results, and function outcome fields. Slice 1 records
-candidate execution as not started at that checkpoint; function selection is
-never automatic or all-functions. Current hosted outcomes and costs are from
-the exact-head PR run #1093:
+Function-protection evidence now covers all 78 registry-declared glibc rows:
+31 have individually reviewed exact selectors and 47 are measured-ineligible
+because their complete bounded inventories contain no selectable function.
+Every row retains an explicit measured report; no function is selected
+automatically or through an all-functions selector. The existing Alpine 7zip
+and Node.js controls bring the cost summary to 80 tracked rows.
 
-| Pilot row | Candidate outcome | Elapsed | Sanitized evidence bytes |
-| --- | --- | ---: | ---: |
-| `gnu-bash/glibc` | `dynsym:260` candidate generated; independent behavior validation failed | 13,150 ms | 2,335,238 |
-| `alpine-7zip/musl` | measured-ineligible; zero selectors/candidates; baseline and wrapper passed | 1,922 ms | 235,673 |
-| `nodejs/bionic` | `dynsym:20826` producer failed with `PassUnsupported` / `AddressUnmapped`; no candidate | 200,204 ms | 9,976,100 |
+The exact-head PR run #47556788568 (head `801b6eb`) measured all 80 tracked
+rows. Its independent gate passed all 100 registry projects and every layer;
+all 78 glibc reports passed, with no omitted inputs or environment-unavailable
+rows. The slowest glibc row was `mpv` at 15,085 ms and the largest glibc row
+evidence was Python at 7,956,186 bytes. The uncompressed upload payload was
+52,280,884 bytes across 2,744 files, and raw inputs were absent. Nightly and
+release evidence for Slice 4a is still pending.
 
-`caddy/glibc` candidate execution remains not started. No pilot row has an
-independently validated transformed function. The PR-tier job wall time was
-5m03s, and the uploaded evidence payload totaled 41,056,191 bytes across 2,310
-files. Payload bytes count uncompressed retained file contents; the artifact
-ZIP was 5,169,503 bytes. Per-row sanitized byte totals match retained-file
-recounts.
+The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
+sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
+tier. A row over either per-row ceiling fails the gate. CI measures the visible
+uncompressed payload before upload and skips the artifact upload if it exceeds
+the tier ceiling. The CI summary lists all 80 tracked rows with row and tier
+budget status. Payload-byte limits count retained file contents, not the
+compressed artifact size.
 
 The result gate distinguishes static validation from execution: static success
 is `validated` (the sample process did not run), while execution success is

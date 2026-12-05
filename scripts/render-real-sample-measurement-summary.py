@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Render pilot row costs and the sanitized evidence payload selected for CI upload."""
+"""Render tracked row costs and the sanitized evidence payload selected for CI upload."""
 
 from __future__ import annotations
 
@@ -12,12 +12,16 @@ import sys
 import time
 from typing import Any
 
-
-PILOT_ROWS = (
-    ("gnu-bash", "glibc"),
-    ("alpine-7zip", "musl"),
-    ("nodejs", "bionic"),
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+from real_sample_measurement_budgets import (
+    RATIFIED_PER_ROW_RUNTIME_MS,
+    RATIFIED_PER_ROW_SANITIZED_BYTES,
+    RATIFIED_PER_TIER_UPLOAD_BYTES,
 )
+
+PROTECTION_POLICY = SCRIPT_DIR.parent / "fixtures/real-samples/protection-policy.json"
 TIERS = {"pr", "nightly", "release"}
 ROW_DISPOSITIONS = {"passed", "rejected", "environment-unavailable", "ineligible", "incomplete"}
 LAYER_RESULTS = {
@@ -49,9 +53,25 @@ def _nonnegative_integer(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
 
 
+def tracked_rows() -> tuple[tuple[str, str], ...]:
+    policy = _read_object(PROTECTION_POLICY)
+    candidates = policy.get("pilotCandidates") if isinstance(policy, dict) else None
+    if not isinstance(candidates, dict):
+        raise ValueError("protection policy tracked rows are missing or malformed")
+    rows: list[tuple[str, str]] = []
+    for project_id, row in sorted(candidates.items()):
+        runtime = row.get("runtime") if isinstance(row, dict) else None
+        if not isinstance(project_id, str) or not project_id or not isinstance(runtime, str) or not runtime:
+            raise ValueError("protection policy contains a malformed tracked row")
+        rows.append((project_id, runtime))
+    return tuple(rows)
+
+
 def _row(root: Path, tier: str, project_id: str, runtime: str) -> dict[str, str]:
     sample_root = root / "real-samples" / tier / project_id
     measurement = _read_object(sample_root / "e2e-measurement.json")
+    elapsed_budget_value: int | None = None
+    evidence_budget_value: int | None = None
     if measurement is None:
         disposition = "missing" if not (sample_root / "e2e-measurement.json").exists() else "invalid"
         elapsed = "—"
@@ -74,8 +94,19 @@ def _row(root: Path, tier: str, project_id: str, runtime: str) -> dict[str, str]
         )
         elapsed_value = _nonnegative_integer(measurement.get("elapsedMilliseconds"))
         byte_value = _nonnegative_integer(measurement.get("sanitizedEvidenceBytes"))
+        elapsed_budget_value = elapsed_value
+        evidence_budget_value = byte_value
         elapsed = str(elapsed_value) if elapsed_value is not None else "invalid"
         evidence_bytes = str(byte_value) if byte_value is not None else "invalid"
+    if elapsed_budget_value is None or evidence_budget_value is None:
+        budget_status = "unmeasured"
+    elif (
+        elapsed_budget_value > RATIFIED_PER_ROW_RUNTIME_MS
+        or evidence_budget_value > RATIFIED_PER_ROW_SANITIZED_BYTES
+    ):
+        budget_status = "over-budget"
+    else:
+        budget_status = "within-budget"
 
     result = _read_object(sample_root / "result.json")
     if result is None or result.get("tier") != tier or result.get("projectId") != project_id:
@@ -95,6 +126,7 @@ def _row(root: Path, tier: str, project_id: str, runtime: str) -> dict[str, str]
         "outerWrapper": outer,
         "elapsedMilliseconds": elapsed,
         "sanitizedEvidenceBytes": evidence_bytes,
+        "budgetStatus": budget_status,
     }
 
 
@@ -152,7 +184,7 @@ def render_summary(
         raise ValueError("real-sample tier is unsupported")
     if upload_outcome not in UPLOAD_OUTCOMES:
         upload_outcome = "unknown"
-    rows = [_row(artifact_root, tier, project_id, runtime) for project_id, runtime in PILOT_ROWS]
+    rows = [_row(artifact_root, tier, project_id, runtime) for project_id, runtime in tracked_rows()]
     if (
         job_start_monotonic_ns is None
         or isinstance(job_start_monotonic_ns, bool)
@@ -165,19 +197,22 @@ def render_summary(
     else:
         job_wall = str((now_monotonic_ns - job_start_monotonic_ns) // 1_000_000)
     payload_bytes = uploaded_payload_bytes(artifact_root)
+    upload_budget_status = (
+        "over-budget" if payload_bytes > RATIFIED_PER_TIER_UPLOAD_BYTES else "within-budget"
+    )
 
     lines = [
-        "## Real-sample pilot costs",
+        "## Real-sample tracked row costs",
         "",
         f"Real-sample tier: **{tier}**",
         f"Real-sample job wall time: **{job_wall} ms**" if job_wall != "unavailable" else "Real-sample job wall time: **unavailable**",
         f"Artifact upload step outcome: **{upload_outcome}**",
         "",
-        "| Project | Runtime | Row disposition | Baseline | Outer wrapper | Elapsed (ms) | Sanitized row evidence (bytes) |",
-        "| --- | --- | --- | --- | --- | ---: | ---: |",
+        "| Project | Runtime | Row disposition | Baseline | Outer wrapper | Elapsed (ms) | Sanitized row evidence (bytes) | Ratified row budgets |",
+        "| --- | --- | --- | --- | --- | ---: | ---: | --- |",
     ]
     lines.extend(
-        "| {projectId} | {runtime} | {disposition} | {baseline} | {outerWrapper} | {elapsedMilliseconds} | {sanitizedEvidenceBytes} |".format(
+        "| {projectId} | {runtime} | {disposition} | {baseline} | {outerWrapper} | {elapsedMilliseconds} | {sanitizedEvidenceBytes} | {budgetStatus} |".format(
             **{
                 **row,
                 "elapsedMilliseconds": row["elapsedMilliseconds"],
@@ -188,6 +223,8 @@ def render_summary(
     lines.extend([
         "",
         f"Sanitized evidence payload bytes selected for upload (uncompressed file contents): **{payload_bytes}**",
+        f"Ratified row ceilings: **{RATIFIED_PER_ROW_RUNTIME_MS} ms** and **{RATIFIED_PER_ROW_SANITIZED_BYTES} bytes**; row budget status: **{', '.join(sorted({row['budgetStatus'] for row in rows})) or 'unmeasured'}**",
+        f"Ratified per-tier upload ceiling: **{RATIFIED_PER_TIER_UPLOAD_BYTES} bytes**; upload budget status: **{upload_budget_status}**",
         "",
         "Row measurements include rejection, ineligibility, environment-unavailable, and incomplete dispositions when retained; `missing` means no valid measurement file was found.",
         "",

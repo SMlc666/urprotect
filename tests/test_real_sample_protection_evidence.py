@@ -714,6 +714,36 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
 
         self.assertTrue(any("producer outcome" in error for error in errors), errors)
 
+    def test_unclassified_candidate_failure_is_an_explicit_terminal_unknown(self) -> None:
+        errors, report, root = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        report["endToEnd"]["producerOutcome"] = {
+            "classification": "Unknown",
+            "diagnostic": {
+                "code": "ProducerOutcomeUnavailable",
+                "message": "No sanitized producer classification was retained.",
+            },
+        }
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertEqual([], errors)
+
     def test_candidate_rejection_cannot_relabel_the_generic_stage_failure_as_producer_cause(self) -> None:
         errors, report, root = self.check_case("no-candidate")
         self.assertEqual([], errors)
@@ -855,10 +885,30 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             with self.subTest(selector=selector):
                 self.assertTrue(GATE.validate_protection_selectors([selector]))
 
-    def test_locked_pilot_policy_has_three_exact_selectors_and_one_measured_ineligibility(self) -> None:
+    def test_locked_policy_preserves_existing_selectors_and_records_the_glibc_tranche(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         POLICY_VALIDATOR.validate(policy)
-        self.assertEqual({"gnu-bash", "caddy", "alpine-7zip", "nodejs"}, set(policy["projects"]))
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        glibc_ids = {
+            row["projectId"]
+            for row in manifest["corpus"]["projects"]
+            if row["target"]["runtime"] == "glibc"
+        }
+        self.assertEqual(glibc_ids | {"alpine-7zip", "nodejs"}, set(policy["projects"]))
+        self.assertEqual(
+            31,
+            sum(
+                policy["projects"][project_id]["selectionStatus"] == "selected"
+                for project_id in glibc_ids
+            ),
+        )
+        self.assertEqual(
+            47,
+            sum(
+                policy["projects"][project_id]["selectionStatus"] == "ineligible"
+                for project_id in glibc_ids
+            ),
+        )
         self.assertEqual("dynsym:260", policy["projects"]["gnu-bash"]["selectors"][0])
         bash_amendment = policy["projects"]["gnu-bash"]["selectorAmendment"]
         self.assertEqual("dynsym:2385", bash_amendment["previousSelector"])
@@ -887,6 +937,47 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
+
+    def test_protection_policy_tracks_all_glibc_rows_and_existing_musl_bionic_pilots(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        glibc_ids = {
+            row["projectId"]
+            for row in manifest["corpus"]["projects"]
+            if row["target"]["runtime"] == "glibc"
+        }
+        expected = glibc_ids | {"alpine-7zip", "nodejs"}
+        self.assertEqual(78, len(glibc_ids))
+        self.assertEqual(expected, set(policy["pilotCandidates"]))
+        self.assertEqual(expected, set(policy["projects"]))
+
+    def test_policy_selector_review_identity_is_bound_to_its_exact_selector(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        policy["projects"]["gnu-bash"]["selectorReview"] = [{
+            "selector": "dynsym:260",
+            "identity": {
+                "table": "dynsym",
+                "index": 260,
+                "name": "test_binop",
+                "address": "0x86810",
+                "size": 256,
+            },
+            "reason": "Retain the reviewed Slice 2 Bash probe selector.",
+        }]
+        policy["projects"]["gnu-bash"]["selectorReview"][0]["identity"]["index"] = 261
+        with self.assertRaisesRegex(SystemExit, "review identity"):
+            POLICY_VALIDATOR.validate(policy)
+
+    def test_policy_allows_symbol_names_containing_the_all_substring(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        POLICY_VALIDATOR.validate(policy)
+
+    def test_protection_policy_accepts_an_exact_empty_inventory_for_ineligible_row(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        alpine = policy["projects"]["alpine-7zip"]
+        alpine["reason"] = "The locked member has no defined, sized function symbols."
+        alpine["ineligibleInventory"] = {"selectableFunctionCount": 0, "symbols": []}
+        POLICY_VALIDATOR.validate(policy)
 
     def test_project_policy_rejects_automatic_and_all_functions_selection(self) -> None:
         base = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
@@ -922,6 +1013,36 @@ Symbol table '.symtab' contains 2 entries:
         self.assertEqual("selected", result["status"])
         self.assertEqual(2, len(result["resolutions"]))
         self.assertEqual(1, result["uniqueRequestedFunctionCount"])
+
+    def test_bounded_inventory_accepts_hex_sized_non_function_rows(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 2 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040 0x1f320 OBJECT  GLOBAL DEFAULT   25 redisCommandTable
+Symbol table '.symtab' contains 1 entry:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000 0x10 FUNC    GLOBAL DEFAULT   12 sample_function
+"""
+        symbols = INVENTORY.parse_symbol_inventory(output)
+        self.assertEqual(
+            [{
+                "table": "symtab",
+                "index": 0,
+                "name": "sample_function",
+                "address": "0x0",
+                "size": 16,
+            }],
+            symbols,
+        )
+
+    def test_bounded_inventory_accepts_singular_empty_dynamic_symbol_table(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 1 entry:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND
+"""
+        self.assertEqual([], INVENTORY.parse_symbol_inventory(output))
 
     def test_bounded_inventory_reports_missing_and_ambiguous_names(self) -> None:
         output = """\
@@ -1241,7 +1362,7 @@ Symbol table '.dynsym' contains 3 entries:
             )
             self.assertEqual([], errors)
 
-    def test_unavailable_source_gets_a_terminal_blocked_record_for_each_pilot(self) -> None:
+    def test_unavailable_source_gets_a_terminal_blocked_record_for_each_tracked_row(self) -> None:
         manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory() as directory:
@@ -1263,8 +1384,11 @@ Symbol table '.dynsym' contains 3 entries:
             summary = RENDER.finalize_function_protection_roots(
                 manifest["corpus"]["projects"], artifact_root, policy, "pr"
             )
-            self.assertEqual(4, summary["pilotProjectCount"])
-            self.assertEqual(4, summary["observedProjectCount"])
+            self.assertEqual(2, summary["schemaVersion"])
+            self.assertEqual(len(policy["pilotCandidates"]), summary["trackedProjectCount"])
+            self.assertEqual(78, summary["glibcProjectCount"])
+            self.assertNotIn("pilotProjectCount", summary)
+            self.assertEqual(len(policy["pilotCandidates"]), summary["observedProjectCount"])
             project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
             for project_id in policy["pilotCandidates"]:
                 project = project_by_id[project_id]

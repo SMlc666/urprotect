@@ -18,9 +18,11 @@ from typing import Any
 MAX_SYMBOL_INVENTORY_OUTPUT_BYTES = 8 * 1024 * 1024
 MAX_SYMBOL_INVENTORY_RECORDS = 32_768
 DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS = 45
-TABLE_HEADER = re.compile(r"^Symbol table '([^']+)' contains ([0-9]+) entries:")
+TABLE_HEADER = re.compile(r"^Symbol table '([^']+)' contains ([0-9]{1,10}) entr(?:y|ies):")
 SYMBOL_ROW = re.compile(
-    r"^\s*([0-9]+):\s+([0-9a-fA-F]+)\s+([0-9]+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*?)\s*$"
+    r"^\s*([0-9]{1,20}):\s+([0-9a-fA-F]{1,16})\s+"
+    r"(0[xX][0-9a-fA-F]{1,16}|[0-9]{1,20})\s+"
+    r"(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s*(.*?)\s*$"
 )
 TABLE_INDEX_SELECTOR = re.compile(r"^(symtab|dynsym):(0|[1-9][0-9]*)$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
@@ -132,7 +134,12 @@ def parse_symbol_inventory(
         observed_rows += 1
         index = int(row.group(1))
         value = int(row.group(2), 16)
-        size = int(row.group(3))
+        size_token = row.group(3)
+        size = int(size_token, 16 if size_token.lower().startswith("0x") else 10)
+        if index > 0xFFFFFFFFFFFFFFFF or value > 0xFFFFFFFFFFFFFFFF or size > 0xFFFFFFFFFFFFFFFF:
+            raise SymbolInventoryError(
+                "numeric-overflow", f"readelf symbol row {line_number} contains an out-of-range numeric field"
+            )
         symbol_type = row.group(4)
         section_index = row.group(7)
         name = row.group(8)

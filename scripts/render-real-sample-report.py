@@ -568,20 +568,21 @@ def finalize_function_protection_roots(
     policy: dict[str, Any],
     tier: str,
 ) -> dict[str, Any]:
-    pilots = as_mapping(policy.get("pilotCandidates"))
+    tracked_rows = as_mapping(policy.get("pilotCandidates"))
     project_by_id = {project.get("projectId"): project for project in projects}
     records: list[dict[str, Any]] = []
     project_policies = as_mapping(policy.get("projects"))
-    for project_id in sorted(pilots):
+    glibc_count = 0
+    for project_id in sorted(tracked_rows):
         project = project_by_id.get(project_id)
         if not isinstance(project, dict):
-            raise ReportError(f"pilot project {project_id} is absent from the locked manifest")
+            raise ReportError(f"tracked project {project_id} is absent from the locked manifest")
         sample_root = artifact_root / project_id
         if sample_root.is_symlink() or not sample_root.is_dir():
-            raise ReportError(f"pilot evidence directory is missing or unsafe: {sample_root}")
+            raise ReportError(f"tracked evidence directory is missing or unsafe: {sample_root}")
         provenance = as_mapping(project.get("provenance"))
         target = as_mapping(project.get("target"))
-        entry = as_mapping(pilots.get(project_id))
+        entry = as_mapping(tracked_rows.get(project_id))
         member_path = provenance.get("artifactPath")
         archive_url = provenance.get("archiveUrl")
         archive_version = provenance.get("version")
@@ -589,11 +590,13 @@ def finalize_function_protection_roots(
         runtime = target.get("runtime")
         identity_key = project.get("identityKey")
         if entry.get("memberPath") != member_path or entry.get("runtime") != runtime:
-            raise ReportError(f"{project_id}: pilot member/runtime differs from the locked manifest")
+            raise ReportError(f"{project_id}: tracked member/runtime differs from the locked manifest")
         if not all(isinstance(value, str) and value for value in (member_path, archive_url, archive_version, runtime, identity_key)):
-            raise ReportError(f"{project_id}: locked pilot identity/provenance is incomplete")
+            raise ReportError(f"{project_id}: tracked identity/provenance is incomplete")
         if not isinstance(archive_sha256, str) or not SHA256.fullmatch(archive_sha256):
-            raise ReportError(f"{project_id}: locked pilot archive digest is invalid")
+            raise ReportError(f"{project_id}: tracked archive digest is invalid")
+        if runtime == "glibc":
+            glibc_count += 1
 
         protection_root = sample_root / "function-protection"
         report_path = protection_root / "report.json"
@@ -608,7 +611,7 @@ def finalize_function_protection_roots(
             if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
                 source_sha256 = result.get("artifactSha256") if isinstance(result, dict) else None
             if isinstance(source_sha256, str) and SHA256.fullmatch(source_sha256):
-                raise ReportError(f"{project_id}: acquired pilot ELF is missing its bounded symbol inventory report")
+                raise ReportError(f"{project_id}: acquired tracked ELF is missing its bounded symbol inventory report")
             if protection_root.exists():
                 raise ReportError(f"{project_id}: incomplete function-protection root exists without report.json")
             protection_root.mkdir()
@@ -705,8 +708,9 @@ def finalize_function_protection_roots(
             "rootSha256": root_sha256,
         })
     return {
-        "schemaVersion": 1,
-        "pilotProjectCount": len(pilots),
+        "schemaVersion": 2,
+        "trackedProjectCount": len(tracked_rows),
+        "glibcProjectCount": glibc_count,
         "observedProjectCount": len(records),
         "records": records,
     }
@@ -743,7 +747,8 @@ def markdown_report(aggregate: dict[str, Any]) -> str:
     if isinstance(protection, dict):
         lines.extend([
             "",
-            "## Function-protection pilot selection",
+            f"## Function-protection tracked rows ({protection.get('trackedProjectCount', 'unknown')} tracked; "
+            f"{protection.get('glibcProjectCount', 'unknown')} glibc)",
             "",
             "| Project | Selection | Unique functions | Eligible | Attempted | Candidate | Rejected | Validated passed | Validated failed | Transformed |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

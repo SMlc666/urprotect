@@ -37,6 +37,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 from real_sample_schema import (
+    MAX_DEBIAN_CLOSURE_OPERATION_SECONDS,
     MAX_RUNTIME_CLOSURE_EXPANDED_BYTES,
     MAX_RUNTIME_CLOSURE_MEMBERS,
     MAX_RUNTIME_CLOSURE_OPERATION_SECONDS,
@@ -56,12 +57,13 @@ MAX_CLOSURE_OPERATION_SECONDS = MAX_RUNTIME_CLOSURE_OPERATION_SECONDS
 
 
 class ExtractionBudget:
-    def __init__(self) -> None:
+    def __init__(self, operation_limit_seconds: int = MAX_CLOSURE_OPERATION_SECONDS) -> None:
+        self.operation_limit_seconds = operation_limit_seconds
         self.packages = 0
         self.members = 0
         self.expanded_bytes = 0
         self.operations = 0
-        self.deadline = time.monotonic() + MAX_CLOSURE_OPERATION_SECONDS
+        self.deadline = time.monotonic() + operation_limit_seconds
 
     def check_deadline(self, package_name: str) -> None:
         if time.monotonic() > self.deadline:
@@ -489,7 +491,7 @@ def safe_extract_tar(
     mode = "r:gz" if apk else "r:*"
     deadline = min(
         budget.deadline if budget is not None else time.monotonic() + MAX_CLOSURE_OPERATION_SECONDS,
-        time.monotonic() + MAX_CLOSURE_OPERATION_SECONDS,
+        time.monotonic() + (budget.operation_limit_seconds if budget is not None else MAX_CLOSURE_OPERATION_SECONDS),
     )
     previous_alarm_handler = signal.getsignal(signal.SIGALRM)
 
@@ -603,7 +605,7 @@ def extract_deb(
     """
     deadline = min(
         budget.deadline,
-        time.monotonic() + MAX_CLOSURE_OPERATION_SECONDS,
+        time.monotonic() + budget.operation_limit_seconds,
     )
     descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{package_name}-fs.", suffix=".tar", dir=str(archive.parent)
@@ -687,6 +689,50 @@ def parse_debian_index(index: Path) -> tuple[dict[str, dict], dict[str, dict], d
     return by_name, by_filename, providers
 
 
+def resolve_debian_package_closure(
+    initial_packages: list[str],
+    by_name: dict[str, dict],
+    providers: dict[str, dict],
+    excluded: set[str],
+) -> dict[str, dict]:
+    """Resolve a bounded unique set of Debian packages from a locked index."""
+    selected: dict[str, dict] = {}
+    pending: deque[str] = deque()
+    queued: set[str] = set()
+
+    def enqueue(name: str) -> None:
+        record = by_name.get(name) or providers.get(name)
+        if record is None:
+            fail(f"Debian dependency is absent from the locked index: {name}")
+        package = record.get("Package")
+        if not isinstance(package, str) or not package:
+            fail(f"Debian dependency has no canonical package identity: {name}")
+        if package in selected or package in queued:
+            return
+        if len(selected) + len(queued) >= MAX_CLOSURE_PACKAGES:
+            fail("Debian dependency closure exceeds the package-count limit")
+        queued.add(package)
+        pending.append(package)
+
+    for package in initial_packages:
+        enqueue(package)
+
+    while pending:
+        package = pending.popleft()
+        queued.remove(package)
+        if package in selected:
+            continue
+        record = by_name.get(package) or providers.get(package)
+        if record is None:
+            fail(f"Debian dependency is absent from the locked index: {package}")
+        selected[package] = record
+        dependencies = dependency_names(record.get("Pre-Depends")) + dependency_names(record.get("Depends"))
+        for dependency in dependencies:
+            if dependency not in excluded:
+                enqueue(dependency)
+    return selected
+
+
 def build_debian(args: argparse.Namespace, runtime: dict, project: dict) -> dict:
     index = args.index_dir / "debian-Packages.xz"
     download(runtime["packageIndexUrl"], index, runtime["packageIndexSha256"])
@@ -695,39 +741,23 @@ def build_debian(args: argparse.Namespace, runtime: dict, project: dict) -> dict
     seed = by_filename.get(source_path)
     if seed is None:
         fail(f"source package is absent from the locked Debian index: {source_path}")
-    pending = deque([seed["Package"]])
+    initial_packages = [seed["Package"]]
     # Some Go/C packages omit libc6 from package metadata while still being
     # dynamically linked. Keep every glibc closure executable by including
     # the locked loader package as a runtime invariant.
     if "libc6" in by_name and seed["Package"] != "libc6":
-        pending.append("libc6")
-    selected: dict[str, dict] = {}
+        initial_packages.append("libc6")
     project_policy = closure_project_policy(args.closure, project)
     included = policy_package_entries(project_policy, "includePackages")
-    for item in included:
-        pending.append(item["package"])
+    initial_packages.extend(item["package"] for item in included)
     excluded = {item["package"] for item in policy_package_entries(project_policy, "excludeDependencies")}
-    while pending:
-        name = pending.popleft()
-        if name in selected:
-            continue
-        record = by_name.get(name) or providers.get(name)
-        if record is None:
-            fail(f"Debian dependency is absent from the locked index: {name}")
-        selected[name] = record
-        for dependency in dependency_names(record.get("Pre-Depends")) + dependency_names(record.get("Depends")):
-            if dependency in excluded:
-                continue
-            if dependency not in selected:
-                pending.append(dependency)
-        if len(pending) + len(selected) > MAX_CLOSURE_PACKAGES:
-            fail("Debian dependency closure exceeds the package-count limit")
+    selected = resolve_debian_package_closure(initial_packages, by_name, providers, excluded)
 
     packages_root = args.work_root / "deb-packages"
     root = args.rootfs
     root.mkdir(parents=True, exist_ok=True)
     locks: list[dict] = []
-    budget = ExtractionBudget()
+    budget = ExtractionBudget(MAX_DEBIAN_CLOSURE_OPERATION_SECONDS)
     for name in sorted(selected):
         record = selected[name]
         relative = record["Filename"]

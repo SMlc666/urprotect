@@ -63,6 +63,30 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         ):
             self.assertEqual(1, E2E.main())
 
+    def test_gnu_readelf_version_annotation_matches_raw_symbol_name_by_exact_identity(self) -> None:
+        readelf_identity = {
+            "table": "dynsym",
+            "index": 107,
+            "name": "lua_pushfstring@@LUA_5.4",
+            "address": "0x9d34",
+            "size": 208,
+        }
+        string_table_identity = {
+            **readelf_identity,
+            "name": "lua_pushfstring",
+        }
+
+        self.assertTrue(E2E._selected_identity_matches_exact_elf(readelf_identity, string_table_identity))
+        for field, value in (("index", 108), ("address", "0x9d38"), ("size", 212), ("table", "symtab")):
+            changed = dict(string_table_identity)
+            changed[field] = value
+            self.assertFalse(E2E._selected_identity_matches_exact_elf(readelf_identity, changed), field)
+        changed_name = dict(string_table_identity)
+        changed_name["name"] = "lua_pushfstring_other"
+        self.assertFalse(E2E._selected_identity_matches_exact_elf(readelf_identity, changed_name))
+        malformed_annotation = {**readelf_identity, "name": "lua_pushfstring@@"}
+        self.assertFalse(E2E._selected_identity_matches_exact_elf(malformed_annotation, string_table_identity))
+
     def test_candidate_failure_projection_preserves_product_classification_and_diagnostic(self) -> None:
         function = {
             "outcome": "PassUnsupported",
@@ -83,6 +107,180 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             },
             E2E._normalized_producer_outcome(function),
         )
+
+    def test_unclassified_candidate_failures_are_terminal_unknowns_for_every_aborting_row(self) -> None:
+        project_ids = ("git", "gnu-tar", "htop", "aria2", "cpio", "iproute2")
+        manifest_path = ROOT / "fixtures/real-samples/manifest.json"
+        policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        with tempfile.TemporaryDirectory(prefix="real-sample-unclassified-candidates-") as directory:
+            root = Path(directory)
+            repo_root = root / "repo"
+            repo_root.mkdir()
+
+            def fail_without_product_report(_argv, *, stdout_path, stderr_path, **_kwargs):
+                stdout_path.write_bytes(b"")
+                stderr_path.write_bytes(b"")
+                return 4
+
+            for project_id in project_ids:
+                with self.subTest(project_id=project_id):
+                    project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == project_id)
+                    project_policy = policy["projects"][project_id]
+                    identity = project_policy["selectorReview"][0]["identity"]
+                    selector = project_policy["selectors"][0]
+                    source_sha256 = project_policy["sourceSha256"]
+                    row_root = root / project_id
+                    sample_root = row_root / "artifacts/real-samples/pr" / project_id
+                    protection_root = sample_root / "function-protection"
+                    protection_root.mkdir(parents=True)
+                    input_path = row_root / project_id
+                    input_path.write_bytes(f"locked {project_id} input placeholder".encode())
+                    (sample_root / "runtime-closure.json").write_text(json.dumps({
+                        "schemaVersion": 1,
+                        "projectId": project_id,
+                        "runtime": "glibc",
+                        "loader": project["target"]["loader"],
+                        "status": "assembled",
+                    }), encoding="utf-8")
+                    (protection_root / "inventory.json").write_text(json.dumps({
+                        "status": "complete",
+                        "sourceSha256": source_sha256,
+                    }), encoding="utf-8")
+                    (protection_root / "report.json").write_text(json.dumps({
+                        "schemaVersion": 1,
+                        "projectId": project_id,
+                        "tier": "pr",
+                        "sourceSha256": source_sha256,
+                        "selection": {
+                            "resolutions": [{"selector": selector, "matches": [identity]}],
+                        },
+                    }), encoding="utf-8")
+                    original_file_sha256 = E2E.file_sha256
+
+                    def file_sha256(path: Path, **kwargs) -> str:
+                        if path == input_path:
+                            return source_sha256
+                        return original_file_sha256(path, **kwargs)
+
+                    arguments = argparse.Namespace(
+                        repo_root=repo_root,
+                        sample_root=sample_root,
+                        input=input_path,
+                        runtime_root=row_root / "runtime",
+                        protected_root=repo_root / f".artifacts/protected-image/pr/glibc/real-sample.{project_id}",
+                        project_id=project_id,
+                        tier="pr",
+                        manifest=manifest_path,
+                        protection_policy=policy_path,
+                    )
+                    with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
+                        E2E, "elf_function", return_value=(identity, b"locked function bytes")
+                    ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
+                        result = E2E.run_row(arguments)
+
+                    written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
+                    self.assertEqual("rejected", result["status"])
+                    self.assertEqual("completed", written["candidateRunStatus"])
+                    self.assertEqual([identity], [item["identity"] for item in written["functions"]])
+                    function = written["functions"][0]
+                    self.assertTrue(function["attempted"])
+                    self.assertFalse(function["candidateGenerated"])
+                    self.assertEqual("not-run", function["validationStatus"])
+                    self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
+                    self.assertEqual(function["firstFailure"]["diagnostic"], written["endToEnd"]["firstFailure"]["diagnostic"])
+                    self.assertEqual({
+                        "classification": "Unknown",
+                        "diagnostic": {
+                            "code": "ProducerOutcomeUnavailable",
+                            "message": "No sanitized producer classification was retained.",
+                        },
+                    }, written["endToEnd"]["producerOutcome"])
+                    self.assertTrue((protection_root / "checksums.json").is_file())
+
+    def test_lua_versioned_selector_reaches_a_terminal_row_report(self) -> None:
+        project_id = "lua"
+        manifest_path = ROOT / "fixtures/real-samples/manifest.json"
+        policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        policy = json.loads(policy_path.read_text(encoding="utf-8"))
+        project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == project_id)
+        project_policy = policy["projects"][project_id]
+        identity = project_policy["selectorReview"][0]["identity"]
+        source_sha256 = project_policy["sourceSha256"]
+        selector = "dynsym:107"
+        self.assertEqual("lua_pushfstring@@LUA_5.4", identity["name"])
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-lua-e2e-") as directory:
+            root = Path(directory)
+            repo_root = root / "repo"
+            repo_root.mkdir()
+            sample_root = root / "artifacts/real-samples/pr/lua"
+            protection_root = sample_root / "function-protection"
+            protection_root.mkdir(parents=True)
+            input_path = root / "lua"
+            input_path.write_bytes(b"locked Lua input placeholder")
+            (sample_root / "runtime-closure.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "projectId": project_id,
+                "runtime": "glibc",
+                "loader": project["target"]["loader"],
+                "status": "assembled",
+            }), encoding="utf-8")
+            (protection_root / "inventory.json").write_text(json.dumps({
+                "status": "complete",
+                "sourceSha256": source_sha256,
+            }), encoding="utf-8")
+            (protection_root / "report.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "projectId": project_id,
+                "tier": "pr",
+                "sourceSha256": source_sha256,
+                "selection": {
+                    "resolutions": [{"selector": selector, "matches": [identity]}],
+                },
+            }), encoding="utf-8")
+
+            raw_identity = {**identity, "name": "lua_pushfstring"}
+            original_file_sha256 = E2E.file_sha256
+
+            def file_sha256(path: Path, **kwargs) -> str:
+                if path == input_path:
+                    return source_sha256
+                return original_file_sha256(path, **kwargs)
+
+            def fail_without_product_report(_argv, *, stdout_path, stderr_path, **_kwargs):
+                stdout_path.write_bytes(b"")
+                stderr_path.write_bytes(b"")
+                return 4
+
+            arguments = argparse.Namespace(
+                repo_root=repo_root,
+                sample_root=sample_root,
+                input=input_path,
+                runtime_root=root / "runtime",
+                protected_root=repo_root / ".artifacts/protected-image/pr/glibc/real-sample.lua",
+                project_id=project_id,
+                tier="pr",
+                manifest=manifest_path,
+                protection_policy=policy_path,
+            )
+            with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
+                E2E, "elf_function", return_value=(raw_identity, b"locked Lua function bytes")
+            ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
+                result = E2E.run_row(arguments)
+
+            written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
+            function = written["functions"][0]
+            self.assertEqual("rejected", result["endToEnd"]["status"])
+            self.assertEqual(identity, result["endToEnd"]["selectorIdentity"])
+            self.assertEqual("completed", written["candidateRunStatus"])
+            self.assertEqual(identity, function["identity"])
+            self.assertTrue(function["attempted"])
+            self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
+            self.assertEqual("Unknown", written["endToEnd"]["producerOutcome"]["classification"])
+            self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_nodejs_bionic_candidate_failure_is_retained_without_runtime_borrowing(self) -> None:
         manifest_path = ROOT / "fixtures/real-samples/manifest.json"
@@ -202,8 +400,27 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
     def test_row_runner_uses_the_locked_selector_without_a_bash_symbol_guard(self) -> None:
         source = RUNNER.read_text(encoding="utf-8")
 
-        self.assertIn("selector = selector_values[0]", source)
+        self.assertIn("def resolve_selected_row_policy(", source)
+        self.assertIn("len(selectors) != 1", source)
         self.assertNotIn('selector != "dynsym:2385"', source)
+
+    def test_selected_glibc_rows_are_admitted_without_qualifying_bionic_or_musl(self) -> None:
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}
+
+        runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
+            "perl", project_by_id["perl"], policy
+        )
+        self.assertEqual(("glibc", "dynsym:289"), (runtime, selector))
+
+        runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
+            "nodejs", project_by_id["nodejs"], policy
+        )
+        self.assertEqual(("bionic", "dynsym:20826"), (runtime, selector))
+
+        with self.assertRaisesRegex(E2E.RowError, "measured-ineligible"):
+            E2E.resolve_selected_row_policy("alpine-7zip", project_by_id["alpine-7zip"], policy)
 
     def test_gnu_bash_test_binop_probe_is_used_for_baseline_and_target_behavior(self) -> None:
         policy = json.loads(

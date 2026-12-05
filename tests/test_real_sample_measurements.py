@@ -84,6 +84,251 @@ class RealSampleMeasurementTests(unittest.TestCase):
         self.assertLess(report_render, measurement_finalize)
         self.assertLess(measurement_finalize, evidence_gate)
 
+    def test_ratified_measurement_budgets_are_locked_to_the_plan(self) -> None:
+        budgets_path = ROOT / "scripts/real_sample_measurement_budgets.py"
+        specification = importlib.util.spec_from_file_location("real_sample_measurement_budgets", budgets_path)
+        self.assertIsNotNone(specification)
+        self.assertIsNotNone(specification.loader)
+        budgets = importlib.util.module_from_spec(specification)
+        specification.loader.exec_module(budgets)
+
+        self.assertEqual(600_000, budgets.RATIFIED_PER_ROW_RUNTIME_MS)
+        self.assertEqual(16_777_216, budgets.RATIFIED_PER_ROW_SANITIZED_BYTES)
+        self.assertEqual(536_870_912, budgets.RATIFIED_PER_TIER_UPLOAD_BYTES)
+
+    def test_checker_rejects_a_row_over_the_ratified_runtime_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-runtime-budget-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            protected_root.mkdir(parents=True)
+            self._write_terminal_report(sample_root)
+            # The CI worker may have been up for less than this synthetic row
+            # duration.  Use a valid positive monotonic interval and a matching
+            # clock so this regression exercises the budget gate, not uptime.
+            start_ns = 1_000_000_000_000
+            end_ns = start_ns + 600_001 * 1_000_000
+            (sample_root / "e2e-row-start-ns.txt").write_text(f"{start_ns}\n", encoding="utf-8")
+            (sample_root / "e2e-row-end-ns.txt").write_text(f"{end_ns}\n", encoding="utf-8")
+            with mock.patch.object(MEASUREMENTS.time, "monotonic_ns", return_value=end_ns + 1):
+                measurement = MEASUREMENTS.finalize_measurement(
+                    sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+                )
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertEqual(600_001, measurement["elapsedMilliseconds"])
+        self.assertTrue(any("exceeds ratified 600000 ms row runtime budget" in error for error in errors), errors)
+
+    def test_checker_rejects_a_row_one_nanosecond_over_the_ratified_runtime_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-runtime-budget-one-ns-over-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            protected_root.mkdir(parents=True)
+            self._write_terminal_report(sample_root)
+            self._write_row_markers(sample_root, elapsed_milliseconds=1)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            measurement_path = sample_root / "e2e-measurement.json"
+            measurement = json.loads(measurement_path.read_text(encoding="utf-8"))
+            measurement["startMonotonicNanoseconds"] = 1_000_000_000_000
+            measurement["endMonotonicNanoseconds"] = 1_600_000_000_001
+            measurement["elapsedMilliseconds"] = 600_000
+            roots = (sample_root, protected_root)
+            for _ in range(20):
+                measurement["sanitizedEvidenceBytes"] = MEASUREMENTS.regular_file_bytes(roots)
+                measurement_path.write_text(json.dumps(measurement, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                if MEASUREMENTS.regular_file_bytes(roots) == measurement["sanitizedEvidenceBytes"]:
+                    break
+            else:
+                self.fail("tampered measurement byte count did not converge")
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertEqual(600_000, measurement["elapsedMilliseconds"])
+        self.assertTrue(
+            any("600000000001 ns exceeds ratified 600000 ms row runtime budget" in error for error in errors),
+            errors,
+        )
+
+    def test_glibc_tranche_measurement_rejects_environment_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-glibc-environment-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            sample_root.mkdir(parents=True)
+            (sample_root / "function-protection").mkdir()
+            stages = [
+                {
+                    "name": name,
+                    "status": "environment-unavailable" if index == 0 else "not-run",
+                }
+                for index, name in enumerate(GATE.REAL_SAMPLE_E2E_STAGES)
+            ]
+            (sample_root / "function-protection" / "report.json").write_text(json.dumps({
+                "projectId": "gnu-bash",
+                "tier": "pr",
+                "sourceSha256": "a" * 64,
+                "endToEnd": {"status": "environment-unavailable", "stages": stages},
+            }) + "\n", encoding="utf-8")
+            self._write_row_markers(sample_root)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertTrue(any("glibc tranche row must not be environment-unavailable" in error for error in errors), errors)
+
+    def test_glibc_tranche_rejects_environment_unavailable_layers_and_closures(self) -> None:
+        result = {"layers": {"baseline": {"actual": "environment-unavailable"}}}
+        closure = {"status": "environment-unavailable"}
+
+        errors = GATE.check_glibc_tranche_environment("caddy", "glibc", result, closure)
+        bionic_errors = GATE.check_glibc_tranche_environment("nodejs", "bionic", result, closure)
+
+        self.assertTrue(any("baseline layer must not be environment-unavailable" in error for error in errors), errors)
+        self.assertTrue(any("runtime closure must not be environment-unavailable" in error for error in errors), errors)
+        self.assertEqual([], bionic_errors)
+
+    def test_glibc_tranche_rejects_blocked_selected_or_ineligible_inventories(self) -> None:
+        selected_errors = GATE.check_glibc_tranche_function_report(
+            "caddy",
+            {"selectionStatus": "selected", "selectors": ["dynsym:140"]},
+            {"status": "blocked"},
+            {"selection": {"status": "blocked"}},
+        )
+        ineligible_errors = GATE.check_glibc_tranche_function_report(
+            "curl",
+            {"selectionStatus": "ineligible", "selectors": []},
+            {"status": "blocked"},
+            {"selection": {"status": "blocked"}},
+        )
+
+        self.assertTrue(any("selected glibc inventory must be complete" in error for error in selected_errors), selected_errors)
+        self.assertTrue(any("ineligible glibc inventory must not be blocked" in error for error in ineligible_errors), ineligible_errors)
+
+    def test_glibc_tranche_rejects_review_identity_fields_that_differ_from_inventory(self) -> None:
+        measured_identity = {
+            "table": "dynsym",
+            "index": 140,
+            "name": "main",
+            "address": "0x4714f0",
+            "size": 32,
+        }
+        changes = {"name": "other_function", "address": "0xdead", "size": 33}
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                reviewed_identity = {**measured_identity, field: value}
+                errors = GATE.check_glibc_tranche_function_report(
+                    "caddy",
+                    {
+                        "selectionStatus": "selected",
+                        "selectors": ["dynsym:140"],
+                        "selectorReview": [{
+                            "selector": "dynsym:140",
+                            "identity": reviewed_identity,
+                            "reason": "Reviewed exact Caddy selector.",
+                        }],
+                    },
+                    {"status": "complete", "symbols": [measured_identity]},
+                    {
+                        "selection": {
+                            "status": "selected",
+                            "resolutions": [{"selector": "dynsym:140", "matches": [measured_identity]}],
+                        },
+                        "candidateRunStatus": "completed",
+                        "functions": [{"identity": measured_identity}],
+                        "endToEnd": {"status": "rejected"},
+                    },
+                )
+
+                self.assertTrue(
+                    any("reviewed selector identity differs from measured inventory" in error for error in errors),
+                    errors,
+                )
+
+    def test_checker_rejects_a_row_over_the_ratified_sanitized_byte_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-byte-budget-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            protected_root.mkdir(parents=True)
+            self._write_terminal_report(sample_root)
+            self._write_row_markers(sample_root)
+            (sample_root / "evidence-a.bin").write_bytes(b"a" * (8 * 1024 * 1024))
+            (sample_root / "evidence-b.bin").write_bytes(b"b" * (8 * 1024 * 1024 + 1))
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertTrue(any("exceeds ratified 16777216-byte row evidence budget" in error for error in errors), errors)
+
+    def test_checker_rejects_uploaded_payload_over_the_ratified_tier_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-upload-budget-") as directory:
+            artifact_root = Path(directory) / ".artifacts"
+            oversized_payload = artifact_root / "real-samples" / "pr" / "gnu-bash" / "payload.bin"
+            oversized_payload.parent.mkdir(parents=True)
+            with oversized_payload.open("wb") as stream:
+                stream.truncate(536_870_913)
+
+            errors = GATE.check_uploaded_payload_budget(artifact_root)
+
+        self.assertTrue(any("exceeds ratified 536870912-byte tier upload budget" in error for error in errors), errors)
+
+    def test_child_evidence_checker_covers_selected_non_bash_glibc_rows(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-glibc-child-") as directory:
+            root = Path(directory)
+            stages = [
+                {"name": name, "status": "passed"}
+                for name in GATE.REAL_SAMPLE_E2E_STAGES
+            ]
+
+            errors = GATE.check_real_sample_child_evidence(
+                root / "caddy",
+                root,
+                project_id="caddy",
+                tier="pr",
+                runtime="glibc",
+                source_sha256="c" * 64,
+                end_to_end={"status": "passed", "stages": stages},
+            )
+
+        self.assertTrue(any("caddy: Protected Image root is missing for a passed row" in error for error in errors), errors)
+
     def test_candidate_rejection_can_be_measured_without_a_protected_image_root(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
             root = Path(directory)
@@ -271,6 +516,40 @@ class RealSampleMeasurementTests(unittest.TestCase):
             )
             self.assertTrue(any("byte total" in error for error in errors), errors)
 
+    def test_independent_checker_recomputes_elapsed_from_retained_monotonic_interval(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-measurement-elapsed-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            self._write_terminal_report(sample_root)
+            protected_root.mkdir(parents=True)
+            self._write_row_markers(sample_root, elapsed_milliseconds=250)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            measurement_path = sample_root / "e2e-measurement.json"
+            measurement = json.loads(measurement_path.read_text(encoding="utf-8"))
+            measurement["elapsedMilliseconds"] = 0
+            measurement["sanitizedEvidenceBytes"] = 0
+            for _ in range(5):
+                measurement_path.write_text(json.dumps(measurement) + "\n", encoding="utf-8")
+                observed_bytes = MEASUREMENTS.regular_file_bytes((sample_root, protected_root))
+                if measurement["sanitizedEvidenceBytes"] == observed_bytes:
+                    break
+                measurement["sanitizedEvidenceBytes"] = observed_bytes
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertTrue(any("elapsedMilliseconds does not match retained monotonic interval" in error for error in errors), errors)
+
     def test_independent_child_check_rejects_missing_protected_tree_for_passed_row(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-child-check-") as directory:
             artifacts_root = Path(directory) / ".artifacts"
@@ -289,6 +568,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 artifacts_root,
                 project_id="gnu-bash",
                 tier="pr",
+                runtime="glibc",
                 source_sha256="a" * 64,
                 end_to_end=end_to_end,
             )
@@ -313,6 +593,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 artifacts_root,
                 project_id="gnu-bash",
                 tier="pr",
+                runtime="glibc",
                 source_sha256="a" * 64,
                 end_to_end=end_to_end,
             )
@@ -356,6 +637,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                     artifacts_root,
                     project_id="gnu-bash",
                     tier="pr",
+                    runtime="glibc",
                     source_sha256="a" * 64,
                     end_to_end=end_to_end,
                 )

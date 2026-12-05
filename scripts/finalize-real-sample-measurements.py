@@ -295,6 +295,8 @@ def finalize_measurement(
         "runtime": runtime,
         "rowDisposition": disposition,
         "sourceSha256": source_sha256,
+        "startMonotonicNanoseconds": start_ns,
+        "endMonotonicNanoseconds": end_ns,
         "elapsedMilliseconds": (end_ns - start_ns) // 1_000_000,
         "sanitizedEvidenceBytes": 0,
         "evidenceRoots": evidence_roots,

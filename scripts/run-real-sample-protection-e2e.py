@@ -54,6 +54,13 @@ PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+UNKNOWN_PRODUCER_OUTCOME = {
+    "classification": "Unknown",
+    "diagnostic": {
+        "code": "ProducerOutcomeUnavailable",
+        "message": "No sanitized producer classification was retained.",
+    },
+}
 MAX_ELF_BYTES = 128 * 1024 * 1024
 MAX_SECTION_COUNT = 65536
 MAX_SECTION_BYTES = 64 * 1024 * 1024
@@ -512,9 +519,9 @@ def _first_failure(
     }
 
 
-def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
+def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
     if not isinstance(function, dict):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     classification = function.get("outcome")
     diagnostics = function.get("diagnostics")
     if (
@@ -522,13 +529,13 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
         or classification not in PRODUCER_CLASSIFICATIONS
         or not isinstance(diagnostics, list)
     ):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     error_diagnostics = [
         diagnostic for diagnostic in diagnostics
         if isinstance(diagnostic, dict) and diagnostic.get("severity") == "Error"
     ]
     if not error_diagnostics:
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     diagnostic = error_diagnostics[0]
     code = diagnostic.get("code")
     message = diagnostic.get("message")
@@ -538,7 +545,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
         or not isinstance(message, str)
         or not SAFE_MESSAGE.fullmatch(message)
     ):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     normalized_diagnostic: dict[str, Any] = {"code": code, "message": message}
     if "offset" in diagnostic:
         offset = diagnostic.get("offset")
@@ -548,7 +555,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
             or offset < 0
             or offset > 0xFFFFFFFFFFFFFFFF
         ):
-            return None
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
         normalized_diagnostic["offset"] = offset
     return {
         "classification": classification,
@@ -571,6 +578,45 @@ def select_behavior_argv(
             raise RowError("gnu-bash test_binop behavior probe is not locked to the reviewed command")
         return list(BASH_TEST_BINOP_BEHAVIOR_PROBE["argv"])
     return list(locked_baseline_command)
+
+
+def resolve_selected_row_policy(
+    project_id: str,
+    project: dict[str, Any],
+    policy: dict[str, Any],
+) -> tuple[str, str, dict[str, Any]]:
+    """Resolve one explicitly selected glibc row or the frozen Node.js row."""
+    candidates = policy.get("pilotCandidates")
+    candidate = candidates.get(project_id) if isinstance(candidates, dict) else None
+    projects = policy.get("projects")
+    policy_row = projects.get(project_id) if isinstance(projects, dict) else None
+    target = project.get("target")
+    provenance = project.get("provenance")
+    runtime = target.get("runtime") if isinstance(target, dict) else None
+    if not isinstance(candidate, dict) or not isinstance(policy_row, dict):
+        raise RowError("project is not in the locked function-protection tranche")
+    if policy_row.get("selectionStatus", "selected") == "ineligible":
+        raise RowError("measured-ineligible project must not run a selected-function candidate")
+    if policy_row.get("selectionStatus", "selected") != "selected":
+        raise RowError("project has an unsupported function-selection status")
+    if runtime not in {"glibc", "bionic"} or (runtime == "bionic" and project_id != "nodejs"):
+        raise RowError("end-to-end protection is limited to glibc rows and the frozen Node.js Bionic row")
+    if (
+        candidate.get("runtime") != runtime
+        or candidate.get("memberPath") != (provenance.get("artifactPath") if isinstance(provenance, dict) else None)
+        or policy_row.get("runtime") != runtime
+        or policy_row.get("memberPath") != (provenance.get("artifactPath") if isinstance(provenance, dict) else None)
+        or policy_row.get("archiveSha256") != (provenance.get("archiveSha256") if isinstance(provenance, dict) else None)
+        or policy_row.get("passes") != candidate.get("passes")
+    ):
+        raise RowError("selected candidate does not match its locked project/runtime policy")
+    selectors = policy_row.get("selectors")
+    if not isinstance(selectors, list) or len(selectors) != 1 or not isinstance(selectors[0], str):
+        raise RowError("selected project must have exactly one locked selector")
+    passes = policy_row.get("passes")
+    if not isinstance(passes, list) or not passes:
+        raise RowError("selected project has no locked protection pass")
+    return runtime, selectors[0], policy_row
 
 
 def _stage(name: str, status: str, **fields: Any) -> dict[str, Any]:
@@ -626,6 +672,30 @@ def _identity_in_report(function: dict[str, Any], identity: dict[str, Any]) -> b
         and f"0x{address:x}" == identity.get("address")
         and function.get("size") == identity.get("size")
     )
+
+
+def _selected_identity_matches_exact_elf(
+    selected_identity: dict[str, Any], exact_identity: dict[str, Any]
+) -> bool:
+    """Bind readelf's symbol label to a raw ELF symbol-table identity.
+
+    GNU readelf appends @VERSION or @@VERSION to versioned dynamic symbols;
+    that annotation lives in the GNU version tables, not the ELF string table.
+    The source hash, table/index, address, and size remain exact bindings.
+    """
+    if any(
+        selected_identity.get(field) != exact_identity.get(field)
+        for field in ("table", "index", "address", "size")
+    ):
+        return False
+    selected_name = selected_identity.get("name")
+    exact_name = exact_identity.get("name")
+    if not isinstance(selected_name, str) or not isinstance(exact_name, str):
+        return False
+    if selected_name == exact_name:
+        return True
+    versioned_name = re.fullmatch(r"(?P<name>[^@]+)@{1,2}[A-Za-z0-9_.+-]+", selected_name)
+    return versioned_name is not None and versioned_name.group("name") == exact_name
 
 
 def _normalize_product_report(
@@ -695,30 +765,17 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
     project_id = arguments.project_id
     tier = arguments.tier
     unit = f"real-sample.{project_id}"
-    if project_id not in {"gnu-bash", "nodejs"} or tier not in {"pr", "nightly", "release"}:
-        raise RowError("end-to-end protection is restricted to the locked glibc and Bionic pilot rows")
+    if tier not in {"pr", "nightly", "release"}:
+        raise RowError("end-to-end protection tier is unsupported")
 
     manifest = load_json(arguments.manifest, "real-sample manifest")
     policy = load_json(arguments.protection_policy, "protection policy")
     project_rows = manifest.get("corpus", {}).get("projects", []) if isinstance(manifest, dict) else []
     project = next((item for item in project_rows if item.get("projectId") == project_id), None)
-    policy_row = policy.get("projects", {}).get(project_id) if isinstance(policy, dict) else None
-    if not isinstance(project, dict) or not isinstance(policy_row, dict):
+    if not isinstance(project, dict):
         raise RowError("selected real-sample project is missing from the locked manifest or policy")
-    selector_values = policy_row.get("selectors")
-    if not isinstance(selector_values, list) or len(selector_values) != 1:
-        raise RowError("selected pilot row must have exactly one locked selector")
-    selector = selector_values[0]
+    expected_runtime, selector, policy_row = resolve_selected_row_policy(project_id, project, policy)
     target = project.get("target", {})
-    runtime = target.get("runtime") if isinstance(target, dict) else None
-    expected_runtime = {"gnu-bash": "glibc", "nodejs": "bionic"}[project_id]
-    if (
-        runtime != expected_runtime
-        or policy_row.get("runtime") != expected_runtime
-        or policy_row.get("memberPath") != project.get("provenance", {}).get("artifactPath")
-        or policy_row.get("archiveSha256") != project.get("provenance", {}).get("archiveSha256")
-    ):
-        raise RowError("selected candidate does not match its locked project/runtime policy")
     source_sha256 = policy_row.get("sourceSha256")
     if not isinstance(source_sha256, str) or not SHA256.fullmatch(source_sha256):
         raise RowError("locked pilot source digest is invalid")
@@ -727,7 +784,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         raise RowError("acquired input bytes do not match the locked pilot digest")
     identity = _read_identity(sample_root / "function-protection", selector, source_sha256)
     exact_identity, _original_function_bytes = elf_function(input_path, identity["table"], index=identity["index"])
-    if exact_identity != identity:
+    if not _selected_identity_matches_exact_elf(identity, exact_identity):
         raise RowError("bounded ELF symbol bytes do not match the unique locked selector")
 
     closure_path = sample_root / "runtime-closure.json"
@@ -863,8 +920,6 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             producer_outcome = _normalized_producer_outcome(
                 matching_functions[0] if len(matching_functions) == 1 else None
             )
-            if producer_outcome is None:
-                raise RowError("candidate failure lacks a sanitized producer classification and diagnostic")
             end_to_end["producerOutcome"] = producer_outcome
             if candidate_rejected:
                 candidate_code = "CandidateRejected"
@@ -1099,7 +1154,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             checker_env = runner_env.copy()
             protected_check_argv = [
                 "python3", str(repo_root / "scripts/check-protected-image-evidence.py"), str(unit_root),
-                "--tier", tier, "--runtime", "glibc", "--unit", unit,
+                "--tier", tier, "--runtime", expected_runtime, "--unit", unit,
             ]
             if producer_stage.get("status") != "passed":
                 protected_check_argv.append("--expect-failure")
@@ -1110,7 +1165,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             )
             rehydration_check_argv = [
                 "python3", str(repo_root / "scripts/check-rehydration-evidence.py"), str(unit_root),
-                "--tier", tier, "--runtime", "glibc", "--unit", unit,
+                "--tier", tier, "--runtime", expected_runtime, "--unit", unit,
                 "--sanitized-real-sample", "--source-sha256", source_sha256,
             ]
             if not child_chain_passed:

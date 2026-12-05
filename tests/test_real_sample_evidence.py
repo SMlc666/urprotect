@@ -2,6 +2,7 @@
 """Evidence-gate regressions without acquiring real samples."""
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib.util
 import json
@@ -23,6 +24,12 @@ RUNTIME_CLOSURES = ROOT / "fixtures/real-samples/runtime-closures.json"
 BIONIC_NODE_LOCK = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
 BIONIC_NODE_LOCK_DOCUMENT = json.loads(BIONIC_NODE_LOCK.read_text(encoding="utf-8"))
 BIONIC_NODE_LOCK_SHA256 = hashlib.sha256(BIONIC_NODE_LOCK.read_bytes()).hexdigest()
+MEASUREMENT_FINALIZER_SPEC = importlib.util.spec_from_file_location(
+    "real_sample_test_measurement_finalizer", ROOT / "scripts/finalize-real-sample-measurements.py"
+)
+assert MEASUREMENT_FINALIZER_SPEC is not None and MEASUREMENT_FINALIZER_SPEC.loader is not None
+MEASUREMENT_FINALIZER = importlib.util.module_from_spec(MEASUREMENT_FINALIZER_SPEC)
+MEASUREMENT_FINALIZER_SPEC.loader.exec_module(MEASUREMENT_FINALIZER)
 sys.path.insert(0, str(ROOT / "scripts"))
 from real_sample_schema import effective_execution_policy, validate_isolation_result  # noqa: E402
 
@@ -46,19 +53,131 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
     project_policy = policy["projects"][project["projectId"]]
     selectors = project_policy["selectors"]
     runtime_closure_sha256 = hashlib.sha256((project_root / "runtime-closure.json").read_bytes()).hexdigest()
+    runtime = project["target"]["runtime"]
+    selection_policy = project_policy.get("selectionStatus", "selected")
+    selected_glibc = runtime == "glibc" and selection_policy == "selected"
+    measured_ineligible = selection_policy == "ineligible"
+    if selected_glibc:
+        symbols = [item["identity"] for item in project_policy.get("selectorReview", [])]
+        if len(symbols) != len(selectors) or not symbols:
+            raise AssertionError(f"{project['projectId']} fixture lacks exact reviewed selector identities")
+        selection = {
+            "status": "selected",
+            "requestedSelectors": selectors,
+            "requestedSelectorCount": len(selectors),
+            "uniqueRequestedFunctionCount": len(symbols),
+            "resolutions": [
+                {"selector": selector, "matches": [identity]}
+                for selector, identity in zip(selectors, symbols, strict=True)
+            ],
+            "firstFailure": None,
+        }
+        diagnostic = {
+            "code": "TestCandidateFailure",
+            "message": "Synthetic candidate failure for checker fixture.",
+        }
+        replay = {
+            "commandId": "urprotect.protect",
+            "argvTemplate": ["urprotect", "protect"],
+            "exitStatus": 1,
+            "stdoutSha256": "a" * 64,
+            "stderrSha256": "b" * 64,
+        }
+        function_outcomes = [
+            {
+                "identity": identity,
+                "eligible": True,
+                "attempted": True,
+                "candidateGenerated": False,
+                "rejected": False,
+                "phase1Transformed": False,
+                "skipped": False,
+                "validationStatus": "not-run",
+                "sourceSha256": source_sha256,
+                "productSha256": None,
+                "firstFailure": {"stage": "candidate-generation", "diagnostic": diagnostic},
+            }
+            for identity in symbols
+        ]
+        end_to_end = {
+            "schemaVersion": 1,
+            "projectId": project["projectId"],
+            "tier": tier,
+            "status": "rejected",
+            "sourceSha256": source_sha256,
+            "selectorIdentity": symbols[0],
+            "candidateSha256": None,
+            "protectedImageSha256": None,
+            "nativeImageSha256": None,
+            "runtimeIdentity": {
+                "runtime": runtime,
+                "closureSha256": runtime_closure_sha256,
+                "loaderPath": project["target"]["loader"],
+                "loaderSha256": None,
+            },
+            "firstFailure": {"stage": "candidate", "diagnostic": diagnostic, "replay": replay},
+            "producerOutcome": {"classification": "PassUnsupported", "diagnostic": diagnostic},
+            "stages": [
+                {"name": "original-input", "status": "passed", "sourceSha256": source_sha256},
+                {"name": "candidate", "status": "failed"},
+                {"name": "protected-image", "status": "not-run"},
+                {"name": "rehydrated-native-image", "status": "not-run"},
+                {"name": "baseline-target-behavior", "status": "not-run"},
+                {"name": "byte-dependent-source-checks", "status": "not-run"},
+            ],
+        }
+        candidate_run_status = "completed"
+        inventory_status = "complete"
+        selection_failure = None
+    elif measured_ineligible:
+        ineligible_record = project_policy["ineligibleInventory"]
+        symbols = ineligible_record["symbols"]
+        selection_failure = {
+            "stage": "policy-ineligibility",
+            "diagnostic": {"code": "MeasuredIneligibility", "message": project_policy["reason"]},
+        }
+        selection = {
+            "status": "ineligible",
+            "requestedSelectors": [],
+            "requestedSelectorCount": 0,
+            "uniqueRequestedFunctionCount": 0,
+            "resolutions": [],
+            "firstFailure": selection_failure,
+        }
+        function_outcomes = []
+        end_to_end = None
+        candidate_run_status = "not-started"
+        inventory_status = "complete"
+    else:
+        # The existing Bionic Node.js fixture keeps its prior lock-bound path;
+        # the glibc tranche assertions do not alter that runtime's report.
+        failure = {
+            "stage": "symbol-inventory",
+            "diagnostic": {
+                "code": "TestInventoryNotRun",
+                "message": "The metadata-only fixture does not run readelf on a sample ELF.",
+            },
+        }
+        symbols = []
+        selection = {
+            "status": "blocked",
+            "requestedSelectors": selectors,
+            "requestedSelectorCount": len(selectors),
+            "uniqueRequestedFunctionCount": 0,
+            "resolutions": [],
+            "firstFailure": failure,
+        }
+        function_outcomes = []
+        end_to_end = None
+        candidate_run_status = "not-started"
+        inventory_status = "blocked"
+        selection_failure = failure
     evidence_root = project_root / "function-protection"
     if evidence_root.exists():
         if evidence_root.is_symlink():
             raise AssertionError("fixture function-protection root unexpectedly became a symlink")
         shutil.rmtree(evidence_root)
     evidence_root.mkdir()
-    failure = {
-        "stage": "symbol-inventory",
-        "diagnostic": {
-            "code": "TestInventoryNotRun",
-            "message": "The metadata-only fixture does not run readelf on a sample ELF.",
-        },
-    }
     inventory = {
         "schemaVersion": 1,
         "producer": "run-real-sample-matrix.sh",
@@ -67,15 +186,15 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
         "archiveUrl": provenance["archiveUrl"],
         "archiveVersion": provenance["version"],
         "archiveSha256": provenance["archiveSha256"],
-        "runtime": project["target"]["runtime"],
+        "runtime": runtime,
         "sourceSha256": source_sha256,
-        "status": "blocked",
+        "status": inventory_status,
         "outputLimitBytes": 1,
         "timeoutSeconds": 1,
-        "maxFunctionRecords": 1,
-        "selectableFunctionCount": 0,
-        "symbols": [],
-        "failure": failure["diagnostic"],
+        "maxFunctionRecords": max(1, len(symbols)),
+        "selectableFunctionCount": len(symbols),
+        "symbols": symbols,
+        "failure": None if inventory_status == "complete" else selection_failure["diagnostic"],
     }
     report = {
         "schemaVersion": 1,
@@ -87,23 +206,16 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
         "archiveUrl": provenance["archiveUrl"],
         "archiveVersion": provenance["version"],
         "archiveSha256": provenance["archiveSha256"],
-        "runtime": project["target"]["runtime"],
+        "runtime": runtime,
         "runtimeClosureSha256": runtime_closure_sha256,
         "sourceSha256": source_sha256,
         "passes": project_policy["passes"],
-        "candidateRunStatus": "not-started",
-        "selection": {
-            "status": "blocked",
-            "requestedSelectors": selectors,
-            "requestedSelectorCount": len(selectors),
-            "uniqueRequestedFunctionCount": 0,
-            "resolutions": [],
-            "firstFailure": failure,
-        },
-        "functions": [],
+        "candidateRunStatus": candidate_run_status,
+        "selection": selection,
+        "functions": function_outcomes,
         "counts": {
-            "eligible": 0,
-            "attempted": 0,
+            "eligible": sum(item["eligible"] for item in function_outcomes),
+            "attempted": sum(item["attempted"] for item in function_outcomes),
             "candidateGenerated": 0,
             "rejected": 0,
             "validatedPassed": 0,
@@ -112,6 +224,26 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
             "actuallyTransformed": 0,
         },
     }
+    if end_to_end is not None:
+        report["endToEnd"] = end_to_end
+        (evidence_root / "product-report.json").write_text(json.dumps({
+            "schemaVersion": 1,
+            "projectId": project["projectId"],
+            "inputSha256": source_sha256,
+            "outputSha256": None,
+            "functions": [
+                {
+                    "identity": item["identity"],
+                    "transformed": item["phase1Transformed"],
+                    "eligible": item["eligible"],
+                    "attempted": item["attempted"],
+                    "candidateGenerated": item["candidateGenerated"],
+                    "rejected": item["rejected"],
+                    "skipped": item["skipped"],
+                }
+                for item in function_outcomes
+            ],
+        }, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     for name, document in (("inventory.json", inventory), ("report.json", report)):
         (evidence_root / name).write_text(json.dumps(document, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     members = {
@@ -127,6 +259,16 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
+    def test_glibc_tranche_checker_has_one_definition(self) -> None:
+        tree = ast.parse(GATE.read_text(encoding="utf-8"))
+        definitions = [
+            node for node in tree.body
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name == "check_glibc_tranche_function_report"
+        ]
+
+        self.assertEqual(1, len(definitions))
+
     def test_real_sample_matrix_uses_the_shared_launch_boundary_dropper(self) -> None:
         runner = (ROOT / "scripts/run-real-sample-matrix.sh").read_text(encoding="utf-8")
         self.assertIn('isolation_dropper_source="${repo_root}/scripts/isolation-dropper.c"', runner)
@@ -462,26 +604,16 @@ class RealSampleEvidenceTests(unittest.TestCase):
             protected_root = (
                 Path(directory) / "protected-image" / tier / runtime / f"real-sample.{project_id}"
             )
-            measurement_result = subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts/finalize-real-sample-measurements.py"),
-                    "--sample-root", str(staged_sample_root),
-                    "--protected-root", str(protected_root),
-                    "--tier", tier,
-                    "--project-id", project_id,
-                    "--runtime", runtime,
-                ],
-                cwd=ROOT,
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(
-                measurement_result.returncode,
-                0,
-                f"sample={staged_sample_root} tier={tier} project={project_id}: {measurement_result.stderr}",
-            )
+            try:
+                MEASUREMENT_FINALIZER.finalize_measurement(
+                    staged_sample_root,
+                    protected_root,
+                    tier=tier,
+                    project_id=project_id,
+                    runtime=runtime,
+                )
+            except MEASUREMENT_FINALIZER.MeasurementError as error:
+                self.fail(f"sample={staged_sample_root} tier={tier} project={project_id}: {error}")
             shutil.copyfile(
                 staged_sample_root / "e2e-measurement.json",
                 project_root / "e2e-measurement.json",
@@ -913,8 +1045,8 @@ class RealSampleEvidenceTests(unittest.TestCase):
             source_sha256 = result.get("sourceArtifactSha256") or result.get("artifactSha256") or fixture_artifact_hash
             write_function_protection_fixture(project, root / project["projectId"], source_sha256, tier)
         (root / "evidence-sanitized.txt").write_text("evidence-sanitized=true\n", encoding="utf-8")
-        for project_id, runtime in (("gnu-bash", "glibc"), ("alpine-7zip", "musl"), ("nodejs", "bionic")):
-            self.refresh_pilot_measurement(root, tier, project_id, runtime)
+        for project_id, row in sorted(protection_policy["pilotCandidates"].items()):
+            self.refresh_pilot_measurement(root, tier, project_id, row["runtime"])
         render_result = subprocess.run(
             [
                 sys.executable,
@@ -1213,15 +1345,16 @@ PY'''
             self.assertIn("gnu-bash/outerWrapper/logs/outer-pack.status", result.stderr)
             self.assertIn("marker has no matching execution record reference", result.stderr)
 
-    def test_each_pilot_row_requires_its_own_runtime_measurement(self) -> None:
+    def test_each_tracked_row_requires_its_own_runtime_measurement(self) -> None:
         manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
         closures = json.loads(RUNTIME_CLOSURES.read_text(encoding="utf-8"))
-        project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == "nodejs")
+        protection_policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        project = next(item for item in manifest["corpus"]["projects"] if item["projectId"] == "caddy")
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "artifacts" / "real-samples" / "pr"
             root.mkdir(parents=True)
             self.write_complete_text_evidence(root)
-            (root / "nodejs" / "e2e-measurement.json").unlink()
+            (root / "caddy" / "e2e-measurement.json").unlink()
             specification = importlib.util.spec_from_file_location("real_sample_evidence_gate_measurement", GATE)
             self.assertIsNotNone(specification)
             self.assertIsNotNone(specification.loader)
@@ -1229,9 +1362,9 @@ PY'''
             sys.modules[specification.name] = gate
             specification.loader.exec_module(gate)
 
-            errors = gate.check_sample(project, "pr", root, closures)
+            errors = gate.check_sample(project, "pr", root, closures, protection_policy)
 
-            self.assertTrue(any("nodejs: end-to-end measurement" in error for error in errors), errors)
+            self.assertTrue(any("caddy: end-to-end measurement" in error for error in errors), errors)
 
     def test_stale_bionic_setup_status_marker_is_rejected_for_non_bionic_sample(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
