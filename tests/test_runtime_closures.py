@@ -318,6 +318,101 @@ class RuntimeClosureContractTests(unittest.TestCase):
 
 
 class RuntimePackageCacheTests(unittest.TestCase):
+    def test_musl_source_apk_requires_registry_sha256_even_when_index_checksum_matches(self) -> None:
+        def tar_bytes(entries: dict[str, bytes]) -> bytes:
+            output = io.BytesIO()
+            with tarfile.open(fileobj=output, mode="w:") as tar:
+                for name, value in entries.items():
+                    info = tarfile.TarInfo(name)
+                    info.size = len(value)
+                    tar.addfile(info, io.BytesIO(value))
+            return output.getvalue()
+
+        signature_member = gzip.compress(tar_bytes({".SIGN.RSA.fake": b"signature"}))
+        control_member = gzip.compress(
+            tar_bytes({".PKGINFO": b"P:7zip\nV:24.09-r0\nA:aarch64\n"})
+        )
+        data_member = gzip.compress(tar_bytes({"usr/bin/7z": b"genuine executable"}))
+        genuine_apk = signature_member + control_member + data_member
+        tampered_apk = bytearray(genuine_apk)
+        tampered_apk[-1] ^= 1
+        self.assertEqual(len(genuine_apk), len(tampered_apk))
+
+        checksum = "Q1" + base64.b64encode(hashlib.sha1(control_member).digest()).decode()
+        record = {
+            "P": "7zip",
+            "V": "24.09-r0",
+            "A": "aarch64",
+            "S": str(len(genuine_apk)),
+            "C": checksum,
+            "D": "",
+        }
+        expected_sha256 = hashlib.sha256(genuine_apk).hexdigest()
+        self.assertNotEqual(hashlib.sha256(tampered_apk).hexdigest(), expected_sha256)
+        project = {
+            "projectId": "alpine-7zip",
+            "provenance": {
+                "packageName": "7zip",
+                "version": "24.09-r0",
+                "archiveSha256": expected_sha256,
+            },
+        }
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            genuine_path = root / "genuine.apk"
+            tampered_path = root / "tampered.apk"
+            genuine_path.write_bytes(genuine_apk)
+            tampered_path.write_bytes(tampered_apk)
+            algorithm, digest, expected_size = BUILDER.package_expectation(
+                "musl", record, "7zip"
+            )
+            BUILDER.verify_package(genuine_path, "7zip", algorithm, digest, expected_size)
+            BUILDER.verify_package(tampered_path, "7zip", algorithm, digest, expected_size)
+
+            selected_archive = {"bytes": genuine_apk}
+            args = SimpleNamespace(
+                closure={"projects": {"alpine-7zip": {}}},
+                index_dir=root / "index",
+                work_root=root / "work",
+                rootfs=root / "rootfs",
+                package_cache=None,
+            )
+            runtime = {
+                "packageIndexUrl": "https://example.invalid/APKINDEX.tar.gz",
+                "packageIndexSha256": "0" * 64,
+                "repositoryRoot": "https://example.invalid/",
+            }
+
+            def fake_download(
+                _url: str,
+                destination: Path,
+                _expected_sha256: str | None = None,
+                *,
+                expected_size: int | None = None,
+                **_kwargs: object,
+            ) -> None:
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                if expected_size is not None:
+                    destination.write_bytes(selected_archive["bytes"])
+
+            with (
+                patch.object(BUILDER, "download", side_effect=fake_download),
+                patch.object(BUILDER, "parse_apk_index", return_value=({"7zip": record}, {"7zip": record})),
+                patch.object(BUILDER, "safe_extract_tar") as extract,
+            ):
+                lock = BUILDER.build_apk(args, runtime, project)
+                package = lock["packages"][0]
+                self.assertEqual(package["sha256"], expected_sha256)
+                self.assertEqual(package["registrySha256"], expected_sha256)
+                extract.assert_called_once()
+
+                selected_archive["bytes"] = bytes(tampered_apk)
+                args.rootfs = root / "tampered-rootfs"
+                with self.assertRaisesRegex(SystemExit, "registry SHA-256"):
+                    BUILDER.build_apk(args, runtime, project)
+                self.assertEqual(extract.call_count, 1)
+
     def test_apk_index_parser_handles_signed_concatenated_gzip_members(self) -> None:
         def tar_bytes(entries: dict[str, bytes]) -> bytes:
             output = io.BytesIO()
