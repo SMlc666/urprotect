@@ -63,6 +63,30 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         ):
             self.assertEqual(1, E2E.main())
 
+    def test_gnu_readelf_version_annotation_matches_raw_symbol_name_by_exact_identity(self) -> None:
+        readelf_identity = {
+            "table": "dynsym",
+            "index": 107,
+            "name": "lua_pushfstring@@LUA_5.4",
+            "address": "0x9d34",
+            "size": 208,
+        }
+        string_table_identity = {
+            **readelf_identity,
+            "name": "lua_pushfstring",
+        }
+
+        self.assertTrue(E2E._selected_identity_matches_exact_elf(readelf_identity, string_table_identity))
+        for field, value in (("index", 108), ("address", "0x9d38"), ("size", 212), ("table", "symtab")):
+            changed = dict(string_table_identity)
+            changed[field] = value
+            self.assertFalse(E2E._selected_identity_matches_exact_elf(readelf_identity, changed), field)
+        changed_name = dict(string_table_identity)
+        changed_name["name"] = "lua_pushfstring_other"
+        self.assertFalse(E2E._selected_identity_matches_exact_elf(readelf_identity, changed_name))
+        malformed_annotation = {**readelf_identity, "name": "lua_pushfstring@@"}
+        self.assertFalse(E2E._selected_identity_matches_exact_elf(malformed_annotation, string_table_identity))
+
     def test_candidate_failure_projection_preserves_product_classification_and_diagnostic(self) -> None:
         function = {
             "outcome": "PassUnsupported",

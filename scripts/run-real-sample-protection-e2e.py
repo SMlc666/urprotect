@@ -674,6 +674,30 @@ def _identity_in_report(function: dict[str, Any], identity: dict[str, Any]) -> b
     )
 
 
+def _selected_identity_matches_exact_elf(
+    selected_identity: dict[str, Any], exact_identity: dict[str, Any]
+) -> bool:
+    """Bind readelf's symbol label to a raw ELF symbol-table identity.
+
+    GNU readelf appends @VERSION or @@VERSION to versioned dynamic symbols;
+    that annotation lives in the GNU version tables, not the ELF string table.
+    The source hash, table/index, address, and size remain exact bindings.
+    """
+    if any(
+        selected_identity.get(field) != exact_identity.get(field)
+        for field in ("table", "index", "address", "size")
+    ):
+        return False
+    selected_name = selected_identity.get("name")
+    exact_name = exact_identity.get("name")
+    if not isinstance(selected_name, str) or not isinstance(exact_name, str):
+        return False
+    if selected_name == exact_name:
+        return True
+    versioned_name = re.fullmatch(r"(?P<name>[^@]+)@{1,2}[A-Za-z0-9_.+-]+", selected_name)
+    return versioned_name is not None and versioned_name.group("name") == exact_name
+
+
 def _normalize_product_report(
     *,
     project_id: str,
@@ -760,7 +784,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         raise RowError("acquired input bytes do not match the locked pilot digest")
     identity = _read_identity(sample_root / "function-protection", selector, source_sha256)
     exact_identity, _original_function_bytes = elf_function(input_path, identity["table"], index=identity["index"])
-    if exact_identity != identity:
+    if not _selected_identity_matches_exact_elf(identity, exact_identity):
         raise RowError("bounded ELF symbol bytes do not match the unique locked selector")
 
     closure_path = sample_root / "runtime-closure.json"
