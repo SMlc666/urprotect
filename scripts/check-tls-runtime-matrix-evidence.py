@@ -1365,6 +1365,7 @@ def check_row(
         evidence_paths.append(safe_path(root, value, f"{row_id}.evidencePaths[{index}]"))
     if len({path.relative_to(root) for path in evidence_paths}) != len(evidence_paths):
         fail(f"{row_id}: evidencePaths contains duplicates")
+    by_name = {path.name: path for path in evidence_paths}
     check_profile_inapplicability(root, row, evidence_paths, registry)
     source_paths = [path for path in evidence_paths if path.name == "source-image.bin"]
     if len(source_paths) != 1:
@@ -1437,7 +1438,6 @@ def check_row(
             "behavior-comparison.json",
             "behavioral-oracle.json",
         }
-        by_name = {path.name: path for path in evidence_paths}
         if any(sum(path.name == name for path in evidence_paths) != 1 for name in required_names):
             fail(f"{row_id}: accepted row must bind exactly one copy of each required evidence artifact")
         missing_names = sorted(required_names - set(by_name))

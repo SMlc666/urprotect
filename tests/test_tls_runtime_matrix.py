@@ -21,6 +21,7 @@ MATRIX_RUNNER = ROOT / "scripts/run-tls-runtime-matrix.py"
 MATRIX_CHECKER = ROOT / "scripts/check-tls-runtime-matrix-evidence.py"
 PREREQ_RUNNER = ROOT / "scripts/run-tls-prerequisite-probes.py"
 PREREQ_CHECKER = ROOT / "scripts/check-tls-prerequisite-evidence.py"
+ROUND17_OUTER_ROW = ROOT / "tests/fixtures/tls-runtime-round17-outer-row.json"
 
 
 def load_matrix_producer():
@@ -1114,6 +1115,55 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 checker.check_outer_behavioral_oracle(root, row, {
                     "handoff.json": root / "handoff.json",
                 })
+
+    def test_round17_outer_row_builds_evidence_name_index_before_oracle(self) -> None:
+        """Replay the exact accepted outer row record that crashed CI run 47493957284."""
+        checker = load_matrix_checker()
+        row = json.loads(ROUND17_OUTER_ROW.read_text(encoding="utf-8"))
+        row_id = row["rowId"]
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        expected = checker.expected_rows(registry)[row_id]
+        checker.expected_rows_cache = {row_id: expected}
+        runtime_identity = {
+            "version": row["runtimeVersion"],
+            "identitySha256": row["runtimeIdentitySha256"],
+            "libcPath": row["libcPath"],
+            "libcSha256": row["libcSha256"],
+            "loaderPath": row["loaderPath"],
+            "loaderSha256": row["loaderSha256"],
+        }
+
+        with tempfile.TemporaryDirectory(prefix="tls-round17-outer-row-") as temporary:
+            root = Path(temporary)
+            for relative in row["evidencePaths"]:
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"")
+            native_path = root / f"{row_id}/native-preflight.json"
+            native_path.write_text(json.dumps({
+                "processStatus": 0,
+                "rowId": row_id,
+                "sourceFixture": row["sourceFixture"],
+                "sourceSha256": row["sourceSha256"],
+            }), encoding="utf-8")
+            (root / f"{row_id}/managed-semantic-gate.txt").write_text("Passed!\n", encoding="utf-8")
+            received: dict[str, Path] = {}
+
+            with (
+                mock.patch.object(checker, "check_profile_inapplicability"),
+                mock.patch.object(checker, "check_outer_native_preflight"),
+                mock.patch.object(checker, "check_pt_tls"),
+                mock.patch.object(
+                    checker,
+                    "check_outer_behavioral_oracle",
+                    side_effect=lambda _root, _row, by_name: received.update(by_name),
+                ),
+                mock.patch.object(checker, "digest", return_value=row["sourceSha256"]),
+            ):
+                checker.check_row(root, row, expected, runtime_identity, registry)
+
+            for name in ("outer-behavior-comparison.json", "outer-behavioral-oracle.json", "outer-target-isolation.json"):
+                self.assertEqual(root / f"{row_id}/{name}", received[name])
 
     def test_outer_environment_unavailability_is_exact_and_remains_open(self) -> None:
         checker = load_matrix_checker()
