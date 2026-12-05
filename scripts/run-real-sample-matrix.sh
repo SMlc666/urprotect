@@ -1890,9 +1890,16 @@ while (( ${#active_pids[@]} > 0 )); do
   reap_next_project_worker
 done
 
+sanitize_status=0
 if ! sanitize_evidence; then
   overall_status=1
-else
+  sanitize_status=1
+fi
+python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
+  --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
+  --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
+  --output-markdown "${artifact_root}/aggregate.md" --require-evidence || overall_status=1
+if (( sanitize_status == 0 )); then
   for pilot_id in gnu-bash alpine-7zip nodejs; do
     case "${pilot_id}" in
       gnu-bash) pilot_runtime=glibc ;;
@@ -1914,10 +1921,6 @@ else
     fi
   done
 fi
-python3 "${repo_root}/scripts/render-real-sample-report.py" "${manifest}" --tier "${requested_tier}" \
-  --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
-  --artifact-root "${artifact_root}" --output-json "${artifact_root}/aggregate.json" \
-  --output-markdown "${artifact_root}/aggregate.md" --require-evidence || overall_status=1
 python3 "${repo_root}/scripts/check-real-sample-evidence.py" "${manifest}" --candidates "${candidates}" \
   --runtime-closures "${runtime_closures}" --protection-policy "${protection_policy}" \
   --tier "${requested_tier}" --artifact-root "${artifact_root}" || overall_status=1

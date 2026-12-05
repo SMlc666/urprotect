@@ -200,6 +200,222 @@ class RealSampleEvidenceTests(unittest.TestCase):
             errors,
         )
 
+    def test_alpine_ineligible_selector_does_not_excuse_artifact_runtime_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-alpine-terminal-state-") as directory:
+            parent = Path(directory)
+            root = parent / ".artifacts" / "real-samples" / "pr"
+            root.mkdir(parents=True)
+            manifest_path = self.write_pr_ready_evidence(root)
+            closures_path = self.active_closures
+            closures = json.loads(closures_path.read_text(encoding="utf-8"))
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            project = next(row for row in manifest["corpus"]["projects"] if row["projectId"] == "alpine-7zip")
+            sample = root / "alpine-7zip"
+            backup = parent / "alpine-7zip-accepted"
+            shutil.copytree(sample, backup)
+            policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+            expected_ineligible = policy["projects"]["alpine-7zip"]
+
+            def write_exact_ineligible_selection(sample_root: Path) -> None:
+                protection = sample_root / "function-protection"
+                inventory_path = protection / "inventory.json"
+                report_path = protection / "report.json"
+                inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+                inventory_policy = expected_ineligible["ineligibleInventory"]
+                inventory.update({
+                    "status": "complete",
+                    "selectableFunctionCount": inventory_policy["selectableFunctionCount"],
+                    "maxFunctionRecords": 32768,
+                    "symbols": inventory_policy["symbols"],
+                    "failure": None,
+                })
+                inventory_path.write_text(json.dumps(inventory, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+                report["selection"] = {
+                    "status": "ineligible",
+                    "requestedSelectors": [],
+                    "requestedSelectorCount": 0,
+                    "uniqueRequestedFunctionCount": 0,
+                    "resolutions": [],
+                    "firstFailure": {
+                        "stage": "policy-ineligibility",
+                        "diagnostic": {
+                            "code": "MeasuredIneligibility",
+                            "message": expected_ineligible["reason"],
+                        },
+                    },
+                }
+                report["functions"] = []
+                report["counts"] = {field: 0 for field in (
+                    "eligible", "attempted", "candidateGenerated", "rejected",
+                    "validatedPassed", "validatedFailed", "skipped", "actuallyTransformed",
+                )}
+                report["runtimeClosureSha256"] = hashlib.sha256(
+                    (sample_root / "runtime-closure.json").read_bytes()
+                ).hexdigest()
+                report_path.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+            def render_aggregate() -> None:
+                rendered = subprocess.run(
+                    [
+                        sys.executable,
+                        str(ROOT / "scripts/render-real-sample-report.py"),
+                        str(manifest_path),
+                        "--tier", "pr",
+                        "--runtime-closures", str(closures_path),
+                        "--artifact-root", str(root),
+                        "--output-json", str(root / "aggregate.json"),
+                        "--output-markdown", str(root / "aggregate.md"),
+                        "--require-evidence",
+                    ],
+                    cwd=ROOT,
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(rendered.returncode, 0, rendered.stderr or rendered.stdout)
+
+            # Match the retained hosted Alpine records: selector ineligibility
+            # is independent of the baseline/outer runtime-execution outcome.
+            closure_path = sample / "runtime-closure.json"
+            closure = json.loads(closure_path.read_text(encoding="utf-8"))
+            closure.update({
+                "status": "environment-unavailable",
+                "runtimeArtifactSha256": None,
+                "reason": "runtime dependency closure failed",
+            })
+            closure_path.write_text(json.dumps(closure) + "\n", encoding="utf-8")
+            result_path = sample / "result.json"
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+            result["firstFailureLayer"] = "environment"
+            result["runtimeArtifactSha256"] = None
+            for layer in ("baseline", "outerWrapper"):
+                result["layers"][layer].update({
+                    "expected": "accepted-and-runs",
+                    "actual": "environment-unavailable",
+                    "status": "failed",
+                    "reason": "runtime dependency closure failed",
+                })
+            result_path.write_text(json.dumps(result) + "\n", encoding="utf-8")
+            (sample / "hashes.txt").write_text(
+                "archiveSha256=16703475c9f9e9ab8ae85b71fb746fe6217d88b363999ad4fc1bb163ef0dcc73\n"
+                "artifactSha256=df4ef5e518b13915f4e0c81bfd87f92660ab7dbff4c529256ea5af32723636e9\n"
+                "sourceArtifactSha256=df4ef5e518b13915f4e0c81bfd87f92660ab7dbff4c529256ea5af32723636e9\n",
+                encoding="utf-8",
+            )
+            execution = {
+                "schemaVersion": 1,
+                "projectId": "alpine-7zip",
+                "artifactPath": "/usr/bin/7z",
+                "baseline": {
+                    "applicable": True,
+                    "attempted": False,
+                    "expectedResult": "accepted-and-runs",
+                    "expectedStatus": 0,
+                    "helperResultPath": None,
+                    "helperStatus": None,
+                    "helperStatusPath": None,
+                    "invocationSource": "runner-preflight",
+                    "mode": None,
+                    "outcome": "preflight-environment-unavailable",
+                    "packStatus": None,
+                    "packStatusPath": None,
+                    "preflightResultPath": "logs/baseline.preflight.json",
+                    "reason": "runtime dependency closure failed",
+                    "resolvedCommand": ["/usr/bin/7z", "-h"],
+                    "result": "environment-unavailable",
+                    "status": None,
+                    "statusPath": None,
+                    "stderrPath": "logs/baseline.stderr",
+                    "stdoutPath": "logs/baseline.stdout",
+                    "targetStatus": None,
+                },
+                "outerWrapper": {
+                    "applicable": True,
+                    "attempted": False,
+                    "expectedResult": "accepted-and-runs",
+                    "expectedStatus": 0,
+                    "helperResultPath": None,
+                    "helperStatus": None,
+                    "helperStatusPath": None,
+                    "invocationSource": "runner-derived-wrapper",
+                    "mode": "outer-execveat",
+                    "outcome": "preflight-environment-unavailable",
+                    "packStatus": None,
+                    "packStatusPath": None,
+                    "preflightResultPath": "logs/outer.preflight.json",
+                    "reason": "runtime dependency closure failed",
+                    "resolvedCommand": ["/usr/local/bin/urprotect-packed", "-h"],
+                    "result": "environment-unavailable",
+                    "status": None,
+                    "statusPath": None,
+                    "stderrPath": "logs/outer.stderr",
+                    "stdoutPath": "logs/outer.stdout",
+                    "targetStatus": None,
+                },
+            }
+            (sample / "execution.json").write_text(json.dumps(execution) + "\n", encoding="utf-8")
+            for layer, log_name in (("baseline", "baseline"), ("outerWrapper", "outer")):
+                (sample / "logs" / f"{log_name}.preflight.json").write_text(json.dumps({
+                    "schemaVersion": 1,
+                    "producer": "run-real-sample-matrix.sh",
+                    "layer": layer,
+                    "stage": layer,
+                    "outcome": "preflight-environment-unavailable",
+                    "reason": "runtime dependency closure failed",
+                    "attempted": False,
+                    "helperStatus": None,
+                    "targetStatus": None,
+                }) + "\n", encoding="utf-8")
+            (sample / "outer-pack.json").write_text(json.dumps({
+                "schemaVersion": 1,
+                "toolVersion": "runner-boundary",
+                "success": False,
+                "payload": {},
+                "output": {"published": False},
+                "diagnostics": [{
+                    "code": "environment-unavailable",
+                    "message": "runtime dependency closure failed",
+                }],
+                "cliExitCode": None,
+                "category": "preflight",
+            }) + "\n", encoding="utf-8")
+            (sample / "logs" / "closure.log").write_text(
+                "SHA-256 mismatch for https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz\n",
+                encoding="utf-8",
+            )
+            for stale in (
+                "logs/baseline.status", "logs/baseline.helper.json",
+                "logs/outer.status", "logs/outer.helper.json", "logs/outer-pack.status",
+            ):
+                (sample / stale).unlink(missing_ok=True)
+            write_exact_ineligible_selection(sample)
+            render_aggregate()
+            self.refresh_pilot_measurement(root, "pr", "alpine-7zip", "musl")
+
+            report = json.loads((sample / "function-protection/report.json").read_text(encoding="utf-8"))
+            self.assertEqual("ineligible", report["selection"]["status"])
+            self.assertEqual([], report["selection"]["requestedSelectors"])
+            self.assertEqual(0, report["counts"]["candidateGenerated"])
+            failed = self.run_gate(root, manifest_path)
+            self.assertNotEqual(failed.returncode, 0)
+            self.assertIn(
+                "alpine-7zip/baseline: expected 'accepted-and-runs', observed 'environment-unavailable'",
+                failed.stderr,
+            )
+            self.assertIn(
+                "alpine-7zip/outerWrapper: expected 'accepted-and-runs', observed 'environment-unavailable'",
+                failed.stderr,
+            )
+
+            shutil.rmtree(sample)
+            shutil.copytree(backup, sample)
+            write_exact_ineligible_selection(sample)
+            render_aggregate()
+            self.refresh_pilot_measurement(root, "pr", "alpine-7zip", "musl")
+            accepted = self.run_gate(root, manifest_path)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr or accepted.stdout)
+
     def run_gate(
         self,
         root: Path,

@@ -75,6 +75,15 @@ class RealSampleMeasurementTests(unittest.TestCase):
             self.assertFalse((sample_root / "e2e-row-start-ns.txt").exists())
             self.assertFalse((sample_root / "e2e-row-end-ns.txt").exists())
 
+    def test_matrix_closes_aggregate_evidence_before_freezing_pilot_byte_totals(self) -> None:
+        runner = (ROOT / "scripts/run-real-sample-matrix.sh").read_text(encoding="utf-8")
+        report_render = runner.index('python3 "${repo_root}/scripts/render-real-sample-report.py"')
+        measurement_finalize = runner.index("scripts/finalize-real-sample-measurements.py")
+        evidence_gate = runner.index("scripts/check-real-sample-evidence.py")
+
+        self.assertLess(report_render, measurement_finalize)
+        self.assertLess(measurement_finalize, evidence_gate)
+
     def test_candidate_rejection_can_be_measured_without_a_protected_image_root(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-measurements-") as directory:
             root = Path(directory)
