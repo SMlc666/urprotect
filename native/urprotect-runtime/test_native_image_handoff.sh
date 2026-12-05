@@ -219,6 +219,11 @@ assert record["helperExitCode"] == 67
 assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
 assert record["execveatInvoked"] is True and record["execveatStatus"] == "failed"
 assert record["execveatErrno"] == 2  # ENOENT from the missing PT_INTERP.
+assert record["execveatFallbackInvoked"] is False
+assert record["execveatFallbackStatus"] == "not-run"
+assert record["execveatFallbackErrno"] is None
+assert record["execveatFallbackPath"] is None
+assert record["loaderId"] == "kernel.execveat-at-empty-path"
 assert record["targetStatus"] == 127
 assert (root / "execveat-failure.stdout").read_bytes() == b""
 assert (root / "execveat-failure.stderr").read_bytes() == b""
