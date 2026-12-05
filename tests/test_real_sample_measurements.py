@@ -103,10 +103,17 @@ class RealSampleMeasurementTests(unittest.TestCase):
             protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
             protected_root.mkdir(parents=True)
             self._write_terminal_report(sample_root)
-            self._write_row_markers(sample_root, elapsed_milliseconds=600_001)
-            MEASUREMENTS.finalize_measurement(
-                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
-            )
+            # The CI worker may have been up for less than this synthetic row
+            # duration.  Use a valid positive monotonic interval and a matching
+            # clock so this regression exercises the budget gate, not uptime.
+            start_ns = 1_000_000_000_000
+            end_ns = start_ns + 600_001 * 1_000_000
+            (sample_root / "e2e-row-start-ns.txt").write_text(f"{start_ns}\n", encoding="utf-8")
+            (sample_root / "e2e-row-end-ns.txt").write_text(f"{end_ns}\n", encoding="utf-8")
+            with mock.patch.object(MEASUREMENTS.time, "monotonic_ns", return_value=end_ns + 1):
+                measurement = MEASUREMENTS.finalize_measurement(
+                    sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+                )
 
             errors = GATE.check_real_sample_measurement(
                 sample_root,
@@ -117,6 +124,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                 expected_source_sha256="a" * 64,
             )
 
+        self.assertEqual(600_001, measurement["elapsedMilliseconds"])
         self.assertTrue(any("exceeds ratified 600000 ms row runtime budget" in error for error in errors), errors)
 
     def test_glibc_tranche_measurement_rejects_environment_unavailable(self) -> None:
