@@ -607,6 +607,82 @@ def record_unexpected_outer_row_failure(
     return row
 
 
+def record_unexpected_accepted_row_failure(
+    *,
+    artifact_root: Path,
+    managed_gate_path: Path,
+    model: str,
+    row_id: str,
+    source_fixture_id: str,
+    runtime_identity: dict[str, Any],
+    configuration: dict[str, Any],
+    error: BaseException,
+) -> dict[str, Any]:
+    """Retain an accepted HostContext tuple failure without aborting the matrix."""
+    fixture = Path(configuration["fixture"])
+    message = str(error).strip() or f"{type(error).__name__} without a diagnostic"
+    diagnostic_bytes = f"{type(error).__name__}: {message}".encode("utf-8", errors="replace")
+    diagnostic = diagnostic_bytes[:509].decode("utf-8", errors="ignore")
+    if len(diagnostic_bytes) > 512:
+        diagnostic += "..."
+    row = base_row(
+        artifact_root,
+        row_id,
+        model,
+        fixture,
+        source_fixture_id,
+        "host-context-entry",
+        "glibc",
+        "current-thread",
+        "runtime-failure",
+        diagnostic,
+        tls_facts(fixture),
+        managed_gate_path,
+        runtime_identity,
+        managed_status="semantic-gate-passed",
+        loader_status="runtime-failure",
+        toolchain="gcc/binutils native AArch64",
+        loader="host-context.sealed-memfd.dlopen",
+        first_failure="accepted-row-execution",
+        publication="not-published",
+        rollback="not-applicable",
+        per_thread="not-run",
+        zero_fill="not-run",
+        lifecycle_order="accepted-host-context-row-execution-terminal-failure",
+        expected_entry_status=configuration["entry_status"],
+    )
+    row_root = artifact_root / row_id
+    retained = []
+    for relative in sorted(row["evidencePaths"]):
+        path = artifact_root / relative
+        if path.is_symlink() or not path.is_file():
+            fail(f"cannot retain terminal accepted TLS row evidence: {relative}")
+        retained.append({"path": relative, "sha256": sha256(path)})
+    exit_status = error.code if isinstance(error, SystemExit) and type(error.code) is int else None
+    failure = {
+        "schemaVersion": 1,
+        "kind": "tls-runtime-accepted-row-failure",
+        "rowId": row_id,
+        "model": model,
+        "profile": "host-context-entry",
+        "runtime": "glibc",
+        "lifecycle": "current-thread",
+        "result": "runtime-failure",
+        "firstFailureStage": "accepted-row-execution",
+        "exceptionType": type(error).__name__[:128],
+        "exitStatus": exit_status,
+        "diagnostic": diagnostic,
+        "sourceSha256": row["sourceSha256"],
+        "runtimeIdentitySha256": runtime_identity["identitySha256"],
+        "retainedEvidence": retained,
+    }
+    failure_path = row_root / "row-failure.json"
+    failure_path.write_text(json.dumps(failure, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    row["evidencePaths"].append(f"{row_id}/row-failure.json")
+    finalize_outer_row(row_root, row_id)
+    return row
+
+
 def classify_outer_probe_result(
     probe: dict[str, Any],
     stdout: bytes,
@@ -1200,8 +1276,8 @@ def main() -> None:
         for row_id, model, profile, runtime, lifecycle in products:
             if row_id in required_accepted_rows:
                 configuration = HOST_CONTEXT_CURRENT_THREAD_MODELS[model]
-                rows.append(
-                    run_promoted_evidence(
+                try:
+                    accepted_row = run_promoted_evidence(
                         artifact_root=artifact_root,
                         facts_work=facts_work,
                         managed_gate_path=managed_gate_path,
@@ -1212,13 +1288,25 @@ def main() -> None:
                         runtime_identity=runtime_identity,
                         configuration=configuration,
                     )
-                )
+                except (Exception, SystemExit) as error:
+                    accepted_row = record_unexpected_accepted_row_failure(
+                        artifact_root=artifact_root,
+                        managed_gate_path=managed_gate_path,
+                        model=model,
+                        row_id=row_id,
+                        source_fixture_id=registry["sourceFixtures"][model],
+                        runtime_identity=runtime_identity,
+                        configuration=configuration,
+                        error=error,
+                    )
+                rows.append(accepted_row)
                 if row_id in required_promoted_rows:
                     promoted_rows.add(row_id)
                 continue
             if row_id in REQUIRED_HOST_CONTEXT_ATTEMPT_ROWS:
-                rows.append(
-                    run_host_context_local_exec_evidence(
+                configuration = HOST_CONTEXT_CURRENT_THREAD_MODELS[model]
+                try:
+                    host_context_row = run_host_context_local_exec_evidence(
                         artifact_root=artifact_root,
                         managed_gate_path=managed_gate_path,
                         tier=args.tier,
@@ -1226,7 +1314,18 @@ def main() -> None:
                         source_fixture_id=registry["sourceFixtures"][model],
                         runtime_identity=runtime_identity,
                     )
-                )
+                except (Exception, SystemExit) as error:
+                    host_context_row = record_unexpected_accepted_row_failure(
+                        artifact_root=artifact_root,
+                        managed_gate_path=managed_gate_path,
+                        model=model,
+                        row_id=row_id,
+                        source_fixture_id=registry["sourceFixtures"][model],
+                        runtime_identity=runtime_identity,
+                        configuration=configuration,
+                        error=error,
+                    )
+                rows.append(host_context_row)
                 continue
             if row_id in required_outer_rows:
                 configuration = OUTER_EXECVEAT_CURRENT_THREAD_MODELS[model]

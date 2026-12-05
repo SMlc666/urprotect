@@ -817,6 +817,91 @@ def check_outer_runtime_failure(
         fail(f"{row_id}: outer probe failure stage lacks its retained invocation")
 
 
+def check_accepted_row_runtime_failure(
+    root: Path,
+    row: dict[str, Any],
+    by_name: dict[str, Path],
+    runtime_identity: dict[str, Any],
+) -> None:
+    row_id = row["rowId"]
+    if row_id not in (*PROMOTED_ROWS, *HOST_CONTEXT_RUNTIME_FAILURE_ROWS):
+        fail(f"{row_id}: accepted-row terminal record is not registered for this tuple")
+    failure_path = by_name.get("row-failure.json")
+    if failure_path is None:
+        fail(f"{row_id}: accepted-row runtime-failure lacks its terminal record")
+    failure = read_json_bounded(failure_path, f"{row_id}.row-failure")
+    expected_fields = {
+        "schemaVersion", "kind", "rowId", "model", "profile", "runtime", "lifecycle",
+        "result", "firstFailureStage", "exceptionType", "exitStatus", "diagnostic",
+        "sourceSha256", "runtimeIdentitySha256", "retainedEvidence",
+    }
+    if (
+        set(failure) != expected_fields
+        or type(failure.get("schemaVersion")) is not int
+        or failure.get("schemaVersion") != 1
+        or failure.get("kind") != "tls-runtime-accepted-row-failure"
+        or failure.get("rowId") != row_id
+        or failure.get("model") != row.get("model")
+        or failure.get("profile") != "host-context-entry"
+        or failure.get("runtime") != "glibc"
+        or failure.get("lifecycle") != "current-thread"
+        or failure.get("result") != "runtime-failure"
+        or failure.get("firstFailureStage") != "accepted-row-execution"
+        or not isinstance(failure.get("exceptionType"), str)
+        or not failure["exceptionType"]
+        or len(failure["exceptionType"].encode("utf-8")) > 128
+        or (failure.get("exitStatus") is not None and type(failure.get("exitStatus")) is not int)
+        or not isinstance(failure.get("diagnostic"), str)
+        or not failure["diagnostic"]
+        or len(failure["diagnostic"].encode("utf-8")) > 512
+        or failure.get("sourceSha256") != row.get("sourceSha256")
+        or failure.get("runtimeIdentitySha256") != runtime_identity.get("identitySha256")
+        or row.get("result") != "runtime-failure"
+        or row.get("firstFailureStage") != "accepted-row-execution"
+        or row.get("reason") != failure.get("diagnostic")
+        or row.get("loaderStatus") != "runtime-failure"
+        or row.get("expectedEntryStatus") != 43
+        or row.get("protectedSha256") is not None
+        or row.get("nativeSha256") is not None
+        or row.get("perThread") != "not-run"
+        or row.get("zeroFill") != "not-run"
+        or row.get("publicationResult") != "not-published"
+        or row.get("rollbackResult") != "not-applicable"
+    ):
+        fail(f"{row_id}: accepted-row terminal record is not tuple/status bound")
+
+    evidence_paths = row.get("evidencePaths")
+    failure_relative = f"{row_id}/row-failure.json"
+    if (
+        not isinstance(evidence_paths, list)
+        or failure_relative not in evidence_paths
+        or len(evidence_paths) > 32
+        or any(not isinstance(relative, str) for relative in evidence_paths)
+        or len(set(evidence_paths)) != len(evidence_paths)
+        or any(
+            not isinstance(relative, str)
+            or Path(relative).is_absolute()
+            or len(Path(relative).parts) != 2
+            or Path(relative).parts[0] != row_id
+            for relative in evidence_paths
+        )
+    ):
+        fail(f"{row_id}: accepted-row terminal evidence is not row-local and unique")
+    expected_retained = []
+    for relative in evidence_paths:
+        if relative == failure_relative:
+            continue
+        path = safe_path(root, relative, f"{row_id}.accepted-row.retainedEvidence")
+        expected_retained.append({"path": relative, "sha256": digest(path)})
+    expected_retained.sort(key=lambda item: item["path"])
+    if failure.get("retainedEvidence") != expected_retained:
+        fail(f"{row_id}: accepted-row terminal record does not hash-bind its retained files")
+    row_root = root / row_id
+    if row_root.is_symlink() or not row_root.is_dir():
+        fail(f"{row_id}: accepted-row runtime-failure root is missing or unsafe")
+    check_closed_manifest(row_root)
+
+
 def check_outer_native_preflight(row: dict[str, Any], native: dict[str, Any]) -> None:
     row_id = row.get("rowId")
     if (
@@ -1526,13 +1611,21 @@ def check_row(
                 {path.name: path for path in evidence_paths},
                 runtime_identity,
             )
-        elif row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS:
-            check_host_context_local_exec_runtime_failure(
-                root,
-                row,
-                {path.name: path for path in evidence_paths},
-                runtime_identity,
-            )
+        elif row_id in (*PROMOTED_ROWS, *HOST_CONTEXT_RUNTIME_FAILURE_ROWS):
+            row_failure_paths = [path for path in evidence_paths if path.name == "row-failure.json"]
+            if row_failure_paths:
+                if len(row_failure_paths) != 1:
+                    fail(f"{row_id}: accepted-row runtime-failure has duplicate terminal records")
+                check_accepted_row_runtime_failure(root, row, by_name, runtime_identity)
+            elif row_id in HOST_CONTEXT_RUNTIME_FAILURE_ROWS:
+                check_host_context_local_exec_runtime_failure(
+                    root,
+                    row,
+                    by_name,
+                    runtime_identity,
+                )
+            else:
+                fail(f"{row_id}: promoted row runtime-failure lacks its tuple-bound terminal record")
 
 
 expected_rows_cache: dict[str, tuple[str, str, str, str]] = {}

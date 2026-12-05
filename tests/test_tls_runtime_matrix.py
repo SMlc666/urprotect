@@ -561,6 +561,182 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, failed_id):
                 checker.require_outer_row_dispositions(set(checker.OUTER_CURRENT_THREAD_ROWS) - {failed_id}, set())
 
+    def test_accepted_row_record_inconsistencies_emit_complete_matrix(self) -> None:
+        producer = load_matrix_producer()
+        checker = load_matrix_checker()
+        registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        row_ids = [product[0] for product in producer.enumerate_registry_products(registry)]
+        cases = (
+            ("local-exec.host-context-entry.glibc.current-thread", "local-exec"),
+            ("initial-exec.host-context-entry.glibc.current-thread", "initial-exec"),
+        )
+        artifact_parent = ROOT / ".artifacts/tls-runtime"
+        artifact_parent.mkdir(parents=True, exist_ok=True)
+        identity = {
+            "architecture": "aarch64",
+            "identitySha256": "a" * 64,
+            "libcPath": "/lib/aarch64-linux-gnu/libc.so.6",
+            "libcSha256": "b" * 64,
+            "loaderPath": "/lib/ld-linux-aarch64.so.1",
+            "loaderSha256": "c" * 64,
+            "version": "glibc 2.39",
+        }
+
+        for failed_id, failed_model in cases:
+            with self.subTest(row=failed_id), tempfile.TemporaryDirectory(dir=artifact_parent) as temporary:
+                artifact_root = Path(temporary) / "pr"
+                checker_observations: list[list[str]] = []
+
+                def fake_base_row(
+                    root: Path,
+                    row_id: str,
+                    model: str,
+                    source_fixture: Path,
+                    source_fixture_id: str,
+                    profile: str,
+                    runtime: str,
+                    lifecycle: str,
+                    result: str,
+                    reason: str,
+                    facts: dict[str, object],
+                    managed_gate_path: Path,
+                    runtime_identity: dict[str, object],
+                    **kwargs: object,
+                ) -> dict[str, object]:
+                    row_root = root / row_id
+                    row_root.mkdir(parents=True, exist_ok=True)
+                    source = b"fixture:" + row_id.encode()
+                    (row_root / "source-image.bin").write_bytes(source)
+                    (row_root / "pt-tls-template.bin").write_bytes(bytes(facts["template"]))
+                    (row_root / "native-preflight.json").write_text(json.dumps({
+                        "processStatus": 0,
+                        "status": 0,
+                        "rowId": row_id,
+                        "sourceFixture": source_fixture_id,
+                        "sourceSha256": hashlib.sha256(source).hexdigest(),
+                    }) + "\n")
+                    (row_root / "managed-semantic-gate.txt").write_text("Passed!\n")
+                    return {
+                        "schemaVersion": 1,
+                        "rowId": row_id,
+                        "model": model,
+                        "profile": profile,
+                        "runtime": runtime,
+                        "lifecycle": lifecycle,
+                        "result": result,
+                        "reason": reason,
+                        "loaderStatus": kwargs.get("loader_status"),
+                        "sourceFixture": source_fixture_id,
+                        "sourceSha256": hashlib.sha256(source).hexdigest(),
+                        "runtimeIdentitySha256": runtime_identity["identitySha256"],
+                        "expectedEntryStatus": kwargs.get("expected_entry_status"),
+                        "protectedSha256": None,
+                        "nativeSha256": None,
+                        "ptTls": {
+                            "templatePath": f"{row_id}/pt-tls-template.bin",
+                            "templateSha256": hashlib.sha256(bytes(facts["template"])).hexdigest(),
+                            "fileSize": facts["fileSize"],
+                            "memorySize": facts["memorySize"],
+                            "zeroFillSize": facts["zeroFillSize"],
+                            "alignment": facts["alignment"],
+                            "owningLoad": facts["owningLoad"],
+                        },
+                        "perThread": kwargs.get("per_thread", "not-run"),
+                        "zeroFill": kwargs.get("zero_fill", "not-run"),
+                        "firstFailureStage": kwargs.get("first_failure"),
+                        "publicationResult": kwargs.get("publication", "not-published"),
+                        "rollbackResult": kwargs.get("rollback", "not-applicable"),
+                        "evidencePaths": [
+                            f"{row_id}/source-image.bin",
+                            f"{row_id}/pt-tls-template.bin",
+                            f"{row_id}/native-preflight.json",
+                            f"{row_id}/managed-semantic-gate.txt",
+                        ],
+                    }
+
+                def accepted_result(**kwargs: object) -> dict[str, object]:
+                    if kwargs["row_id"] == failed_id:
+                        raise RuntimeError("accepted row record tuple mismatch")
+                    return {
+                        "rowId": kwargs["row_id"],
+                        "model": kwargs.get("model", str(kwargs["row_id"]).split(".")[0]),
+                        "profile": "host-context-entry",
+                        "runtime": "glibc",
+                        "lifecycle": "current-thread",
+                        "result": "accepted-and-runs",
+                    }
+
+                def fake_subprocess_run(command: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+                    if command[0] == "make":
+                        return subprocess.CompletedProcess(command, 0, "", "")
+                    if command[0] == "dotnet":
+                        return subprocess.CompletedProcess(command, 0, "Passed!\n", "")
+                    if any(Path(value).name == "check-tls-runtime-matrix-evidence.py" for value in command):
+                        matrix_path = Path(command[2]) / "matrix.json"
+                        matrix = json.loads(matrix_path.read_text(encoding="utf-8"))
+                        checker_observations.append([row["rowId"] for row in matrix["rows"]])
+                        return subprocess.CompletedProcess(command, 1, "", "expected synthetic checker rejection\n")
+                    raise AssertionError(f"unexpected subprocess in matrix test: {command}")
+
+                real_is_file = Path.is_file
+                required_files = {
+                    producer.PROBE.resolve(),
+                    *(Path(configuration["fixture"]).resolve() for configuration in producer.ROW_FIXTURES.values()),
+                }
+
+                def synthetic_is_file(path: Path) -> bool:
+                    return path.resolve() in required_files or real_is_file(path)
+
+                argv = ["run-tls-runtime-matrix.py", "--tier", "pr", "--artifact-root", str(artifact_root)]
+                with (
+                    mock.patch.object(sys, "argv", argv),
+                    mock.patch.object(Path, "is_file", autospec=True, side_effect=synthetic_is_file),
+                    mock.patch.object(producer.platform, "machine", return_value="aarch64"),
+                    mock.patch.object(producer, "identify_native_glibc", return_value=identity),
+                    mock.patch.object(producer, "tls_facts", return_value={
+                        "template": b"tls", "fileSize": 3, "memorySize": 3, "zeroFillSize": 0,
+                        "alignment": 1, "owningLoad": 1,
+                    }),
+                    mock.patch.object(producer, "base_row", side_effect=fake_base_row),
+                    mock.patch.object(producer, "run_promoted_evidence", side_effect=accepted_result),
+                    mock.patch.object(producer, "run_host_context_local_exec_evidence", side_effect=accepted_result),
+                    mock.patch.object(producer, "run_outer_evidence", side_effect=lambda **kwargs: {
+                        "rowId": kwargs["row_id"], "model": kwargs["model"], "profile": "outer-execveat",
+                        "runtime": "glibc", "lifecycle": "current-thread", "result": "accepted-and-runs",
+                    }),
+                    mock.patch.object(producer.subprocess, "run", side_effect=fake_subprocess_run),
+                ):
+                    with self.assertRaises(SystemExit) as verdict:
+                        producer.main()
+
+                self.assertEqual(verdict.exception.code, 1)
+                self.assertEqual(checker_observations, [row_ids])
+                matrix = json.loads((artifact_root / "matrix.json").read_text(encoding="utf-8"))
+                self.assertEqual(len(matrix["rows"]), 60)
+                row = next(item for item in matrix["rows"] if item["rowId"] == failed_id)
+                self.assertEqual((row["model"], row["profile"], row["runtime"], row["lifecycle"]),
+                                 (failed_model, "host-context-entry", "glibc", "current-thread"))
+                self.assertEqual(row["result"], "runtime-failure")
+                self.assertEqual(row["firstFailureStage"], "accepted-row-execution")
+                failure = json.loads((artifact_root / failed_id / "row-failure.json").read_text(encoding="utf-8"))
+                self.assertEqual(failure["rowId"], failed_id)
+                self.assertEqual(failure["model"], failed_model)
+                checker.check_accepted_row_runtime_failure(
+                    artifact_root,
+                    row,
+                    {Path(path).name: artifact_root / path for path in row["evidencePaths"]},
+                    identity,
+                )
+                failure["profile"] = "outer-execveat"
+                (artifact_root / failed_id / "row-failure.json").write_text(json.dumps(failure))
+                with self.assertRaisesRegex(SystemExit, "terminal record is not tuple/status bound"):
+                    checker.check_accepted_row_runtime_failure(
+                        artifact_root,
+                        row,
+                        {Path(path).name: artifact_root / path for path in row["evidencePaths"]},
+                        identity,
+                    )
+
     def test_protection_tls_ci_installs_bubblewrap_before_the_outer_matrix(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         install = "Install bubblewrap for outer TLS preflight"
