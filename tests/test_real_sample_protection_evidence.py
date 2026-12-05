@@ -923,6 +923,36 @@ Symbol table '.symtab' contains 2 entries:
         self.assertEqual(2, len(result["resolutions"]))
         self.assertEqual(1, result["uniqueRequestedFunctionCount"])
 
+    def test_bounded_inventory_accepts_hex_sized_non_function_rows(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 2 entries:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  LOCAL  DEFAULT  UND
+     1: 0000000000001040 0x1f320 OBJECT  GLOBAL DEFAULT   25 redisCommandTable
+Symbol table '.symtab' contains 1 entry:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000 0x10 FUNC    GLOBAL DEFAULT   12 sample_function
+"""
+        symbols = INVENTORY.parse_symbol_inventory(output)
+        self.assertEqual(
+            [{
+                "table": "symtab",
+                "index": 0,
+                "name": "sample_function",
+                "address": "0x0",
+                "size": 16,
+            }],
+            symbols,
+        )
+
+    def test_bounded_inventory_accepts_singular_empty_dynamic_symbol_table(self) -> None:
+        output = """\
+Symbol table '.dynsym' contains 1 entry:
+   Num:    Value          Size Type    Bind   Vis      Ndx Name
+     0: 0000000000000000     0 NOTYPE  GLOBAL DEFAULT  UND
+"""
+        self.assertEqual([], INVENTORY.parse_symbol_inventory(output))
+
     def test_bounded_inventory_reports_missing_and_ambiguous_names(self) -> None:
         output = """\
 Symbol table '.dynsym' contains 2 entries:

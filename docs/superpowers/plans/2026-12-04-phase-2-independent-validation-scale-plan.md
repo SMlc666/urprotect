@@ -246,6 +246,12 @@ Round 13 hosted checkpoint and current Slice 3 status (2026-12-05):
 - [ ] Execute the 78 registry-declared glibc project rows on PR, nightly, and release tiers.
 - [ ] Acceptance: 78/78 glibc reports independently pass on each tier, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload; measured cost stays within the ratified budgets.
 
+**Slice 4a implementation record**
+
+- Round 1 fixes GNU readelf inventory parsing discovered by the CNB AArch64 inventory probe. The bounded parser now accepts hexadecimal symbol sizes (including unrelated large OBJECT rows) and both singular `entry` and plural `entries` table headers. RED reproduced both parser failures; GREEN passed `python3 tests/test_real_sample_protection_evidence.py` (33 tests), `python3 -m py_compile scripts/real_sample_symbol_inventory.py tests/test_real_sample_protection_evidence.py`, and `git diff --check`. This repairs metadata collection only; no project selector was added and no Slice 4a row is reported executed.
+- Initial probe on the isolated archive found 73/78 inventories complete and five blocked: Python, Redis, and Nmap on hexadecimal object sizes; Micro on the singular table header; and iproute2 in the temporary probe because it rejected the registry-declared symlink. The production matrix already resolves archive symlinks only while confined to the extraction root. These probe counts are diagnostic and do not count as project reports or acceptance evidence; rerun the complete inventory after this parser checkpoint.
+- Per-row measurements, selector review, tranche wiring, tier execution, and hosted verification remain open. Slice 4a acceptance checkboxes above remain open.
+
 #### Slice 4b — musl tranche (21 projects)
 
 - [ ] Execute the 21 registry-declared musl project rows on PR, nightly, and release tiers.
