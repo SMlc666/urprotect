@@ -49,6 +49,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
         *,
         dropper: bool = False,
         write_bind: tuple[Path, str] | None = None,
+        read_bind: tuple[Path, str] | None = None,
+        library_path_dir: str | None = None,
         preserve_root_identity: bool = False,
         mode: str = "auto",
         require_mode: str | None = None,
@@ -164,6 +166,8 @@ class IsolatedRealSampleTests(unittest.TestCase):
                     "--output-limit",
                     str(1024 * 1024),
                     *( ["--write-bind", str(write_bind[0]), write_bind[1]] if write_bind else [] ),
+                    *( ["--read-bind", str(read_bind[0]), read_bind[1]] if read_bind else [] ),
+                    *( ["--library-path-dir", library_path_dir] if library_path_dir else [] ),
                     *( ["--dropper", str(dropper_path)] if dropper else [] ),
                     "--",
                     *command,
@@ -684,6 +688,41 @@ class IsolatedRealSampleTests(unittest.TestCase):
         self.assertGreater(directory_index, tmpfs_index)
         self.assertLess(directory_index, bind_index)
         self.assertEqual(self.bwrap_arguments[bind_index + 2], "/tmp/urprotect-evidence")
+
+    def test_root_mode_source_runtime_is_read_only_bound_and_added_to_library_path(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="root-mode-source-runtime-") as directory:
+            runtime_root = Path(directory)
+            (runtime_root / "source-image").write_bytes(b"fixture")
+            result, _ = self.run_helper(
+                'source=""; while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do '
+                'if [ "$1" = "--ro-bind" ]; then if [ "$3" = "/tmp/urp" ]; then source="$2"; fi; shift 3; '
+                'elif [ "$1" = "--setenv" ]; then export "$2=$3"; shift 3; else shift; fi; done; '
+                'shift; if [ "$1" = "/tmp/urp/dropper" ]; then shift; exec "$source/dropper" "$@"; fi; '
+                'exec "$@"',
+                ["/bin/sh", "-c", "exit 0"],
+                dropper=True,
+                read_bind=(runtime_root, "/tmp/urp-baseline-runtime"),
+                library_path_dir="/tmp/urp-baseline-runtime",
+                mode="root",
+                preserve_root_identity=True,
+            )
+            self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+            bind_index = next(
+                index for index, value in enumerate(self.bwrap_arguments[:-2])
+                if value == "--ro-bind" and self.bwrap_arguments[index + 2] == "/tmp/urp-baseline-runtime"
+            )
+            self.assertEqual(
+                [str(runtime_root), "/tmp/urp-baseline-runtime"],
+                self.bwrap_arguments[bind_index + 1 : bind_index + 3],
+            )
+            library_path_indices = [
+                index for index, value in enumerate(self.bwrap_arguments[:-2])
+                if value == "--setenv" and self.bwrap_arguments[index + 1] == "LD_LIBRARY_PATH"
+            ]
+            self.assertTrue(library_path_indices)
+            library_path = self.bwrap_arguments[library_path_indices[-1] + 2]
+            self.assertTrue(library_path.startswith("/tmp/urp-baseline-runtime:"), library_path)
+            self.assertNotIn("--bind", self.bwrap_arguments)
 
     def test_write_bind_rejects_non_root_or_traversing_destinations(self) -> None:
         with tempfile.TemporaryDirectory(prefix="isolated-real-sample-write-bind-invalid-") as directory:

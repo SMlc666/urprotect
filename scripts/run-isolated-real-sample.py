@@ -43,6 +43,12 @@ from real_sample_schema import (
     ROOT_MODE_PROBE_SUCCESS,
 )
 
+DEFAULT_LD_LIBRARY_PATH = (
+    "/lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:"
+    "/usr/lib/aarch64-linux-gnu/blas:/usr/lib/aarch64-linux-gnu/lapack:"
+    "/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf"
+)
+
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -71,6 +77,21 @@ def parse_args() -> argparse.Namespace:
         metavar=("HOST_DIR", "CONTAINER_DIR"),
         default=[],
         help="bind one explicit runner-temporary output directory read-write in the isolated root",
+    )
+    parser.add_argument(
+        "--read-bind",
+        action="append",
+        nargs=2,
+        metavar=("HOST_DIR", "CONTAINER_DIR"),
+        default=[],
+        help="bind one explicit runner-owned input directory read-only under the isolated root's /tmp",
+    )
+    parser.add_argument(
+        "--library-path-dir",
+        action="append",
+        default=[],
+        metavar="CONTAINER_DIR",
+        help="prepend one explicitly read-bound directory to the isolated target's library search path",
     )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     return parser.parse_args()
@@ -181,6 +202,8 @@ def build_bwrap_command(
     mode: str,
     rootfs: Path,
     write_bind_arguments: list[str],
+    read_bind_arguments: list[str],
+    library_path_dirs: list[str],
     dropper_bind: list[str],
     dropper_env: list[str],
     argv0: list[str],
@@ -203,6 +226,7 @@ def build_bwrap_command(
         "--ro-bind", str(rootfs), "/",
         "--tmpfs", "/tmp",
         *write_bind_arguments,
+        *read_bind_arguments,
         *dropper_bind,
         "--proc", "/proc",
         "--dev", "/dev",
@@ -212,7 +236,7 @@ def build_bwrap_command(
         "--setenv", "TERM", "xterm",
         "--setenv", "LANG", "C.UTF-8",
         "--setenv", "LC_ALL", "C.UTF-8",
-        "--setenv", "LD_LIBRARY_PATH", "/lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu/blas:/usr/lib/aarch64-linux-gnu/lapack:/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf",
+        "--setenv", "LD_LIBRARY_PATH", ":".join([*library_path_dirs, DEFAULT_LD_LIBRARY_PATH]),
         *dropper_env,
         *argv0,
         "--",
@@ -268,6 +292,8 @@ def select_mode(
         mode="root",
         rootfs=rootfs,
         write_bind_arguments=[],
+        read_bind_arguments=[],
+        library_path_dirs=[],
         dropper_bind=["--dir", "/tmp/urp", "--ro-bind", str(dropper.parent), "/tmp/urp"],
         dropper_env=[
             "--setenv", "URP_ISOLATION_MODE", "root",
@@ -343,6 +369,8 @@ def main() -> int:
 
     write_bind_arguments: list[str] = []
     tmpfs_write_bind_directories: set[str] = set()
+    read_bind_arguments: list[str] = []
+    tmpfs_read_bind_directories: set[str] = set()
     container_directory = re.compile(r"^/(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+$")
     for host_value, container_value in arguments.write_bind:
         host_path = Path(host_value)
@@ -415,6 +443,66 @@ def main() -> int:
                             "environment-unavailable: write-bind mountpoint could not be created in rootfs",
                         )
         write_bind_arguments.extend(["--bind", str(resolved_host), container_value])
+
+    read_bind_destinations: set[str] = set()
+    for host_value, container_value in arguments.read_bind:
+        host_path = Path(host_value)
+        try:
+            resolved_host = host_path.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return finish_without_target(arguments, "environment-unavailable: read-bind host directory is unavailable")
+        if (
+            not host_path.is_absolute()
+            or host_path.is_symlink()
+            or resolved_host != host_path
+            or not resolved_host.is_dir()
+            or not container_directory.fullmatch(container_value)
+            or not container_value.startswith("/tmp/")
+            or any(part in {".", ".."} for part in Path(container_value).parts)
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: read-bind requires a regular host directory and a contained /tmp destination",
+                helper_status=None,
+                return_status=2,
+            )
+        if (
+            container_value == "/tmp/urp"
+            or container_value.startswith("/tmp/urp/")
+            or container_value in read_bind_destinations
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: read-bind destination conflicts with another isolation mount",
+                helper_status=None,
+                return_status=2,
+            )
+        relative_parts = Path(container_value).parts[2:]
+        current = "/tmp"
+        for part in relative_parts:
+            current = f"{current}/{part}"
+            if current not in tmpfs_read_bind_directories:
+                read_bind_arguments.extend(["--dir", current])
+                tmpfs_read_bind_directories.add(current)
+        read_bind_arguments.extend(["--ro-bind", str(resolved_host), container_value])
+        read_bind_destinations.add(container_value)
+
+    library_path_dirs: list[str] = []
+    for container_value in arguments.library_path_dir:
+        if (
+            not container_directory.fullmatch(container_value)
+            or not container_value.startswith("/tmp/")
+            or any(part in {".", ".."} for part in Path(container_value).parts)
+            or container_value not in read_bind_destinations
+        ):
+            return finish_without_target(
+                arguments,
+                "usage: library-path directory must name an explicit read-bind destination",
+                helper_status=None,
+                return_status=2,
+            )
+        if container_value not in library_path_dirs:
+            library_path_dirs.append(container_value)
 
     lock_file = None
     if arguments.lock is not None:
@@ -532,6 +620,8 @@ def main() -> int:
         mode=selected_mode,
         rootfs=rootfs,
         write_bind_arguments=write_bind_arguments,
+        read_bind_arguments=read_bind_arguments,
+        library_path_dirs=library_path_dirs,
         dropper_bind=dropper_bind,
         dropper_env=dropper_env,
         argv0=argv0,

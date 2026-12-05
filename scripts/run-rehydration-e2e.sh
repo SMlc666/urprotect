@@ -600,17 +600,66 @@ for item in value:
 PY_BASELINE_ARGV
   mapfile -d '' -t baseline_argv <"$work_root/baseline-argv.nul"
   [[ "${#baseline_argv[@]}" -gt 0 && "${#baseline_argv[@]}" -le 32 ]] || { echo "baseline command JSON produced an invalid argv" >&2; exit 2; }
+  [[ "${baseline_argv[0]}" == "$real_sample_input" ]] || {
+    echo 'real-sample baseline argv executable does not match the retained Source Image' >&2
+    exit 2
+  }
+  baseline_argv0="${baseline_argv[0]}"
+  baseline_runtime_root="$work_root/baseline-runtime"
+  baseline_runtime_container='/tmp/urp-baseline-runtime'
+  baseline_runtime_source="$baseline_runtime_root/source-image"
+  mkdir -m 0755 "$baseline_runtime_root"
+  cp -- "$source_path" "$baseline_runtime_source"
+  chmod 0755 "$baseline_runtime_source"
+  if [[ "$(sha256_file "$baseline_runtime_source")" != "$source_hash" || "$source_hash" != "$expected_source_sha256" ]]; then
+    echo 'read-only baseline runtime source does not match the protected-image source binding' >&2
+    exit 2
+  fi
+  baseline_runtime_provider="$(dirname "$real_sample_input")/libtls-outer-path-provider.so"
+  if [[ -e "$baseline_runtime_provider" || -L "$baseline_runtime_provider" ]]; then
+    [[ -f "$baseline_runtime_provider" && ! -L "$baseline_runtime_provider" ]] || {
+      echo 'real-sample TLS path provider is not a regular file' >&2
+      exit 2
+    }
+    cp -- "$baseline_runtime_provider" "$baseline_runtime_root/libtls-outer-path-provider.so"
+    chmod 0644 "$baseline_runtime_root/libtls-outer-path-provider.so"
+  fi
+  chmod 0755 "$baseline_runtime_root"
+  python3 - "$artifact_root/baseline-runtime.json" "$source_hash" "$baseline_runtime_container" "$baseline_runtime_root" <<'PY_BASELINE_RUNTIME'
+import hashlib
+import json
+import pathlib
+import sys
+record_path, source_hash, container_path, runtime_root = sys.argv[1:]
+root = pathlib.Path(runtime_root)
+provider = root / "libtls-outer-path-provider.so"
+record = {
+    "schemaVersion": 1,
+    "kind": "rehydration-baseline-read-only-runtime-bind",
+    "sourceSha256": source_hash,
+    "sourcePath": container_path + "/source-image",
+    "providerSha256": hashlib.sha256(provider.read_bytes()).hexdigest() if provider.is_file() else None,
+    "providerPath": container_path + "/libtls-outer-path-provider.so" if provider.is_file() else None,
+    "readOnly": True,
+    "originalArgv0Preserved": True,
+}
+pathlib.Path(record_path).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PY_BASELINE_RUNTIME
+  baseline_exec_argv=("${baseline_argv[@]}")
+  baseline_exec_argv[0]="$baseline_runtime_container/source-image"
   : > "$artifact_root/baseline.stdout"
   : > "$artifact_root/baseline.stderr"
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
     --mode auto --require-mode root \
     --rootfs "$runtime_root_arg" \
+    --read-bind "$baseline_runtime_root" "$baseline_runtime_container" \
+    --library-path-dir "$baseline_runtime_container" \
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
-    --dropper "$isolation_dropper" \
-    -- "${baseline_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
+    --dropper "$isolation_dropper" --argv0 "$baseline_argv0" \
+    -- "${baseline_exec_argv[@]}" >"$work_root/baseline-helper.stdout" 2>"$work_root/baseline-helper.stderr"
   baseline_helper_return=$?
   set -e
   if [[ -s "$work_root/baseline-result.json" ]]; then
@@ -731,6 +780,8 @@ else
         --mode auto --require-mode root \
         --rootfs "$runtime_root_arg" \
         --write-bind "$target_evidence_root" /tmp/urprotect-evidence \
+        --read-bind "$baseline_runtime_root" "$baseline_runtime_container" \
+        --library-path-dir "$baseline_runtime_container" \
         --stdout "$work_root/handoff-isolation.stdout" \
         --stderr "$work_root/handoff-isolation.stderr" \
         --result-json "$work_root/handoff-isolation-result.json" \

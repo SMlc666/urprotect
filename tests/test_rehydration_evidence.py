@@ -958,6 +958,31 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
 
+    def test_root_mode_baseline_uses_a_read_only_staged_source_and_tls_provider(self) -> None:
+        runner = RUNNER.read_text(encoding="utf-8")
+        for marker in (
+            "baseline-runtime",
+            "libtls-outer-path-provider.so",
+            "--read-bind",
+            "--library-path-dir",
+            "baseline_runtime_container='/tmp/urp-baseline-runtime'",
+            'baseline_exec_argv[0]="$baseline_runtime_container/source-image"',
+            '--dropper "$isolation_dropper" --argv0 "$baseline_argv0"',
+            '[[ "${baseline_argv[0]}" == "$real_sample_input" ]]',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, runner)
+        self.assertEqual(
+            runner.count('--read-bind "$baseline_runtime_root" "$baseline_runtime_container"'),
+            2,
+            "baseline and memfd handoff must share the same read-only runtime bind",
+        )
+        self.assertEqual(
+            runner.count('--library-path-dir "$baseline_runtime_container"'),
+            2,
+            "baseline and memfd handoff must share the path-provider search directory",
+        )
+
     def test_shared_isolation_auto_mode_is_explicit_and_retained_for_both_children(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
         checker = CHECKER.read_text(encoding="utf-8")
