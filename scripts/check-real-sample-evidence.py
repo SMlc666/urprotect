@@ -2648,12 +2648,15 @@ def check_real_sample_measurement(
         elif end_ns < start_ns:
             errors.append(f"{label} monotonic interval end precedes its start")
         elif isinstance(elapsed, int) and not isinstance(elapsed, bool) and elapsed >= 0:
-            observed_elapsed = (end_ns - start_ns) // 1_000_000
+            interval_ns = end_ns - start_ns
+            observed_elapsed = interval_ns // 1_000_000
             if elapsed != observed_elapsed:
                 errors.append(f"{label} elapsedMilliseconds does not match retained monotonic interval")
-            if observed_elapsed > RATIFIED_PER_ROW_RUNTIME_MS:
+            runtime_budget_ns = RATIFIED_PER_ROW_RUNTIME_MS * 1_000_000
+            if interval_ns > runtime_budget_ns:
                 errors.append(
-                    f"{label} {observed_elapsed} ms exceeds ratified {RATIFIED_PER_ROW_RUNTIME_MS} ms row runtime budget"
+                    f"{label} {interval_ns} ns exceeds ratified {RATIFIED_PER_ROW_RUNTIME_MS} ms row runtime budget "
+                    f"({runtime_budget_ns} ns)"
                 )
         byte_count = measurement.get("sanitizedEvidenceBytes")
         if (

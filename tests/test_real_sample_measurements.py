@@ -127,6 +127,47 @@ class RealSampleMeasurementTests(unittest.TestCase):
         self.assertEqual(600_001, measurement["elapsedMilliseconds"])
         self.assertTrue(any("exceeds ratified 600000 ms row runtime budget" in error for error in errors), errors)
 
+    def test_checker_rejects_a_row_one_nanosecond_over_the_ratified_runtime_budget(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-runtime-budget-one-ns-over-") as directory:
+            root = Path(directory)
+            sample_root = root / "real-samples" / "pr" / "gnu-bash"
+            protected_root = root / "protected-image" / "pr" / "glibc" / "real-sample.gnu-bash"
+            protected_root.mkdir(parents=True)
+            self._write_terminal_report(sample_root)
+            self._write_row_markers(sample_root, elapsed_milliseconds=1)
+            MEASUREMENTS.finalize_measurement(
+                sample_root, protected_root, tier="pr", project_id="gnu-bash", runtime="glibc"
+            )
+
+            measurement_path = sample_root / "e2e-measurement.json"
+            measurement = json.loads(measurement_path.read_text(encoding="utf-8"))
+            measurement["startMonotonicNanoseconds"] = 1_000_000_000_000
+            measurement["endMonotonicNanoseconds"] = 1_600_000_000_001
+            measurement["elapsedMilliseconds"] = 600_000
+            roots = (sample_root, protected_root)
+            for _ in range(20):
+                measurement["sanitizedEvidenceBytes"] = MEASUREMENTS.regular_file_bytes(roots)
+                measurement_path.write_text(json.dumps(measurement, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+                if MEASUREMENTS.regular_file_bytes(roots) == measurement["sanitizedEvidenceBytes"]:
+                    break
+            else:
+                self.fail("tampered measurement byte count did not converge")
+
+            errors = GATE.check_real_sample_measurement(
+                sample_root,
+                protected_root,
+                expected_project_id="gnu-bash",
+                expected_tier="pr",
+                expected_runtime="glibc",
+                expected_source_sha256="a" * 64,
+            )
+
+        self.assertEqual(600_000, measurement["elapsedMilliseconds"])
+        self.assertTrue(
+            any("600000000001 ns exceeds ratified 600000 ms row runtime budget" in error for error in errors),
+            errors,
+        )
+
     def test_glibc_tranche_measurement_rejects_environment_unavailable(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-glibc-environment-") as directory:
             root = Path(directory)
