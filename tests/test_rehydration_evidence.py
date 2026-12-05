@@ -958,7 +958,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
 
-    def test_root_mode_baseline_uses_a_read_only_staged_source_and_tls_provider(self) -> None:
+    def test_root_mode_baseline_stages_only_the_locked_source_executable(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
         for marker in (
             "baseline-runtime",
@@ -968,19 +968,36 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             "baseline_runtime_container='/tmp/urp-baseline-runtime'",
             'baseline_exec_argv[0]="$baseline_runtime_container/source-image"',
             '--dropper "$isolation_dropper" --argv0 "$baseline_argv0"',
-            '[[ "${baseline_argv[0]}" == "$real_sample_input" ]]',
+            'if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then',
+            'baseline_argv0="${baseline_argv[0]}"',
+            'baseline_exec_argv=("${baseline_argv[@]}")',
+            "baseline_runtime_bind_args=()",
+            "baseline_library_path_args=()",
+            'baseline_runtime_bind_args=(--read-bind "$baseline_runtime_root" "$baseline_runtime_container")',
+            'baseline_library_path_args=(--library-path-dir "$baseline_runtime_container")',
+            '"${baseline_runtime_bind_args[@]}"',
+            '"${baseline_library_path_args[@]}"',
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
-        self.assertEqual(
-            runner.count('--read-bind "$baseline_runtime_root" "$baseline_runtime_container"'),
-            2,
-            "baseline and memfd handoff must share the same read-only runtime bind",
+        self.assertNotIn("real-sample baseline argv executable does not match", runner)
+        self.assertLess(
+            runner.index('baseline_exec_argv=("${baseline_argv[@]}")'),
+            runner.index('if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then'),
+        )
+        self.assertLess(
+            runner.index('if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then'),
+            runner.index('baseline_exec_argv[0]="$baseline_runtime_container/source-image"'),
         )
         self.assertEqual(
-            runner.count('--library-path-dir "$baseline_runtime_container"'),
+            runner.count('"${baseline_runtime_bind_args[@]}"'),
             2,
-            "baseline and memfd handoff must share the path-provider search directory",
+            "baseline and memfd handoff must use the same optional read-only runtime bind",
+        )
+        self.assertEqual(
+            runner.count('"${baseline_library_path_args[@]}"'),
+            2,
+            "baseline and memfd handoff must use the same optional provider search directory",
         )
 
     def test_shared_isolation_auto_mode_is_explicit_and_retained_for_both_children(self) -> None:

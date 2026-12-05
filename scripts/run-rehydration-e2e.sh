@@ -600,32 +600,35 @@ for item in value:
 PY_BASELINE_ARGV
   mapfile -d '' -t baseline_argv <"$work_root/baseline-argv.nul"
   [[ "${#baseline_argv[@]}" -gt 0 && "${#baseline_argv[@]}" -le 32 ]] || { echo "baseline command JSON produced an invalid argv" >&2; exit 2; }
-  [[ "${baseline_argv[0]}" == "$real_sample_input" ]] || {
-    echo 'real-sample baseline argv executable does not match the retained Source Image' >&2
-    exit 2
-  }
   baseline_argv0="${baseline_argv[0]}"
-  baseline_runtime_root="$work_root/baseline-runtime"
+  baseline_exec_argv=("${baseline_argv[@]}")
+  baseline_runtime_root=''
   baseline_runtime_container='/tmp/urp-baseline-runtime'
-  baseline_runtime_source="$baseline_runtime_root/source-image"
-  mkdir -m 0755 "$baseline_runtime_root"
-  cp -- "$source_path" "$baseline_runtime_source"
-  chmod 0755 "$baseline_runtime_source"
-  if [[ "$(sha256_file "$baseline_runtime_source")" != "$source_hash" || "$source_hash" != "$expected_source_sha256" ]]; then
-    echo 'read-only baseline runtime source does not match the protected-image source binding' >&2
-    exit 2
-  fi
-  baseline_runtime_provider="$(dirname "$real_sample_input")/libtls-outer-path-provider.so"
-  if [[ -e "$baseline_runtime_provider" || -L "$baseline_runtime_provider" ]]; then
-    [[ -f "$baseline_runtime_provider" && ! -L "$baseline_runtime_provider" ]] || {
-      echo 'real-sample TLS path provider is not a regular file' >&2
+  baseline_runtime_bind_args=()
+  baseline_library_path_args=()
+  if [[ "${baseline_argv[0]}" == "$real_sample_input" ]]; then
+    baseline_runtime_root="$work_root/baseline-runtime"
+    baseline_runtime_bind_args=(--read-bind "$baseline_runtime_root" "$baseline_runtime_container")
+    baseline_library_path_args=(--library-path-dir "$baseline_runtime_container")
+    baseline_runtime_source="$baseline_runtime_root/source-image"
+    mkdir -m 0755 "$baseline_runtime_root"
+    cp -- "$source_path" "$baseline_runtime_source"
+    chmod 0755 "$baseline_runtime_source"
+    if [[ "$(sha256_file "$baseline_runtime_source")" != "$source_hash" || "$source_hash" != "$expected_source_sha256" ]]; then
+      echo 'read-only baseline runtime source does not match the protected-image source binding' >&2
       exit 2
-    }
-    cp -- "$baseline_runtime_provider" "$baseline_runtime_root/libtls-outer-path-provider.so"
-    chmod 0644 "$baseline_runtime_root/libtls-outer-path-provider.so"
-  fi
-  chmod 0755 "$baseline_runtime_root"
-  python3 - "$artifact_root/baseline-runtime.json" "$source_hash" "$baseline_runtime_container" "$baseline_runtime_root" <<'PY_BASELINE_RUNTIME'
+    fi
+    baseline_runtime_provider="$(dirname "$real_sample_input")/libtls-outer-path-provider.so"
+    if [[ -e "$baseline_runtime_provider" || -L "$baseline_runtime_provider" ]]; then
+      [[ -f "$baseline_runtime_provider" && ! -L "$baseline_runtime_provider" ]] || {
+        echo 'real-sample TLS path provider is not a regular file' >&2
+        exit 2
+      }
+      cp -- "$baseline_runtime_provider" "$baseline_runtime_root/libtls-outer-path-provider.so"
+      chmod 0644 "$baseline_runtime_root/libtls-outer-path-provider.so"
+    fi
+    chmod 0755 "$baseline_runtime_root"
+    python3 - "$artifact_root/baseline-runtime.json" "$source_hash" "$baseline_runtime_container" "$baseline_runtime_root" <<'PY_BASELINE_RUNTIME'
 import hashlib
 import json
 import pathlib
@@ -645,16 +648,16 @@ record = {
 }
 pathlib.Path(record_path).write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY_BASELINE_RUNTIME
-  baseline_exec_argv=("${baseline_argv[@]}")
-  baseline_exec_argv[0]="$baseline_runtime_container/source-image"
+    baseline_exec_argv[0]="$baseline_runtime_container/source-image"
+  fi
   : > "$artifact_root/baseline.stdout"
   : > "$artifact_root/baseline.stderr"
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
     --mode auto --require-mode root \
     --rootfs "$runtime_root_arg" \
-    --read-bind "$baseline_runtime_root" "$baseline_runtime_container" \
-    --library-path-dir "$baseline_runtime_container" \
+    "${baseline_runtime_bind_args[@]}" \
+    "${baseline_library_path_args[@]}" \
     --stdout "$work_root/baseline.stdout" --stderr "$work_root/baseline.stderr" \
     --result-json "$work_root/baseline-result.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
@@ -780,8 +783,8 @@ else
         --mode auto --require-mode root \
         --rootfs "$runtime_root_arg" \
         --write-bind "$target_evidence_root" /tmp/urprotect-evidence \
-        --read-bind "$baseline_runtime_root" "$baseline_runtime_container" \
-        --library-path-dir "$baseline_runtime_container" \
+        "${baseline_runtime_bind_args[@]}" \
+        "${baseline_library_path_args[@]}" \
         --stdout "$work_root/handoff-isolation.stdout" \
         --stderr "$work_root/handoff-isolation.stderr" \
         --result-json "$work_root/handoff-isolation-result.json" \
