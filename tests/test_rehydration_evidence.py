@@ -1569,6 +1569,61 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         for marker in ("memfd_create", "F_ADD_SEALS", "fsync", "execveat", "AT_EMPTY_PATH"):
             self.assertIn(marker, handoff)
 
+    def test_native_handoff_v2_binds_execveat_errno_for_retained_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-handoff-errno-") as directory:
+            root = Path(directory)
+            image_hash = "a" * 64
+            rehydration_hash = "b" * 64
+            rehydration = {
+                "status": "passed",
+                "preHandoffRecordSha256": rehydration_hash,
+            }
+            _write_json(root / "rehydration.json", rehydration)
+            handoff = {
+                "schemaVersion": 2,
+                "stage": "native-handoff",
+                "status": "failed",
+                "helperStatus": "failed",
+                "helperExitCode": 67,
+                "nativeImageSha256": image_hash,
+                "rehydrationRecordSha256": rehydration_hash,
+                "loaderId": "kernel.execveat-at-empty-path",
+                "memfdCreateInvoked": True,
+                "memfdCreateErrno": 0,
+                "memfdExecFlagRequested": True,
+                "legacyMemfdFallback": False,
+                "memfdNoexecScope": 1,
+                "memfdCreated": True,
+                "fchmodStatus": "passed",
+                "fsyncStatus": "passed",
+                "sealsSupported": True,
+                "sealsApplied": True,
+                "execveatInvoked": True,
+                "execveatStatus": "failed",
+                "execveatErrno": 13,
+                "targetStatus": 127,
+                "targetSignal": None,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+                "firstFailureStage": "native-handoff",
+                "diagnostic": "ExecveatFailed",
+            }
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
+
+            REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root, rehydration, image_hash, "glibc", False,
+            )
+
+            handoff["execveatErrno"] = None
+            _write_json(handoff_path, handoff)
+            with self.assertRaisesRegex(SystemExit, "execveat failure lacks a retained errno"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root, rehydration, image_hash, "glibc", False,
+                )
+
 
 class IndirectControlEvidenceTests(unittest.TestCase):
     @staticmethod

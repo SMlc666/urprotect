@@ -25,7 +25,29 @@ ${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror "$work/target.c" -o "$work/target"
 image="$work/target"
 image_hash="$(sha256sum "$image" | cut -d' ' -f1)"
 rehydration_hash="$(printf 'synthetic rehydration record\n' | sha256sum | cut -d' ' -f1)"
-"$helper" "$image" "$image_hash" "$rehydration_hash" "$work/handoff.json" "$work/target.stdout" "$work/target.stderr" 4096 -- "$work/target" native-handoff-ok
+cat >"$work/require-exec-memfd.c" <<'C'
+#define _GNU_SOURCE
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+#define TEST_MFD_EXEC 0x0010U
+
+int memfd_create(const char *name, unsigned int flags)
+{
+    if ((flags & TEST_MFD_EXEC) == 0U) {
+        errno = EPERM;
+        return -1;
+    }
+    return (int)syscall(SYS_memfd_create, name, flags);
+}
+C
+${CC:-cc} -std=c11 -O2 -fPIC -shared -Wall -Wextra -Werror \
+  "$work/require-exec-memfd.c" -o "$work/require-exec-memfd.so"
+LD_PRELOAD="$work/require-exec-memfd.so" \
+  "$helper" "$image" "$image_hash" "$rehydration_hash" "$work/handoff.json" \
+  "$work/target.stdout" "$work/target.stderr" 4096 -- "$work/target" native-handoff-ok
 python3 - "$work" <<'PY'
 import hashlib
 import json
@@ -34,23 +56,63 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 record = json.loads((root / "handoff.json").read_text(encoding="utf-8"))
-assert record["schemaVersion"] == 1
+assert record["schemaVersion"] == 2
 assert record["stage"] == "native-handoff"
 assert record["status"] == "passed"
 assert record["helperStatus"] == "passed"
 assert record["helperExitCode"] == 0
 assert record["rehydrationRecordSha256"] == hashlib.sha256(b"synthetic rehydration record\n").hexdigest()
+assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
+assert record["memfdExecFlagRequested"] is True and record["legacyMemfdFallback"] is False
+scope = record["memfdNoexecScope"]
+assert scope is None or type(scope) is int and scope in (0, 1, 2)
 assert record["memfdCreated"] is True
 assert record["fchmodStatus"] == "passed"
 assert record["fsyncStatus"] == "passed"
 assert record["sealsSupported"] is True and record["sealsApplied"] is True
 assert record["execveatInvoked"] is True and record["execveatStatus"] == "passed"
+assert record["execveatErrno"] == 0
 assert record["targetStatus"] == 0 and record["targetSignal"] is None
 assert (root / "target.stdout").read_bytes() == b"native-handoff-ok\n"
 assert (root / "target.stderr").read_bytes() == b""
 assert record["stdoutBytes"] == len(b"native-handoff-ok\n")
 assert record["stderrBytes"] == 0
 assert record["stdoutTruncated"] is False and record["stderrTruncated"] is False
+PY
+
+${CC:-cc} -std=c11 -O2 -Wall -Wextra -Werror \
+  -Wl,--dynamic-linker=/urprotect-round11-missing-loader \
+  "$work/target.c" -o "$work/missing-loader-target"
+readelf -lW "$work/missing-loader-target" | grep -Fq '/urprotect-round11-missing-loader'
+missing_image_hash="$(sha256sum "$work/missing-loader-target" | cut -d' ' -f1)"
+set +e
+LD_PRELOAD="$work/require-exec-memfd.so" "$helper" "$work/missing-loader-target" "$missing_image_hash" "$rehydration_hash" \
+  "$work/execveat-failure.json" "$work/execveat-failure.stdout" \
+  "$work/execveat-failure.stderr" 4096 -- "$work/missing-loader-target" \
+  >"$work/execveat-failure.helper.stdout" 2>"$work/execveat-failure.helper.stderr"
+missing_loader_status=$?
+set -e
+if [[ "$missing_loader_status" -ne 67 ]]; then
+  echo "missing-interpreter execveat returned $missing_loader_status, expected 67" >&2
+  exit 1
+fi
+python3 - "$work" <<'PY'
+import json
+import pathlib
+import sys
+
+root = pathlib.Path(sys.argv[1])
+record = json.loads((root / "execveat-failure.json").read_text(encoding="utf-8"))
+assert record["schemaVersion"] == 2
+assert record["status"] == "failed"
+assert record["diagnostic"] == "ExecveatFailed"
+assert record["helperExitCode"] == 67
+assert record["memfdCreateInvoked"] is True and record["memfdCreateErrno"] == 0
+assert record["execveatInvoked"] is True and record["execveatStatus"] == "failed"
+assert record["execveatErrno"] == 2  # ENOENT from the missing PT_INTERP.
+assert record["targetStatus"] == 127
+assert (root / "execveat-failure.stdout").read_bytes() == b""
+assert (root / "execveat-failure.stderr").read_bytes() == b""
 PY
 
 set +e

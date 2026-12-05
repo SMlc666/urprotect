@@ -1238,10 +1238,45 @@ def check_handoff(
         except ValueError as error:
             fail(f"native runtime identity invalid: {error}")
         return record, native_hash
-    if record.get("schemaVersion") != 1 or record.get("stage") != "native-handoff":
+    handoff_schema = record.get("schemaVersion")
+    if type(handoff_schema) is not int or handoff_schema not in {1, 2} or record.get("stage") != "native-handoff":
         fail("native handoff record schema or stage is unsupported")
     if record.get("status") not in {"passed", "failed", "not-run"}:
         fail("native handoff record status is unsupported")
+    if handoff_schema == 2:
+        for field in ("memfdCreateInvoked", "memfdExecFlagRequested", "legacyMemfdFallback", "memfdCreated", "execveatInvoked"):
+            if type(record.get(field)) is not bool:
+                fail(f"native handoff syscall observation {field} is malformed")
+        scope = record.get("memfdNoexecScope")
+        if scope is not None and (type(scope) is not int or scope not in {0, 1, 2}):
+            fail("native handoff memfd noexec scope is malformed")
+        create_errno = record.get("memfdCreateErrno")
+        if record["memfdCreateInvoked"]:
+            if type(create_errno) is not int or not 0 <= create_errno <= 65535:
+                fail("native handoff memfd_create errno is malformed")
+            if record["memfdCreated"] != (create_errno == 0):
+                fail("native handoff memfd_create status differs from its errno")
+            if not record["memfdExecFlagRequested"]:
+                fail("native handoff did not retain its executable memfd request")
+        elif create_errno is not None or record["memfdCreated"] or record["memfdExecFlagRequested"] or record["legacyMemfdFallback"]:
+            fail("native handoff retained memfd_create results without an invocation")
+        exec_errno = record.get("execveatErrno")
+        if record.get("diagnostic") == "ExecveatFailed" and (
+            not record["execveatInvoked"]
+            or type(exec_errno) is not int
+            or exec_errno <= 0
+            or record.get("helperExitCode") != 67
+        ):
+            fail("native handoff execveat failure lacks a retained errno")
+        if record["execveatInvoked"]:
+            if type(exec_errno) is not int or not 0 <= exec_errno <= 65535:
+                fail("native handoff execveat errno is malformed")
+        elif exec_errno is not None:
+            fail("native handoff retained execveat errno without an invocation")
+        if record["status"] == "passed" and (
+            create_errno != 0 or exec_errno != 0 or record.get("execveatStatus") != "passed"
+        ):
+            fail("passing native handoff has inconsistent syscall errno observations")
     if record["status"] == "passed":
         if rehydration.get("status") != "passed" or native_hash is None:
             fail("native handoff passed without a passed Native Image stage")

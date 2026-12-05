@@ -23,11 +23,16 @@
 
 extern char **environ;
 
+#ifndef MFD_EXEC
+#define MFD_EXEC 0x0010U
+#endif
+
 #define MAX_IMAGE_BYTES (128U * 1024U * 1024U)
 #define MAX_CAPTURE_BYTES (1024U * 1024U)
 #define MAX_ARGUMENTS 256U
 #define MAX_ARGUMENT_BYTES (128U * 1024U)
-#define MEMFD_FLAGS (MFD_CLOEXEC | MFD_ALLOW_SEALING)
+#define MEMFD_EXEC_FLAGS (MFD_CLOEXEC | MFD_ALLOW_SEALING | MFD_EXEC)
+#define MEMFD_LEGACY_FLAGS (MFD_CLOEXEC | MFD_ALLOW_SEALING)
 #define REQUIRED_SEALS (F_SEAL_WRITE | F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)
 #define AT_EMPTY_PATH_VALUE 0x1000
 
@@ -37,6 +42,8 @@ typedef struct child_exec_failure {
 } child_exec_failure;
 
 typedef struct handoff_state {
+    bool memfd_create_invoked;
+    bool legacy_memfd_fallback;
     bool memfd_created;
     bool fchmod_passed;
     bool fsync_passed;
@@ -48,6 +55,9 @@ typedef struct handoff_state {
     bool stderr_truncated;
     int target_status;
     int target_signal;
+    int memfd_create_errno;
+    int execveat_errno;
+    int memfd_noexec_scope;
     uint64_t stdout_bytes;
     uint64_t stderr_bytes;
     uint64_t duration_ns;
@@ -55,6 +65,37 @@ typedef struct handoff_state {
     const char *diagnostic;
     const char *rehydration_record_sha256;
 } handoff_state;
+
+static int read_memfd_noexec_scope(void)
+{
+    int descriptor = open("/proc/sys/vm/memfd_noexec", O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (descriptor < 0) {
+        return -1;
+    }
+    char value[8];
+    ssize_t count;
+    do {
+        count = read(descriptor, value, sizeof(value));
+    } while (count < 0 && errno == EINTR);
+    (void)close(descriptor);
+    if (count == 2 && value[1] == '\n' && value[0] >= '0' && value[0] <= '2') {
+        return value[0] - '0';
+    }
+    if (count == 1 && value[0] >= '0' && value[0] <= '2') {
+        return value[0] - '0';
+    }
+    return -1;
+}
+
+static int create_executable_memfd(bool *legacy_fallback)
+{
+    int descriptor = memfd_create("urprotect-native-image", MEMFD_EXEC_FLAGS);
+    if (descriptor >= 0 || errno != EINVAL) {
+        return descriptor;
+    }
+    *legacy_fallback = true;
+    return memfd_create("urprotect-native-image", MEMFD_LEGACY_FLAGS);
+}
 
 static uint64_t monotonic_nanoseconds(void)
 {
@@ -513,11 +554,23 @@ static bool write_evidence(
         free(temporary);
         return false;
     }
+    char memfd_create_errno[32] = "null";
+    if (state->memfd_create_invoked) {
+        (void)snprintf(memfd_create_errno, sizeof(memfd_create_errno), "%d", state->memfd_create_errno);
+    }
+    char execveat_errno[32] = "null";
+    if (state->execveat_invoked) {
+        (void)snprintf(execveat_errno, sizeof(execveat_errno), "%d", state->execveat_errno);
+    }
+    char memfd_noexec_scope[32] = "null";
+    if (state->memfd_noexec_scope >= 0) {
+        (void)snprintf(memfd_noexec_scope, sizeof(memfd_noexec_scope), "%d", state->memfd_noexec_scope);
+    }
     int json_length = snprintf(
         json,
         sizeof(json),
         "{\n"
-        "  \"schemaVersion\": 1,\n"
+        "  \"schemaVersion\": 2,\n"
         "  \"stage\": \"native-handoff\",\n"
         "  \"status\": \"%s\",\n"
         "  \"helperStatus\": \"%s\",\n"
@@ -525,6 +578,11 @@ static bool write_evidence(
         "  \"nativeImageSha256\": \"%s\",\n"
         "  \"rehydrationRecordSha256\": \"%s\",\n"
         "  \"loaderId\": \"kernel.execveat-at-empty-path\",\n"
+        "  \"memfdCreateInvoked\": %s,\n"
+        "  \"memfdCreateErrno\": %s,\n"
+        "  \"memfdExecFlagRequested\": %s,\n"
+        "  \"legacyMemfdFallback\": %s,\n"
+        "  \"memfdNoexecScope\": %s,\n"
         "  \"memfdCreated\": %s,\n"
         "  \"fchmodStatus\": \"%s\",\n"
         "  \"fsyncStatus\": \"%s\",\n"
@@ -532,6 +590,7 @@ static bool write_evidence(
         "  \"sealsApplied\": %s,\n"
         "  \"execveatInvoked\": %s,\n"
         "  \"execveatStatus\": \"%s\",\n"
+        "  \"execveatErrno\": %s,\n"
         "  \"targetStatus\": %s,\n"
         "  \"targetSignal\": %s,\n"
         "  \"stdoutBytes\": %" PRIu64 ",\n"
@@ -548,6 +607,11 @@ static bool write_evidence(
         helper_exit,
         image_hash == NULL ? "" : image_hash,
         state->rehydration_record_sha256 == NULL ? "" : state->rehydration_record_sha256,
+        state->memfd_create_invoked ? "true" : "false",
+        memfd_create_errno,
+        state->memfd_create_invoked ? "true" : "false",
+        state->legacy_memfd_fallback ? "true" : "false",
+        memfd_noexec_scope,
         state->memfd_created ? "true" : "false",
         state->fchmod_passed ? "passed" : "failed",
         state->fsync_passed ? "passed" : "failed",
@@ -555,6 +619,7 @@ static bool write_evidence(
         state->seals_applied ? "true" : "false",
         state->execveat_invoked ? "true" : "false",
         state->execveat_passed ? "passed" : "failed",
+        execveat_errno,
         target_status,
         signal_value,
         state->stdout_bytes,
@@ -600,6 +665,7 @@ int main(int argc, char **argv)
     handoff_state state;
     memset(&state, 0, sizeof(state));
     state.target_status = -1;
+    state.memfd_noexec_scope = read_memfd_noexec_scope();
     int helper_exit = 64;
     char image_hash[65] = "";
 
@@ -696,7 +762,9 @@ int main(int argc, char **argv)
         return fail_with_evidence(evidence_path, image_hash, &state, 65, "NativeImageDigestMismatch");
     }
 
-    int memfd = memfd_create("urprotect-native-image", MEMFD_FLAGS);
+    state.memfd_create_invoked = true;
+    int memfd = create_executable_memfd(&state.legacy_memfd_fallback);
+    state.memfd_create_errno = memfd < 0 ? errno : 0;
     if (memfd < 0) {
         free(image_bytes);
         (void)close(stdout_file);
@@ -755,6 +823,9 @@ int main(int argc, char **argv)
     char **target_argv = &argv[9];
     bool target_captured = run_target(memfd, target_argv, stdout_file, stderr_file, output_limit, &state, &exec_errno);
     state.execveat_passed = target_captured && state.execveat_invoked && exec_errno == 0;
+    if (state.execveat_invoked) {
+        state.execveat_errno = exec_errno;
+    }
     (void)close(memfd);
     (void)close(stdout_file);
     (void)close(stderr_file);
