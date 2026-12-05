@@ -2740,47 +2740,53 @@ def check_glibc_tranche_environment(
     return errors
 
 
-def check_glibc_tranche_function_report(
+def _check_glibc_selector_review_identities(
     project_id: str,
-    policy_row: dict[str, Any] | None,
+    policy_row: dict[str, Any],
     inventory: dict[str, Any] | None,
-    report: dict[str, Any] | None,
 ) -> list[str]:
-    """Require completed inventory and terminal function outcomes for glibc rows."""
+    """Bind every reviewed glibc selector identity to its measured symbol."""
+    if inventory is None or inventory.get("status") != "complete":
+        return []
+    selectors = policy_row.get("selectors")
+    reviews = policy_row.get("selectorReview")
+    symbols = inventory.get("symbols")
+    if not isinstance(selectors, list) or not isinstance(reviews, list) or len(reviews) != len(selectors):
+        return [f"{project_id}: reviewed selector identities do not cover the selected policy"]
+    if not isinstance(symbols, list):
+        return [f"{project_id}: reviewed selector identities have no measured symbol inventory"]
+
     errors: list[str] = []
-    if not isinstance(policy_row, dict):
-        return [f"{project_id}: glibc tranche policy row is missing"]
-    disposition = policy_row.get("selectionStatus", "selected")
-    inventory_status = inventory.get("status") if isinstance(inventory, dict) else None
-    selection = report.get("selection") if isinstance(report, dict) else None
-    selection_status = selection.get("status") if isinstance(selection, dict) else None
-    functions = report.get("functions") if isinstance(report, dict) else None
-    candidate_run_status = report.get("candidateRunStatus") if isinstance(report, dict) else None
-    if disposition == "selected":
-        if inventory_status != "complete":
-            errors.append(f"{project_id}: selected glibc inventory must be complete")
-        if selection_status != "selected":
-            errors.append(f"{project_id}: selected glibc selector must resolve uniquely")
-        selectors = policy_row.get("selectors")
-        if not isinstance(selectors, list) or not selectors:
-            errors.append(f"{project_id}: selected glibc row has no locked selector")
-        if candidate_run_status != "completed":
-            errors.append(f"{project_id}: selected glibc function outcomes must be completed")
-        if not isinstance(functions, list) or not functions:
-            errors.append(f"{project_id}: selected glibc row has no terminal function outcome")
-        elif isinstance(selectors, list) and len(functions) != len(selectors):
-            errors.append(f"{project_id}: selected glibc function outcomes do not cover every selector")
-        if not isinstance(report.get("endToEnd") if isinstance(report, dict) else None, dict):
-            errors.append(f"{project_id}: selected glibc row has no terminal end-to-end outcome")
-    elif disposition == "ineligible":
-        if inventory_status == "blocked" or inventory_status is None:
-            errors.append(f"{project_id}: ineligible glibc inventory must not be blocked")
-        if selection_status != "ineligible":
-            errors.append(f"{project_id}: ineligible glibc row must retain its measured disposition")
-        if candidate_run_status != "not-started" or functions != []:
-            errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
-    else:
-        errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+    for index, (selector, review) in enumerate(zip(selectors, reviews)):
+        label = f"{project_id}: selectorReview[{index}]"
+        if not isinstance(selector, str) or not isinstance(review, dict):
+            errors.append(f"{label} cannot be reconciled with the measured inventory")
+            continue
+        if review.get("selector") != selector:
+            errors.append(f"{label} selector does not match its policy selector")
+            continue
+        if PROTECTION_SELECTOR_ID.fullmatch(selector):
+            table, raw_index = selector.split(":", 1)
+            matches = [
+                symbol
+                for symbol in symbols
+                if isinstance(symbol, dict)
+                and symbol.get("table") == table
+                and symbol.get("index") == int(raw_index)
+            ]
+        elif selector.startswith("name:"):
+            exact_name = selector[5:]
+            matches = [
+                symbol
+                for symbol in symbols
+                if isinstance(symbol, dict) and symbol.get("name") == exact_name
+            ]
+        else:
+            matches = []
+        if len(matches) != 1:
+            errors.append(f"{label} selector does not resolve uniquely in the measured inventory")
+        elif review.get("identity") != matches[0]:
+            errors.append(f"{label} reviewed selector identity differs from measured inventory")
     return errors
 
 
@@ -2825,6 +2831,54 @@ def check_glibc_tranche_function_report(
             errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
     else:
         errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+    if disposition == "selected":
+        errors.extend(_check_glibc_selector_review_identities(project_id, policy_row, inventory))
+    return errors
+
+
+def check_glibc_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    """Require completed inventory and terminal function outcomes for glibc rows."""
+    errors: list[str] = []
+    if not isinstance(policy_row, dict):
+        return [f"{project_id}: glibc tranche policy row is missing"]
+    disposition = policy_row.get("selectionStatus", "selected")
+    inventory_status = inventory.get("status") if isinstance(inventory, dict) else None
+    selection = report.get("selection") if isinstance(report, dict) else None
+    selection_status = selection.get("status") if isinstance(selection, dict) else None
+    functions = report.get("functions") if isinstance(report, dict) else None
+    candidate_run_status = report.get("candidateRunStatus") if isinstance(report, dict) else None
+    if disposition == "selected":
+        if inventory_status != "complete":
+            errors.append(f"{project_id}: selected glibc inventory must be complete")
+        if selection_status != "selected":
+            errors.append(f"{project_id}: selected glibc selector must resolve uniquely")
+        selectors = policy_row.get("selectors")
+        if not isinstance(selectors, list) or not selectors:
+            errors.append(f"{project_id}: selected glibc row has no locked selector")
+        if candidate_run_status != "completed":
+            errors.append(f"{project_id}: selected glibc function outcomes must be completed")
+        if not isinstance(functions, list) or not functions:
+            errors.append(f"{project_id}: selected glibc row has no terminal function outcome")
+        elif isinstance(selectors, list) and len(functions) != len(selectors):
+            errors.append(f"{project_id}: selected glibc function outcomes do not cover every selector")
+        if not isinstance(report.get("endToEnd") if isinstance(report, dict) else None, dict):
+            errors.append(f"{project_id}: selected glibc row has no terminal end-to-end outcome")
+    elif disposition == "ineligible":
+        if inventory_status == "blocked" or inventory_status is None:
+            errors.append(f"{project_id}: ineligible glibc inventory must not be blocked")
+        if selection_status != "ineligible":
+            errors.append(f"{project_id}: ineligible glibc row must retain its measured disposition")
+        if candidate_run_status != "not-started" or functions != []:
+            errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
+    else:
+        errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+    if disposition == "selected":
+        errors.extend(_check_glibc_selector_review_identities(project_id, policy_row, inventory))
     return errors
 
 

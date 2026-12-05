@@ -183,6 +183,46 @@ class RealSampleMeasurementTests(unittest.TestCase):
         self.assertTrue(any("selected glibc inventory must be complete" in error for error in selected_errors), selected_errors)
         self.assertTrue(any("ineligible glibc inventory must not be blocked" in error for error in ineligible_errors), ineligible_errors)
 
+    def test_glibc_tranche_rejects_review_identity_fields_that_differ_from_inventory(self) -> None:
+        measured_identity = {
+            "table": "dynsym",
+            "index": 140,
+            "name": "main",
+            "address": "0x4714f0",
+            "size": 32,
+        }
+        changes = {"name": "other_function", "address": "0xdead", "size": 33}
+        for field, value in changes.items():
+            with self.subTest(field=field):
+                reviewed_identity = {**measured_identity, field: value}
+                errors = GATE.check_glibc_tranche_function_report(
+                    "caddy",
+                    {
+                        "selectionStatus": "selected",
+                        "selectors": ["dynsym:140"],
+                        "selectorReview": [{
+                            "selector": "dynsym:140",
+                            "identity": reviewed_identity,
+                            "reason": "Reviewed exact Caddy selector.",
+                        }],
+                    },
+                    {"status": "complete", "symbols": [measured_identity]},
+                    {
+                        "selection": {
+                            "status": "selected",
+                            "resolutions": [{"selector": "dynsym:140", "matches": [measured_identity]}],
+                        },
+                        "candidateRunStatus": "completed",
+                        "functions": [{"identity": measured_identity}],
+                        "endToEnd": {"status": "rejected"},
+                    },
+                )
+
+                self.assertTrue(
+                    any("reviewed selector identity differs from measured inventory" in error for error in errors),
+                    errors,
+                )
+
     def test_checker_rejects_a_row_over_the_ratified_sanitized_byte_budget(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-byte-budget-") as directory:
             root = Path(directory)
