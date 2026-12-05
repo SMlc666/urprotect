@@ -51,7 +51,7 @@ class RealSampleMeasurementSummaryTests(unittest.TestCase):
             },
         }), encoding="utf-8")
 
-    def test_reports_every_pilot_disposition_job_wall_time_and_uploaded_payload_bytes(self) -> None:
+    def test_reports_every_tracked_disposition_job_wall_time_and_uploaded_payload_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-summary-") as directory:
             root = Path(directory) / ".artifacts"
             self.write_row(
@@ -92,12 +92,23 @@ class RealSampleMeasurementSummaryTests(unittest.TestCase):
             markdown,
         )
         self.assertIn("gnu-bash | glibc | passed | accepted-and-runs | accepted-and-runs | 12 | 101", markdown)
+        self.assertIn("gnu-bash | glibc | passed | accepted-and-runs | accepted-and-runs | 12 | 101 | within-budget", markdown)
         self.assertIn(
             "alpine-7zip | musl | ineligible | environment-unavailable | environment-unavailable | 23 | 202",
             markdown,
         )
         self.assertIn("nodejs | bionic | rejected | accepted-and-runs | accepted-and-runs | 34 | 303", markdown)
+        self.assertIn("caddy | glibc | missing | missing | missing | — | —", markdown)
+        self.assertEqual(
+            len(SUMMARY.tracked_rows()),
+            sum(
+                1 for line in markdown.splitlines()
+                if line.startswith("| ") and not line.startswith(("| Project", "| ---"))
+            ),
+        )
         self.assertIn("Artifact upload step outcome: **success**", markdown)
+        self.assertIn("Ratified row ceilings: **600000 ms** and **16777216 bytes**", markdown)
+        self.assertIn("Ratified per-tier upload ceiling: **536870912 bytes**", markdown)
 
     def test_missing_measurement_row_is_reported_instead_of_omitted(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-summary-missing-") as directory:
@@ -110,11 +121,41 @@ class RealSampleMeasurementSummaryTests(unittest.TestCase):
             )
 
         self.assertIn("gnu-bash | glibc | missing | missing | missing | — | —", markdown)
+        self.assertIn("caddy | glibc | missing | missing | missing | — | —", markdown)
+        self.assertIn("Ratified row ceilings: **600000 ms** and **16777216 bytes**", markdown)
         self.assertIn("job wall time: **unavailable**", markdown)
         self.assertIn(
             "Sanitized evidence payload bytes selected for upload (uncompressed file contents): **0**",
             markdown,
         )
+
+    def test_summary_marks_row_and_tier_budget_overruns(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-summary-over-budget-") as directory:
+            root = Path(directory) / ".artifacts"
+            self.write_row(
+                root,
+                "gnu-bash",
+                "glibc",
+                "passed",
+                600_001,
+                16_777_217,
+                baseline="accepted-and-runs",
+                outer="accepted-and-runs",
+            )
+            oversized_payload = root / "real-samples" / "pr" / "gnu-bash" / "oversized.bin"
+            with oversized_payload.open("wb") as stream:
+                stream.truncate(536_870_913)
+
+            markdown = SUMMARY.render_summary(
+                root,
+                "pr",
+                job_start_monotonic_ns=1,
+                now_monotonic_ns=2,
+                upload_outcome="skipped",
+            )
+
+        self.assertIn("gnu-bash | glibc | passed | accepted-and-runs | accepted-and-runs | 600001 | 16777217 | over-budget", markdown)
+        self.assertIn("upload budget status: **over-budget**", markdown)
 
     def test_uploaded_payload_rejects_symlinks(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-summary-symlink-") as directory:
@@ -145,12 +186,17 @@ class RealSampleMeasurementSummaryTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         matrix = workflow.index("  real-sample-matrix:")
         upload = workflow.index("id: upload-real-sample-evidence")
-        summary = workflow.index("Publish real-sample pilot costs and upload totals")
+        summary = workflow.index("Publish real-sample tracked row costs and upload totals")
+        budget_check = workflow.index("Check real-sample artifact upload budget")
         timer = workflow.index("Start real-sample job timer", matrix)
         checkout = workflow.index("- uses: actions/checkout@v4", timer)
 
         self.assertLess(timer, checkout)
+        self.assertLess(matrix, budget_check)
+        self.assertLess(budget_check, upload)
         self.assertLess(upload, summary)
+        upload_block = workflow[upload : workflow.index("runtime-matrix-native-arm64:", upload)]
+        self.assertIn("steps.check-real-sample-upload-budget.outcome == 'success'", upload_block)
         summary_block = workflow[summary : workflow.index("\n  runtime-matrix-native-arm64:", summary)]
         self.assertIn("if: always()", summary_block)
         self.assertIn("steps.upload-real-sample-evidence.outcome", summary_block)

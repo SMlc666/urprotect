@@ -1081,9 +1081,13 @@ jobs:
             ${{ runner.temp }}/urprotect-real-sample-package-cache/archives
             ${{ runner.temp }}/urprotect-real-sample-package-cache/indexes
           key: real-sample-package-cache-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('fixtures/real-samples/runtime-closures.json', 'fixtures/real-samples/bionic-node-runtime-lock.json', 'fixtures/real-samples/manifest.json', 'scripts/build-runtime-closure.py', 'scripts/run-bionic-node-sample.sh') }}
+      - name: Check real-sample artifact upload budget
+        id: check-real-sample-upload-budget
+        if: always()
+        run: python3 scripts/check-real-sample-upload-budget.py --artifact-root .artifacts
       - name: Upload real-sample evidence (never raw inputs)
         id: upload-real-sample-evidence
-        if: always()
+        if: always() && steps.check-real-sample-upload-budget.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: real-samples-${{ env.REAL_SAMPLE_TIER }}-${{ github.run_id }}
@@ -1091,7 +1095,7 @@ jobs:
             .artifacts/real-samples/
             .artifacts/protected-image/
           if-no-files-found: error
-      - name: Publish real-sample pilot costs and upload totals
+      - name: Publish real-sample tracked row costs and upload totals
         if: always()
         env:
           REAL_SAMPLE_JOB_START_NS: ${{ env.REAL_SAMPLE_JOB_START_MONOTONIC_NS }}
