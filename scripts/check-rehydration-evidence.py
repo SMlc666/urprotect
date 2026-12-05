@@ -1854,7 +1854,13 @@ def main() -> None:
         sanitized_streams=args.sanitized_real_sample,
     )
     handoff_hash = digest(root / "handoff.json") if handoff.get("status") == "passed" else None
-    target_loader = check_target_loader(root, handoff, handoff_hash, native_hash if handoff.get("status") == "passed" else None)
+    target_loader = check_target_loader(
+        root,
+        handoff,
+        handoff_hash,
+        native_hash if handoff.get("status") == "passed" else None,
+        sanitized_streams=args.sanitized_real_sample,
+    )
     source_hash = role.get("sourceSha256") if role else rehydration.get("sourceSha256")
     tls_evidence = producer_stage.get("tlsEvidence")
     expected_tls_entry_status = tls_evidence.get("expectedEntryStatus") if isinstance(tls_evidence, dict) else None

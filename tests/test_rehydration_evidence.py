@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import base64
 import errno
 import hashlib
@@ -1647,6 +1648,58 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             stream_paths[4].write_bytes(b"raw rejected-command diagnostic")
             with self.assertRaisesRegex(SystemExit, "raw behavior stream"):
                 REHYDRATION_PRIVATE_CHECKER.validate_sanitized_real_sample_payloads(root)
+
+    def test_sanitized_target_loader_binds_hashes_to_handoff_after_stream_redaction(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-sanitized-target-loader-") as directory:
+            root = Path(directory)
+            for name in ("target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            native_hash = "d" * 64
+            handoff_hash = "e" * 64
+            stdout = b"TLS:43\n"
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "loaderId": "kernel.execveat-at-empty-path",
+                "targetStatus": 0,
+                "targetSignal": None,
+                "stdoutBytes": len(stdout),
+                "stderrBytes": 0,
+            }
+            _write_json(root / "target-loader.json", {
+                "schemaVersion": 1,
+                "stage": "target-loader",
+                "status": "passed",
+                "loaderId": "kernel.execveat-at-empty-path",
+                "nativeImageSha256": native_hash,
+                "evidenceSha256": handoff_hash,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "stdoutSha256": _sha(stdout),
+                "stderrSha256": _sha(b""),
+                "stdoutBytes": len(stdout),
+                "stderrBytes": 0,
+            })
+
+            with self.assertRaisesRegex(SystemExit, "stdoutSha256 does not bind its retained stream"):
+                REHYDRATION_PRIVATE_CHECKER.check_target_loader(
+                    root, handoff, handoff_hash, native_hash,
+                )
+            target_loader = REHYDRATION_PRIVATE_CHECKER.check_target_loader(
+                root, handoff, handoff_hash, native_hash, sanitized_streams=True,
+            )
+            self.assertEqual("passed", target_loader["status"])
+            checker_tree = ast.parse(CHECKER.read_text(encoding="utf-8"))
+            calls = [
+                node for node in ast.walk(checker_tree)
+                if isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id == "check_target_loader"
+            ]
+            self.assertEqual(1, len(calls))
+            arguments = {keyword.arg: ast.unparse(keyword.value) for keyword in calls[0].keywords}
+            self.assertEqual("args.sanitized_real_sample", arguments.get("sanitized_streams"))
 
     def test_sanitized_behavior_rejects_baseline_claims_unbound_to_isolation_record(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
