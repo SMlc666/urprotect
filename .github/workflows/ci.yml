@@ -431,24 +431,18 @@ jobs:
       - name: Install bubblewrap for outer TLS preflight
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends bubblewrap apparmor-profiles musl-tools
-          profile_source=/usr/share/apparmor/extra-profiles/bwrap-userns-restrict
-          profile_target=/etc/apparmor.d/bwrap-userns-restrict
-          if [[ ! -r "${profile_source}" ]]; then
-            echo "Ubuntu bwrap AppArmor profile is missing: ${profile_source}" >&2
-            exit 1
-          fi
-          sudo install -D -m 0644 "${profile_source}" "${profile_target}"
-          sudo apparmor_parser -r "${profile_target}"
+          sudo apt-get install -y --no-install-recommends bubblewrap musl-tools
+          sudo -n true
           {
             echo "bubblewrap=$(bwrap --version)"
             dpkg-query -W -f='bubblewrap_package=${Version}\n' bubblewrap
-            dpkg-query -W -f='apparmor_profiles_package=${Version}\n' apparmor-profiles
             command -v musl-gcc
             echo "musl_gcc=$(musl-gcc --version | head -n1)"
             dpkg-query -W -f='musl_tools_package=${Version}\n' musl-tools
             echo "apparmor_restrict_unprivileged_userns=$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo unavailable)"
-            echo "apparmor_bwrap_profile=loaded:${profile_target}"
+            echo "apparmor_bwrap_profile=not-loaded-by-job"
+            echo "isolation_root_credentials=sudo-n-available"
+            echo "tls_memfd_stages=require=auto-selected-root"
           } | tee -a .artifacts/environment/protection-and-tls.txt
 
       - name: Build native launcher for path-preserving TLS outer rows

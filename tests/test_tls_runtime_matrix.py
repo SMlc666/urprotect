@@ -83,7 +83,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "failureCode": failure,
                 "commandId": "bubblewrap.namespace-probe.v1",
                 "command": [
-                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "sudo", "-n", "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
                     "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
                 ],
                 "exitStatus": exit_status,
@@ -236,7 +236,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "failureCode": None,
                 "commandId": "bubblewrap.namespace-probe.v1",
                 "command": [
-                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "sudo", "-n", "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
                     "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
                 ],
                 "exitStatus": 0,
@@ -447,7 +447,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                     "failureCode": None,
                     "commandId": "bubblewrap.namespace-probe.v1",
                     "command": [
-                        "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                        "sudo", "-n", "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
                         "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
                     ],
                     "exitStatus": 0,
@@ -564,16 +564,58 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         install = "Install bubblewrap for outer TLS preflight"
         matrix = "Run independent transformed TLS runtime matrix"
-        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap apparmor-profiles musl-tools", workflow)
+        self.assertIn("sudo apt-get install -y --no-install-recommends bubblewrap musl-tools", workflow)
         self.assertIn("bwrap --version", workflow)
         self.assertIn("command -v musl-gcc", workflow)
         self.assertIn("musl_gcc=", workflow)
-        self.assertIn("apparmor-profiles", workflow)
-        self.assertIn("bwrap-userns-restrict", workflow)
-        self.assertIn("apparmor_parser -r", workflow)
+        self.assertIn("sudo -n true", workflow)
+        self.assertIn("isolation_root_credentials=sudo-n-available", workflow)
+        self.assertNotIn("bwrap-userns-restrict", workflow)
+        self.assertNotIn("apparmor_parser -r", workflow)
         self.assertLess(workflow.index(install), workflow.index(matrix))
-        self.assertLess(workflow.index("apparmor_parser -r"), workflow.index(matrix))
         self.assertLess(workflow.index("command -v musl-gcc"), workflow.index(matrix))
+
+    def test_outer_memfd_stages_require_root_mode_and_the_deprivileging_dropper(self) -> None:
+        outer_runner = (ROOT / "scripts/run-tls-outer-execveat-e2e.sh").read_text(encoding="utf-8")
+        rehydration_runner = (ROOT / "scripts/run-rehydration-e2e.sh").read_text(encoding="utf-8")
+        checker = MATRIX_CHECKER.read_text(encoding="utf-8")
+        self.assertEqual(outer_runner.count("--require-mode root"), 1)
+        self.assertIn('--dropper "$outer_isolation_dropper"', outer_runner)
+        self.assertIn('--require-mode root', rehydration_runner)
+        self.assertIn("--require-isolation-mode root", outer_runner)
+        self.assertIn('mode_selection.get("mode") != "root"', checker)
+        self.assertIn('mode_selection.get("criterion") != "root-capability-probe-passed"', checker)
+
+    def test_outer_checker_rejects_completed_rootless_memfd_stage(self) -> None:
+        checker = load_matrix_checker()
+        row_id = "local-exec.outer-execveat.glibc.current-thread"
+        rootless = {
+            "requestedMode": "auto",
+            "mode": "rootless",
+            "criterion": "root-capability-probe-denied",
+            "callerEuid": 1001,
+            "credentialPath": "sudo-setpriv",
+            "rootProbe": {
+                "status": 125,
+                "stdoutHex": "",
+                "stderrHex": b"dropper: setgid: Operation not permitted\n".hex(),
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+            },
+        }
+        record = {
+            "schemaVersion": 2,
+            "producer": "run-isolated-real-sample.py",
+            "attempted": True,
+            "helperStatus": None,
+            "targetStatus": 0,
+            "readinessSeen": True,
+            "outcome": "target-exit",
+            "modeSelection": rootless,
+            "processStatus": 0,
+        }
+        with self.assertRaisesRegex(SystemExit, "did not record the required root isolation mode"):
+            checker.check_outer_isolation_result(row_id, "outer-baseline-isolation.json", record)
 
     def test_local_exec_host_context_current_thread_uses_its_own_fixture_and_selector(self) -> None:
         producer = load_matrix_producer()
@@ -736,7 +778,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         ))
         runner = runner_path.read_text(encoding="utf-8")
         self.assertIn("--profile outer-execveat", runner)
-        self.assertIn("--mode auto --rootfs /", runner)
+        self.assertIn("--mode auto --require-mode root --rootfs / --dropper", runner)
         self.assertIn("--path-preserving", runner)
         self.assertIn("native/urprotect-launcher", runner)
         self.assertIn("outer-path-preserving", runner)
@@ -1108,7 +1150,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "failureCode": "namespace-creation-denied",
                 "commandId": "bubblewrap.namespace-probe.v1",
                 "command": [
-                    "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
+                    "sudo", "-n", "/usr/bin/bwrap", "--new-session", "--unshare-net", "--unshare-pid",
                     "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "/", "--", "/bin/true",
                 ],
                 "exitStatus": 1,

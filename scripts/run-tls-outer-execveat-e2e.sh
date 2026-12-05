@@ -94,14 +94,38 @@ pathlib.Path(output).write_text(json.dumps({
 },indent=2,sort_keys=True)+"\n",encoding="utf-8")
 PY_INVOCATION
 
+outer_isolation_dropper_dir="$row_root/outer-isolation-dropper"
+outer_isolation_dropper="$outer_isolation_dropper_dir/urp-dropper"
+mkdir -p "$outer_isolation_dropper_dir"
+if ! command -v musl-gcc >/dev/null 2>&1; then
+  echo 'outer TLS isolation requires musl-gcc for the root-mode identity dropper' >&2
+  exit 2
+fi
+if ! musl-gcc -static -O2 -s "$repo_root/scripts/isolation-dropper.c" -o "$outer_isolation_dropper" \
+    >"$row_root/outer-isolation-dropper-build.stdout" 2>"$row_root/outer-isolation-dropper-build.stderr"; then
+  echo 'could not build the outer TLS root-mode identity dropper' >&2
+  exit 2
+fi
+chmod 0755 "$outer_isolation_dropper"
+
 probe_stdout="$row_root/outer-isolation-probe.stdout"
 probe_stderr="$row_root/outer-isolation-probe.stderr"
 probe_json="$row_root/outer-isolation-probe.json"
 probe_status=0
 probe_failure_code=''
-if ! bwrap_path="$(command -v bwrap)"; then
+if ! sudo_path="$(command -v sudo)"; then
+  sudo_path='sudo'
+  bwrap_path="$(command -v bwrap || printf 'bwrap')"
+  probe_command=(sudo -n "$bwrap_path" --die-with-parent --new-session --unshare-net --unshare-pid --unshare-ipc --unshare-uts
+    --clearenv --cap-drop ALL --cap-add CAP_SETGID --cap-add CAP_SETUID --ro-bind / / --tmpfs /tmp
+    --proc /proc --dev /dev --chdir /tmp --setenv PATH /bin:/usr/bin:/sbin:/usr/sbin -- /bin/true)
+  printf '%s\n' 'sudo is missing; root-mode isolation preflight cannot run' >"$probe_stderr"
+  : >"$probe_stdout"
+  probe_status=127
+  probe_failure_code='root-credentials-missing'
+elif ! bwrap_path="$(command -v bwrap)"; then
   bwrap_path='bwrap'
-  probe_command=(bwrap --die-with-parent --new-session --unshare-net --unshare-pid --unshare-ipc --unshare-uts
+  probe_command=("$sudo_path" -n "$bwrap_path" --die-with-parent --new-session --unshare-net --unshare-pid --unshare-ipc --unshare-uts
     --clearenv --cap-drop ALL --cap-add CAP_SETGID --cap-add CAP_SETUID --ro-bind / / --tmpfs /tmp
     --proc /proc --dev /dev --chdir /tmp --setenv PATH /bin:/usr/bin:/sbin:/usr/sbin -- /bin/true)
   printf 'bubblewrap is missing\n' >"$probe_stderr"
@@ -109,7 +133,7 @@ if ! bwrap_path="$(command -v bwrap)"; then
   probe_status=127
   probe_failure_code='bubblewrap-missing'
 else
-  probe_command=("$bwrap_path" --die-with-parent --new-session --unshare-net --unshare-pid --unshare-ipc --unshare-uts
+  probe_command=("$sudo_path" -n "$bwrap_path" --die-with-parent --new-session --unshare-net --unshare-pid --unshare-ipc --unshare-uts
     --clearenv --cap-drop ALL --cap-add CAP_SETGID --cap-add CAP_SETUID --ro-bind / / --tmpfs /tmp
     --proc /proc --dev /dev --chdir /tmp --setenv PATH /bin:/usr/bin:/sbin:/usr/sbin
     --setenv LD_LIBRARY_PATH /lib:/usr/lib:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu/blas:/usr/lib/aarch64-linux-gnu/lapack:/lib/arm-linux-gnueabihf:/usr/lib/arm-linux-gnueabihf
@@ -223,6 +247,7 @@ rehydration_checker_args=(
   "$repo_root/scripts/check-rehydration-evidence.py" "$child_root"
   --tier "$tier" --runtime glibc --unit "$child_unit"
   --sanitized-real-sample --source-sha256 "$source_sha"
+  --require-isolation-mode root
 )
 if [[ "$rehydration_diagnostic_only" -eq 1 ]]; then
   rehydration_checker_args+=(--expect-failure)
@@ -305,7 +330,8 @@ for side in baseline target; do
   if [[ "$side" == baseline ]]; then command_path="$source_file"; else command_path="$wrapper"; fi
   set +e
   python3 "$repo_root/scripts/run-isolated-real-sample.py" \
-    --mode auto --rootfs / --stdout "$row_root/outer-$side.stdout" --stderr "$row_root/outer-$side.stderr" \
+    --mode auto --require-mode root --rootfs / --dropper "$outer_isolation_dropper" \
+    --stdout "$row_root/outer-$side.stdout" --stderr "$row_root/outer-$side.stderr" \
     --result-json "$row_root/outer-$side-isolation.json" \
     --timeout 30 --memory-bytes 536870912 --process-limit 32 --output-limit 1048576 \
     -- "$command_path" >"$row_root/outer-$side-helper.stdout" 2>"$row_root/outer-$side-helper.stderr"

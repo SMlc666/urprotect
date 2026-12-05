@@ -546,16 +546,18 @@ def check_outer_process_isolation_probe(
     ):
         fail(f"{row_id}: outer process isolation probe does not bind the exact tuple and stage")
     command = record.get("command")
-    required_command_parts = ("--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "--", "/bin/true")
+    required_command_parts = ("-n", "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts", "--ro-bind", "/", "--", "/bin/true")
     if (
         not isinstance(command, list)
         or len(command) > 64
         or any(not isinstance(value, str) or len(value.encode()) > 512 for value in command)
         or not command
-        or Path(command[0]).name != "bwrap"
+        or Path(command[0]).name != "sudo"
+        or len(command) < 3
+        or Path(command[2]).name != "bwrap"
         or any(part not in command for part in required_command_parts)
     ):
-        fail(f"{row_id}: outer process isolation probe did not use the bounded namespace command")
+        fail(f"{row_id}: outer process isolation probe did not use the bounded root-mode namespace command")
     stdout = by_name["outer-isolation-probe.stdout"].read_bytes()
     stderr = by_name["outer-isolation-probe.stderr"].read_bytes()
     if len(stdout) > MAX_STREAM_BYTES or len(stderr) > MAX_STREAM_BYTES:
@@ -573,7 +575,7 @@ def check_outer_process_isolation_probe(
         return
     if expected_status == "failed":
         if (
-            record.get("failureCode") not in {"unexpected-probe-failure", "bubblewrap-missing"}
+            record.get("failureCode") not in {"unexpected-probe-failure", "bubblewrap-missing", "root-credentials-missing"}
             or record["exitStatus"] == 0
         ):
             fail(f"{row_id}: failed outer process isolation probe lacks a bounded failure observation")
@@ -832,6 +834,29 @@ def check_outer_native_preflight(row: dict[str, Any], native: dict[str, Any]) ->
         fail(f"{row_id}: HostContext validator result must not serve as outer-execveat evidence")
 
 
+def check_outer_isolation_result(row_id: str, name: str, record: dict[str, Any]) -> dict[str, Any]:
+    protocol_errors = validate_isolation_result(record)
+    if protocol_errors:
+        fail(f"{row_id}: {name} has an invalid isolation protocol: {'; '.join(protocol_errors)}")
+    mode_selection = record.get("modeSelection")
+    if (
+        record.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
+        or record.get("producer") != "run-isolated-real-sample.py"
+        or not isinstance(mode_selection, dict)
+        or mode_selection.get("requestedMode") != "auto"
+        or mode_selection.get("mode") != "root"
+        or mode_selection.get("criterion") != "root-capability-probe-passed"
+        or record.get("attempted") is not True
+        or record.get("readinessSeen") is not True
+        or record.get("helperStatus") is not None
+        or type(record.get("processStatus")) is not int
+        or record.get("processStatus") != 0
+        or record.get("targetStatus") != 0
+    ):
+        fail(f"{row_id}: {name} did not record the required root isolation mode and completed target")
+    return record
+
+
 def check_outer_behavioral_oracle(
     root: Path,
     row: dict[str, Any],
@@ -975,25 +1000,7 @@ def check_outer_behavioral_oracle(
 
     def check_isolation(name: str) -> dict[str, Any]:
         record = read_json_bounded(by_name[name], f"{row_id}.{name}")
-        protocol_errors = validate_isolation_result(record)
-        if protocol_errors:
-            fail(f"{row_id}: {name} has an invalid isolation protocol: {'; '.join(protocol_errors)}")
-        mode_selection = record.get("modeSelection")
-        if (
-            record.get("schemaVersion") != ISOLATION_PROTOCOL_VERSION
-            or record.get("producer") != "run-isolated-real-sample.py"
-            or not isinstance(mode_selection, dict)
-            or mode_selection.get("requestedMode") != "auto"
-            or mode_selection.get("mode") not in {"root", "rootless"}
-            or record.get("attempted") is not True
-            or record.get("readinessSeen") is not True
-            or record.get("helperStatus") is not None
-            or type(record.get("processStatus")) is not int
-            or record.get("processStatus") != 0
-            or record.get("targetStatus") != 0
-        ):
-            fail(f"{row_id}: {name} did not record a completed isolated process observation")
-        return record
+        return check_outer_isolation_result(row_id, name, record)
 
     baseline_result = check_isolation("outer-baseline-isolation.json")
     target_result = check_isolation("outer-target-isolation.json")

@@ -641,7 +641,7 @@ def classify_outer_probe_result(
         raise OuterProbeRecordError("outer process isolation probe record does not bind the exact tuple and schema")
     command = probe.get("command")
     required_command_parts = (
-        "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
+        "-n", "--new-session", "--unshare-net", "--unshare-pid", "--unshare-ipc", "--unshare-uts",
         "--ro-bind", "/", "--", "/bin/true",
     )
     if (
@@ -649,7 +649,9 @@ def classify_outer_probe_result(
         or not command
         or len(command) > 64
         or any(not isinstance(value, str) or len(value.encode("utf-8")) > 512 for value in command)
-        or Path(command[0]).name != "bwrap"
+        or Path(command[0]).name != "sudo"
+        or len(command) < 3
+        or Path(command[2]).name != "bwrap"
         or any(part not in command for part in required_command_parts)
         or type(probe.get("exitStatus")) is not int
     ):
@@ -681,7 +683,7 @@ def classify_outer_probe_result(
         return "available"
     if (
         probe.get("status") == "failed"
-        and probe.get("failureCode") in {"unexpected-probe-failure", "bubblewrap-missing"}
+        and probe.get("failureCode") in {"unexpected-probe-failure", "bubblewrap-missing", "root-credentials-missing"}
         and type(probe.get("exitStatus")) is int
         and probe.get("exitStatus") != 0
     ):
