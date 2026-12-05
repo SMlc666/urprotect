@@ -54,6 +54,13 @@ PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+UNKNOWN_PRODUCER_OUTCOME = {
+    "classification": "Unknown",
+    "diagnostic": {
+        "code": "ProducerOutcomeUnavailable",
+        "message": "No sanitized producer classification was retained.",
+    },
+}
 MAX_ELF_BYTES = 128 * 1024 * 1024
 MAX_SECTION_COUNT = 65536
 MAX_SECTION_BYTES = 64 * 1024 * 1024
@@ -512,9 +519,9 @@ def _first_failure(
     }
 
 
-def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
+def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
     if not isinstance(function, dict):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     classification = function.get("outcome")
     diagnostics = function.get("diagnostics")
     if (
@@ -522,13 +529,13 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
         or classification not in PRODUCER_CLASSIFICATIONS
         or not isinstance(diagnostics, list)
     ):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     error_diagnostics = [
         diagnostic for diagnostic in diagnostics
         if isinstance(diagnostic, dict) and diagnostic.get("severity") == "Error"
     ]
     if not error_diagnostics:
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     diagnostic = error_diagnostics[0]
     code = diagnostic.get("code")
     message = diagnostic.get("message")
@@ -538,7 +545,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
         or not isinstance(message, str)
         or not SAFE_MESSAGE.fullmatch(message)
     ):
-        return None
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
     normalized_diagnostic: dict[str, Any] = {"code": code, "message": message}
     if "offset" in diagnostic:
         offset = diagnostic.get("offset")
@@ -548,7 +555,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any] | None:
             or offset < 0
             or offset > 0xFFFFFFFFFFFFFFFF
         ):
-            return None
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
         normalized_diagnostic["offset"] = offset
     return {
         "classification": classification,
@@ -889,8 +896,6 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             producer_outcome = _normalized_producer_outcome(
                 matching_functions[0] if len(matching_functions) == 1 else None
             )
-            if producer_outcome is None:
-                raise RowError("candidate failure lacks a sanitized producer classification and diagnostic")
             end_to_end["producerOutcome"] = producer_outcome
             if candidate_rejected:
                 candidate_code = "CandidateRejected"

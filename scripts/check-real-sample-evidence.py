@@ -132,6 +132,7 @@ PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
 REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
+    "Unknown",
     "InvalidInput",
     "ProvenUnsafe",
     "PassUnsupported",
@@ -139,6 +140,13 @@ REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+UNKNOWN_REAL_SAMPLE_PRODUCER_OUTCOME = {
+    "classification": "Unknown",
+    "diagnostic": {
+        "code": "ProducerOutcomeUnavailable",
+        "message": "No sanitized producer classification was retained.",
+    },
+}
 NODEJS_BIONIC_CANDIDATE_FAILURE = {
     "classification": "PassUnsupported",
     "diagnostic": {
@@ -414,6 +422,11 @@ def check_real_sample_protection_end_to_end(
                         or offset > 0xFFFFFFFFFFFFFFFF
                     ):
                         errors.append(f"{label} producer outcome diagnostic offset is invalid")
+                if classification == "Unknown":
+                    if producer_outcome != UNKNOWN_REAL_SAMPLE_PRODUCER_OUTCOME:
+                        errors.append(f"{label} unknown producer outcome must use the explicit unavailable diagnostic")
+                elif code == UNKNOWN_REAL_SAMPLE_PRODUCER_OUTCOME["diagnostic"]["code"]:
+                    errors.append(f"{label} unavailable producer diagnostic requires classification Unknown")
 
     if expected_project_id == "nodejs" and status == "rejected" and first_failure_stage == "candidate":
         if producer_outcome != NODEJS_BIONIC_CANDIDATE_FAILURE:

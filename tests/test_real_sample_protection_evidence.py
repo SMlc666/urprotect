@@ -714,6 +714,36 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
 
         self.assertTrue(any("producer outcome" in error for error in errors), errors)
 
+    def test_unclassified_candidate_failure_is_an_explicit_terminal_unknown(self) -> None:
+        errors, report, root = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        report["endToEnd"]["producerOutcome"] = {
+            "classification": "Unknown",
+            "diagnostic": {
+                "code": "ProducerOutcomeUnavailable",
+                "message": "No sanitized producer classification was retained.",
+            },
+        }
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertEqual([], errors)
+
     def test_candidate_rejection_cannot_relabel_the_generic_stage_failure_as_producer_cause(self) -> None:
         errors, report, root = self.check_case("no-candidate")
         self.assertEqual([], errors)
