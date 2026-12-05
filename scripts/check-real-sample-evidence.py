@@ -45,6 +45,11 @@ from real_sample_schema import (
     validate_isolation_result,
     validate_runner_preflight,
 )
+from real_sample_measurement_budgets import (
+    RATIFIED_PER_ROW_RUNTIME_MS,
+    RATIFIED_PER_ROW_SANITIZED_BYTES,
+    RATIFIED_PER_TIER_UPLOAD_BYTES,
+)
 from real_sample_symbol_inventory import (
     DEFAULT_SYMBOL_INVENTORY_TIMEOUT_SECONDS,
     MAX_SYMBOL_INVENTORY_OUTPUT_BYTES,
@@ -2577,6 +2582,8 @@ def check_real_sample_measurement(
             "passed", "rejected", "environment-unavailable", "ineligible", "incomplete"
         }:
             errors.append(f"{label} rowDisposition is unsupported")
+        elif expected_runtime == "glibc" and row_disposition == "environment-unavailable":
+            errors.append(f"{label} glibc tranche row must not be environment-unavailable")
         report = _read_optional_measurement_input(
             sample_root / "function-protection" / "report.json", "function-protection report"
         )
@@ -2614,6 +2621,10 @@ def check_real_sample_measurement(
         elapsed = measurement.get("elapsedMilliseconds")
         if not isinstance(elapsed, int) or isinstance(elapsed, bool) or elapsed < 0:
             errors.append(f"{label} elapsedMilliseconds must be a nonnegative integer")
+        elif elapsed > RATIFIED_PER_ROW_RUNTIME_MS:
+            errors.append(
+                f"{label} {elapsed} ms exceeds ratified {RATIFIED_PER_ROW_RUNTIME_MS} ms row runtime budget"
+            )
         byte_count = measurement.get("sanitizedEvidenceBytes")
         if (
             not isinstance(byte_count, int)
@@ -2621,6 +2632,10 @@ def check_real_sample_measurement(
             or byte_count <= 0
         ):
             errors.append(f"{label} sanitizedEvidenceBytes must be a positive integer")
+        elif byte_count > RATIFIED_PER_ROW_SANITIZED_BYTES:
+            errors.append(
+                f"{label} {byte_count} bytes exceeds ratified {RATIFIED_PER_ROW_SANITIZED_BYTES}-byte row evidence budget"
+            )
         expected_roots = [f"real-samples/{expected_tier}/{expected_project_id}"]
         roots = [sample_root]
         if protected_present:
@@ -2638,19 +2653,176 @@ def check_real_sample_measurement(
     return errors
 
 
+def check_uploaded_payload_budget(artifact_root: Path) -> list[str]:
+    """Independently total the visible files selected by the artifact upload."""
+    label = "sanitized tier upload evidence"
+    artifact_root = Path(os.path.abspath(artifact_root))
+    if artifact_root.is_symlink() or Path(os.path.realpath(artifact_root)) != artifact_root:
+        return [f"{label}: artifact upload root is missing or has a symlinked path"]
+    if not artifact_root.is_dir():
+        return [f"{label}: artifact upload root is missing or is not a directory"]
+    total = 0
+    visited = 0
+    for relative_root in ("real-samples", "protected-image"):
+        root = artifact_root / relative_root
+        if not root.exists() and not root.is_symlink():
+            continue
+        if root.is_symlink() or not root.is_dir() or Path(os.path.realpath(root)) != root:
+            return [f"{label}: upload tree contains an unsafe {relative_root} root"]
+        pending = [root]
+        while pending:
+            directory = pending.pop()
+            try:
+                entries = list(os.scandir(directory))
+            except OSError:
+                return [f"{label}: upload tree could not be enumerated"]
+            for entry in entries:
+                # actions/upload-artifact excludes hidden entries by default,
+                # including all descendants of hidden directories.
+                if entry.name.startswith("."):
+                    continue
+                visited += 1
+                if visited > 1_000_000:
+                    return [f"{label}: upload tree exceeds its entry bound"]
+                try:
+                    metadata = entry.stat(follow_symlinks=False)
+                except OSError:
+                    return [f"{label}: upload tree changed during enumeration"]
+                if stat.S_ISLNK(metadata.st_mode):
+                    return [f"{label}: upload tree contains a symlink"]
+                if stat.S_ISDIR(metadata.st_mode):
+                    pending.append(Path(entry.path))
+                elif stat.S_ISREG(metadata.st_mode) and metadata.st_size >= 0:
+                    total += metadata.st_size
+                else:
+                    return [f"{label}: upload tree contains an invalid file entry"]
+    if total > RATIFIED_PER_TIER_UPLOAD_BYTES:
+        return [
+            f"{label} {total} bytes exceeds ratified {RATIFIED_PER_TIER_UPLOAD_BYTES}-byte tier upload budget"
+        ]
+    return []
+
+
+def check_glibc_tranche_environment(
+    project_id: str,
+    runtime: Any,
+    result: dict[str, Any] | None,
+    closure: dict[str, Any] | None,
+) -> list[str]:
+    """Keep environment-unavailable outcomes from counting as glibc row passes."""
+    if runtime != "glibc":
+        return []
+    errors: list[str] = []
+    if isinstance(closure, dict) and closure.get("status") == "environment-unavailable":
+        errors.append(f"{project_id}: glibc tranche runtime closure must not be environment-unavailable")
+    layers = result.get("layers") if isinstance(result, dict) else None
+    if isinstance(layers, dict):
+        for layer_name, layer in layers.items():
+            if isinstance(layer, dict) and layer.get("actual") == "environment-unavailable":
+                errors.append(f"{project_id}: glibc tranche {layer_name} layer must not be environment-unavailable")
+    return errors
+
+
+def check_glibc_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    """Require completed inventory and terminal function outcomes for glibc rows."""
+    errors: list[str] = []
+    if not isinstance(policy_row, dict):
+        return [f"{project_id}: glibc tranche policy row is missing"]
+    disposition = policy_row.get("selectionStatus", "selected")
+    inventory_status = inventory.get("status") if isinstance(inventory, dict) else None
+    selection = report.get("selection") if isinstance(report, dict) else None
+    selection_status = selection.get("status") if isinstance(selection, dict) else None
+    functions = report.get("functions") if isinstance(report, dict) else None
+    candidate_run_status = report.get("candidateRunStatus") if isinstance(report, dict) else None
+    if disposition == "selected":
+        if inventory_status != "complete":
+            errors.append(f"{project_id}: selected glibc inventory must be complete")
+        if selection_status != "selected":
+            errors.append(f"{project_id}: selected glibc selector must resolve uniquely")
+        selectors = policy_row.get("selectors")
+        if not isinstance(selectors, list) or not selectors:
+            errors.append(f"{project_id}: selected glibc row has no locked selector")
+        if candidate_run_status != "completed":
+            errors.append(f"{project_id}: selected glibc function outcomes must be completed")
+        if not isinstance(functions, list) or not functions:
+            errors.append(f"{project_id}: selected glibc row has no terminal function outcome")
+        elif isinstance(selectors, list) and len(functions) != len(selectors):
+            errors.append(f"{project_id}: selected glibc function outcomes do not cover every selector")
+        if not isinstance(report.get("endToEnd") if isinstance(report, dict) else None, dict):
+            errors.append(f"{project_id}: selected glibc row has no terminal end-to-end outcome")
+    elif disposition == "ineligible":
+        if inventory_status == "blocked" or inventory_status is None:
+            errors.append(f"{project_id}: ineligible glibc inventory must not be blocked")
+        if selection_status != "ineligible":
+            errors.append(f"{project_id}: ineligible glibc row must retain its measured disposition")
+        if candidate_run_status != "not-started" or functions != []:
+            errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
+    else:
+        errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+    return errors
+
+
+def check_glibc_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    """Require completed inventory and terminal function outcomes for glibc rows."""
+    errors: list[str] = []
+    if not isinstance(policy_row, dict):
+        return [f"{project_id}: glibc tranche policy row is missing"]
+    disposition = policy_row.get("selectionStatus", "selected")
+    inventory_status = inventory.get("status") if isinstance(inventory, dict) else None
+    selection = report.get("selection") if isinstance(report, dict) else None
+    selection_status = selection.get("status") if isinstance(selection, dict) else None
+    functions = report.get("functions") if isinstance(report, dict) else None
+    candidate_run_status = report.get("candidateRunStatus") if isinstance(report, dict) else None
+    if disposition == "selected":
+        if inventory_status != "complete":
+            errors.append(f"{project_id}: selected glibc inventory must be complete")
+        if selection_status != "selected":
+            errors.append(f"{project_id}: selected glibc selector must resolve uniquely")
+        selectors = policy_row.get("selectors")
+        if not isinstance(selectors, list) or not selectors:
+            errors.append(f"{project_id}: selected glibc row has no locked selector")
+        if candidate_run_status != "completed":
+            errors.append(f"{project_id}: selected glibc function outcomes must be completed")
+        if not isinstance(functions, list) or not functions:
+            errors.append(f"{project_id}: selected glibc row has no terminal function outcome")
+        elif isinstance(selectors, list) and len(functions) != len(selectors):
+            errors.append(f"{project_id}: selected glibc function outcomes do not cover every selector")
+        if not isinstance(report.get("endToEnd") if isinstance(report, dict) else None, dict):
+            errors.append(f"{project_id}: selected glibc row has no terminal end-to-end outcome")
+    elif disposition == "ineligible":
+        if inventory_status == "blocked" or inventory_status is None:
+            errors.append(f"{project_id}: ineligible glibc inventory must not be blocked")
+        if selection_status != "ineligible":
+            errors.append(f"{project_id}: ineligible glibc row must retain its measured disposition")
+        if candidate_run_status != "not-started" or functions != []:
+            errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
+    else:
+        errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+    return errors
+
+
 def check_real_sample_child_evidence(
     sample_root: Path,
     artifacts_root: Path,
     *,
     project_id: str,
     tier: str,
+    runtime: str,
     source_sha256: str,
     end_to_end: dict[str, Any],
 ) -> list[str]:
-    if project_id != "gnu-bash":
-        return []
     unit = f"real-sample.{project_id}"
-    child_root = artifacts_root / "protected-image" / tier / "glibc" / unit
+    child_root = artifacts_root / "protected-image" / tier / runtime / unit
     stages = end_to_end.get("stages")
     protected_stage = next(
         (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "protected-image"),
@@ -2688,7 +2860,7 @@ def check_real_sample_child_evidence(
         str(SCRIPT_DIR / "check-protected-image-evidence.py"),
         str(child_root),
         "--tier", tier,
-        "--runtime", "glibc",
+        "--runtime", runtime,
         "--unit", unit,
     ]
     if stage.get("status") != "passed":
@@ -2743,7 +2915,7 @@ def check_real_sample_child_evidence(
         str(SCRIPT_DIR / "check-rehydration-evidence.py"),
         str(child_root),
         "--tier", tier,
-        "--runtime", "glibc",
+        "--runtime", runtime,
         "--unit", unit,
         "--sanitized-real-sample",
         "--source-sha256", source_sha256,
@@ -3240,11 +3412,35 @@ def check_sample(
             bionic_policy=bionic_policy,
         )
     )
-    pilot_runtimes = {"gnu-bash": "glibc", "alpine-7zip": "musl", "nodejs": "bionic"}
-    if project_id in pilot_runtimes:
+    tracked_rows = protection_policy.get("pilotCandidates", {}) if isinstance(protection_policy, dict) else {}
+    tracked_row = tracked_rows.get(project_id) if isinstance(tracked_rows, dict) else None
+    protection_rows = protection_policy.get("projects", {}) if isinstance(protection_policy, dict) else {}
+    protection_row = protection_rows.get(project_id) if isinstance(protection_rows, dict) else None
+    if isinstance(tracked_row, dict) and tracked_row.get("runtime") == "glibc":
+        try:
+            inventory_report = read_json(sample_root / "function-protection" / "inventory.json", f"{project_id}/function-protection/inventory.json")
+        except EvidenceError:
+            inventory_report = None
+        try:
+            function_report_for_tranche = read_json(sample_root / "function-protection" / "report.json", f"{project_id}/function-protection/report.json")
+        except EvidenceError:
+            function_report_for_tranche = None
+        errors.extend(check_glibc_tranche_function_report(
+            project_id,
+            protection_row if isinstance(protection_row, dict) else None,
+            inventory_report if isinstance(inventory_report, dict) else None,
+            function_report_for_tranche if isinstance(function_report_for_tranche, dict) else None,
+        ))
+    if tracked_row is not None:
         expected_runtime = project.get("target", {}).get("runtime") if isinstance(project.get("target"), dict) else None
-        if expected_runtime != pilot_runtimes[project_id]:
-            errors.append(f"{project_id}: registry runtime does not match the measured pilot row")
+        errors.extend(check_glibc_tranche_environment(
+            project_id,
+            tracked_row.get("runtime") if isinstance(tracked_row, dict) else None,
+            result,
+            closure_record if isinstance(closure_record, dict) else None,
+        ))
+        if not isinstance(tracked_row, dict) or expected_runtime != tracked_row.get("runtime"):
+            errors.append(f"{project_id}: registry runtime does not match the measured protection row")
         else:
             protected_root = (
                 root.parent.parent / "protected-image" / tier / expected_runtime
@@ -3258,7 +3454,16 @@ def check_sample(
                 expected_runtime=expected_runtime,
                 expected_source_sha256=source_hash_from_file or None,
             ))
-    if project_id == "gnu-bash":
+    selection_policy = (
+        protection_policy.get("projects", {}).get(project_id, {})
+        if isinstance(protection_policy, dict) and isinstance(protection_policy.get("projects"), dict)
+        else {}
+    )
+    tracked_runtime = tracked_row.get("runtime") if isinstance(tracked_row, dict) else None
+    if (
+        project_id == "gnu-bash"
+        or (tracked_runtime == "glibc" and selection_policy.get("selectionStatus", "selected") == "selected")
+    ):
         function_report_path = sample_root / "function-protection" / "report.json"
         try:
             function_report = read_json(function_report_path, f"{project_id}/function-protection/report.json")
@@ -3272,6 +3477,7 @@ def check_sample(
                     root.parent.parent,
                     project_id=project_id,
                     tier=tier,
+                    runtime=tracked_runtime if isinstance(tracked_runtime, str) else "glibc",
                     source_sha256=source_hash_from_file or "",
                     end_to_end=end_to_end,
                 ))
@@ -3632,6 +3838,7 @@ def main() -> int:
         check_sanitization_postcondition(root)
         ensure_tree_is_text(root)
         errors: list[str] = []
+        errors.extend(check_uploaded_payload_budget(root.parent.parent))
         project_ids = {project.get("projectId") for project in projects}
         for project in projects:
             errors.extend(check_sample(project, arguments.tier, root, closures, protection_policy))
@@ -3648,7 +3855,10 @@ def main() -> int:
             )
             errors.extend(protection_aggregate_errors)
             if aggregate.get("functionProtection") != expected_protection:
-                errors.append("aggregate.json functionProtection does not match the four pilot child reports")
+                tracked_count = len(protection_policy.get("pilotCandidates", {}))
+                errors.append(
+                    f"aggregate.json functionProtection does not match the {tracked_count} tracked child reports"
+                )
             if aggregate.get("tier") != arguments.tier:
                 errors.append("aggregate.json tier does not match requested tier")
             required_count = len(projects)
