@@ -134,6 +134,14 @@ REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+NODEJS_BIONIC_CANDIDATE_FAILURE = {
+    "classification": "PassUnsupported",
+    "diagnostic": {
+        "code": "AddressUnmapped",
+        "message": "Function 'main' has a branch target outside its symbol range.",
+        "offset": 37810052,
+    },
+}
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
     "urprotect.protect",
     "urprotect.protect-image",
@@ -401,6 +409,12 @@ def check_real_sample_protection_end_to_end(
                         or offset > 0xFFFFFFFFFFFFFFFF
                     ):
                         errors.append(f"{label} producer outcome diagnostic offset is invalid")
+
+    if expected_project_id == "nodejs" and status == "rejected" and first_failure_stage == "candidate":
+        if producer_outcome != NODEJS_BIONIC_CANDIDATE_FAILURE:
+            errors.append(
+                f"{label} Bionic Node.js candidate failure differs from the reviewed producer outcome"
+            )
 
     source_stage = stage_values.get("original-input", {})
     if source_stage.get("status") == "passed" and source_stage.get("sourceSha256") != expected_source_sha256:

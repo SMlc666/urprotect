@@ -179,6 +179,13 @@ Round 9 local checkpoint (2026-12-05; cost publication wired, awaiting hosted va
 - CNB ARM64 verification of checkpoint `a0a2497` passed locked restore, Release solution build (0 warnings/errors), `test_real_sample_protection_e2e.py`, `test_real_sample_protection_evidence.py`, `test_real_sample_manifest.py`, `test_real_sample_evidence.py` (all exit 0), and both registry/policy validators. This was code/test verification only; no Bionic or musl behavior was relabeled from CNB as a hosted result.
 - No full PR matrix has executed from this unpushed task branch. Actual Slice 3 row costs, per-tier job wall time, and upload-payload total remain unpublished until hosted CI. Numeric row-runtime, row-byte, and aggregate-byte budgets remain **open**; Slice 3 acceptance remains open.
 
+Round 10 review fix (2026-12-05; exact Bionic producer failure is independently gated):
+
+- Independent review reproduced that a checksum-refreshed Node.js end-to-end report could replace the measured producer result with `InvalidInput` / `DifferentFailure` / offset `7` and still pass the shared evidence projection checker.
+- Added a regression that reproduced the acceptance before the checker change, then pinned the candidate-stage Bionic Node.js rejection to the exact reviewed `PassUnsupported` / `AddressUnmapped` diagnostic, message, and offset `37810052` (`0x240ef84`). A changed or missing result now fails the independent gate; the row remains open and receives no transformed-function credit.
+- Verification after the change: `test_real_sample_protection_evidence.py` 31/31; `test_real_sample_evidence.py` 45/45; Python compilation and `git diff --check` passed. The regression was observed failing before the checker change and passing afterward. This is local gate verification only, not a hosted runtime observation.
+- No pilot row, per-tier job wall time, or uploaded-evidence total was added. Numeric row-runtime, row-byte, and aggregate-byte budgets remain **open**; all Slice 3 acceptance checkboxes remain open pending hosted CI.
+
 ### Slice 4 — Expand to all 100 registered projects in runtime tranches
 
 **Files:** fixtures/real-samples/protection-policy.json; scripts/run-real-sample-matrix.sh; scripts/check-real-sample-evidence.py; scripts/render-real-sample-report.py; focused real-sample evidence tests; .github/workflows/ci.yml; docs/engineering/specs/backend/quality-guidelines.md.

@@ -655,6 +655,27 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         )
         self.assertEqual([], errors)
 
+        record["producerOutcome"] = {
+            "classification": "InvalidInput",
+            "diagnostic": {
+                "code": "DifferentFailure",
+                "message": "A different sanitized producer failure.",
+                "offset": 7,
+            },
+        }
+        errors = GATE.check_real_sample_protection_end_to_end(
+            record,
+            expected_project_id="nodejs",
+            expected_tier="pr",
+            expected_runtime="bionic",
+            expected_source_sha256=record["sourceSha256"],
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_runtime_lock_sha256=lock_sha256,
+            expected_runtime_loader_path="/system/bin/linker64",
+            function=function,
+        )
+        self.assertTrue(any("Bionic Node.js candidate failure" in error for error in errors), errors)
+
         record["runtimeIdentity"]["lockSha256"] = "f" * 64
         errors = GATE.check_real_sample_protection_end_to_end(
             record,
