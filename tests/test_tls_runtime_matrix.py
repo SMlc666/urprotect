@@ -41,6 +41,43 @@ def load_matrix_checker():
     return module
 
 
+def build_closed_outer_evidence_rows(checker, root: Path, row_ids: tuple[str, ...]):
+    """Create closed synthetic outer rows with cross-row-equal consumed inputs."""
+    artifact_names = checker.OUTER_ACCEPTED_ARTIFACT_NAMES
+    rows = {}
+    evidence_paths = {}
+    for row_id in row_ids:
+        row_root = root / row_id
+        row_root.mkdir()
+        for name in artifact_names:
+            if name.endswith(".stdout"):
+                content = b"TLS:43\n"
+            elif name == "pt-tls-template.bin":
+                content = b"shared PT_TLS template\n"
+            else:
+                content = f"{row_id}:{name}\n".encode()
+            (row_root / name).write_bytes(content)
+        nested_manifest = row_root / "children/protected/real-sample.protected/SHA256SUMS"
+        nested_manifest.parent.mkdir(parents=True)
+        nested_manifest.write_text("nested manifest\n")
+        manifest_entries = []
+        for path in sorted(path for path in row_root.rglob("*") if path.is_file()):
+            if path == row_root / "SHA256SUMS":
+                continue
+            manifest_entries.append(
+                f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(row_root).as_posix()}"
+            )
+        (row_root / "SHA256SUMS").write_text("\n".join(manifest_entries) + "\n")
+        rows[row_id] = {
+            "rowId": row_id,
+            "ptTls": {"templatePath": f"{row_id}/pt-tls-template.bin"},
+        }
+        evidence_paths[row_id] = [
+            root / row_id / name for name in artifact_names
+        ] + [root / row_id / "SHA256SUMS", nested_manifest]
+    return rows, evidence_paths
+
+
 class TlsRuntimeMatrixContractTests(unittest.TestCase):
     def test_producer_and_checker_enumerate_exact_registry_products(self) -> None:
         registry = json.loads(REGISTRY.read_text(encoding="utf-8"))
@@ -745,29 +782,7 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
         )
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            rows = {}
-            evidence_paths = {}
-            for row_id in row_ids:
-                row_root = root / row_id
-                row_root.mkdir()
-                for name in checker.OUTER_ACCEPTED_ARTIFACT_NAMES:
-                    content = b"TLS:43\n" if name.endswith(".stdout") else f"{row_id}:{name}\n".encode()
-                    (row_root / name).write_bytes(content)
-                nested_manifest = row_root / "children/protected/real-sample.protected/SHA256SUMS"
-                nested_manifest.parent.mkdir(parents=True)
-                nested_manifest.write_text("nested manifest\n")
-                manifest_entries = []
-                for path in sorted(path for path in row_root.rglob("*") if path.is_file()):
-                    if path == row_root / "SHA256SUMS":
-                        continue
-                    manifest_entries.append(
-                        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.relative_to(row_root).as_posix()}"
-                    )
-                (row_root / "SHA256SUMS").write_text("\n".join(manifest_entries) + "\n")
-                rows[row_id] = {"rowId": row_id}
-                evidence_paths[row_id] = [
-                    root / row_id / name for name in checker.OUTER_ACCEPTED_ARTIFACT_NAMES
-                ] + [root / row_id / "SHA256SUMS", nested_manifest]
+            rows, evidence_paths = build_closed_outer_evidence_rows(checker, root, row_ids)
 
             genuine = checker.check_outer_accepted_evidence_paths(
                 root, rows[row_ids[0]], evidence_paths[row_ids[0]],
@@ -790,6 +805,28 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 "consumed outer artifact outer-target.stdout has 2 copies",
             ):
                 checker.check_outer_accepted_evidence_paths(root, rows[row_ids[0]], duplicate)
+
+
+    def test_outer_pt_tls_template_path_must_be_row_local(self) -> None:
+        checker = load_matrix_checker()
+        row_ids = (
+            "local-exec.outer-execveat.glibc.current-thread",
+            "initial-exec.outer-execveat.glibc.current-thread",
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            rows, evidence_paths = build_closed_outer_evidence_rows(checker, root, row_ids)
+            first_template = root / rows[row_ids[0]]["ptTls"]["templatePath"]
+            second_template = root / row_ids[1] / "pt-tls-template.bin"
+            self.assertEqual(first_template.read_bytes(), second_template.read_bytes())
+            self.assertEqual(hashlib.sha256(first_template.read_bytes()).digest(), hashlib.sha256(second_template.read_bytes()).digest())
+            genuine = checker.check_outer_accepted_evidence_paths(root, rows[row_ids[0]], evidence_paths[row_ids[0]])
+            self.assertEqual(genuine["pt-tls-template.bin"], first_template)
+
+            forged = copy.deepcopy(rows[row_ids[0]])
+            forged["ptTls"]["templatePath"] = f"{row_ids[1]}/pt-tls-template.bin"
+            with self.assertRaisesRegex(SystemExit, "ptTls.templatePath is not bound to its row-local path"):
+                checker.check_outer_accepted_evidence_paths(root, forged, evidence_paths[row_ids[0]])
 
     def test_protection_tls_ci_installs_bubblewrap_before_the_outer_matrix(self) -> None:
         workflow = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -1392,9 +1429,18 @@ class TlsRuntimeMatrixContractTests(unittest.TestCase):
                 mock.patch.object(checker, "digest", return_value=row["sourceSha256"]),
             ):
                 checker.check_row(root, row, expected, runtime_identity, registry)
+                other_row_id = "initial-exec.outer-execveat.glibc.current-thread"
+                other_template = root / other_row_id / "pt-tls-template.bin"
+                other_template.parent.mkdir(parents=True, exist_ok=True)
+                other_template.write_bytes((root / f"{row_id}/pt-tls-template.bin").read_bytes())
+                forged_row = copy.deepcopy(row)
+                forged_row["ptTls"]["templatePath"] = f"{other_row_id}/pt-tls-template.bin"
+                with self.assertRaisesRegex(SystemExit, "ptTls.templatePath is not bound to its row-local path"):
+                    checker.check_row(root, forged_row, expected, runtime_identity, registry)
 
             for name in ("outer-behavior-comparison.json", "outer-behavioral-oracle.json", "outer-target-isolation.json"):
                 self.assertEqual(root / f"{row_id}/{name}", received[name])
+            self.assertEqual(root / f"{row_id}/pt-tls-template.bin", received["pt-tls-template.bin"])
 
     def test_outer_environment_unavailability_is_exact_and_remains_open(self) -> None:
         checker = load_matrix_checker()

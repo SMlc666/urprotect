@@ -968,6 +968,13 @@ def check_outer_accepted_evidence_paths(
             fail(f"{row_id}: {name} is not bound to its row-local path")
         selected[name] = matches[0]
 
+    pt_tls = row.get("ptTls")
+    if (
+        not isinstance(pt_tls, dict)
+        or pt_tls.get("templatePath") != f"{row_id}/pt-tls-template.bin"
+    ):
+        fail(f"{row_id}: ptTls.templatePath is not bound to its row-local path")
+
     row_manifest_relative = f"{row_id}/SHA256SUMS"
     row_manifests = [
         path for path in evidence_paths
@@ -1025,7 +1032,7 @@ def check_outer_behavioral_oracle(
         fail(f"{row_id}: outer source/protected artifact hash mismatch")
     if digest(by_name["native-image.bin"]) != row["nativeSha256"]:
         fail(f"{row_id}: outer native image hash mismatch")
-    _outer_tls_template(source, safe_path(root, row["ptTls"]["templatePath"], f"{row_id}.ptTls.templatePath"), row)
+    _outer_tls_template(source, by_name["pt-tls-template.bin"], row)
 
     relocation_names = {
         "local-exec": "R_AARCH64_TLSLE_",
@@ -1510,6 +1517,13 @@ def check_row(
     for field in ("protectedSha256", "nativeSha256"):
         if row[field] is not None and (not isinstance(row[field], str) or not DIGEST.fullmatch(row[field])):
             fail(f"{row_id}: {field} is not null or a digest")
+    if row["result"] == "accepted-and-runs" and profile == "outer-execveat":
+        pt_tls = row.get("ptTls")
+        if (
+            not isinstance(pt_tls, dict)
+            or pt_tls.get("templatePath") != f"{row_id}/pt-tls-template.bin"
+        ):
+            fail(f"{row_id}: ptTls.templatePath is not bound to its row-local path")
     check_pt_tls(root, row["ptTls"], row_id)
     for field in ("perThread", "zeroFill"):
         if row[field] not in {"observed", "not-run", "not-applicable"}:
