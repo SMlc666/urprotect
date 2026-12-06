@@ -372,28 +372,31 @@ bounded `readelf`/UrProtect report, compares ELF64/little-endian/AArch64/ET_DYN
 identity and interpreter against the registry policy, and removes raw inputs
 on exit. It never uploads the downloaded archive, ELF, or runtime rootfs.
 
-Function-protection evidence now covers all 78 registry-declared glibc rows:
-31 have individually reviewed exact selectors and 47 are measured-ineligible
-because their complete bounded inventories contain no selectable function.
-Every row retains an explicit measured report; no function is selected
-automatically or through an all-functions selector. The existing Alpine 7zip
-and Node.js controls bring the cost summary to 80 tracked rows.
+The merged Slice 4a PR observation covered all 78 registry-declared glibc rows:
+31 had individually reviewed exact selectors and 47 were measured-ineligible.
+The Slice 4b branch now wires all 21 registry-declared musl rows into the
+tracked policy, for 100 tracked rows overall (78 glibc, 21 musl, 1 Bionic).
+CNB AArch64 inventory review selected only `alpine-fsarchiver` `dynsym:247`
+(`main`) and `alpine-dropbear` `dynsym:151` (`sha256_init`); the other 19 musl
+rows have explicit measured-ineligible records. All tracked rows retain an
+explicit report, and selectors remain exact and individually reviewed.
 
-The exact-head PR run #47556788568 (head `801b6eb`) measured all 80 tracked
-rows. Its independent gate passed all 100 registry projects and every layer;
-all 78 glibc reports passed, with no omitted inputs or environment-unavailable
-rows. The slowest glibc row was `mpv` at 15,085 ms and the largest glibc row
-evidence was Python at 7,956,186 bytes. The uncompressed upload payload was
-52,280,884 bytes across 2,744 files, and raw inputs were absent. Nightly and
-release evidence for Slice 4a is still pending.
+The exact-head PR run #47556788568 (head `801b6eb`) measured the then-current
+80 tracked rows. Its independent gate passed all 100 registry projects and
+every layer; all 78 glibc reports passed, with no omitted inputs or
+environment-unavailable rows. The slowest glibc row was `mpv` at 15,085 ms and
+the largest glibc row evidence was Python at 7,956,186 bytes. The uncompressed
+upload payload was 52,280,884 bytes across 2,744 files, and raw inputs were
+absent. This is the Slice 4a PR observation only; Slice 4b hosted execution is
+pending.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible
 uncompressed payload before upload and skips the artifact upload if it exceeds
-the tier ceiling. The CI summary lists all 80 tracked rows with row and tier
-budget status. Payload-byte limits count retained file contents, not the
-compressed artifact size.
+the tier ceiling. The 100-row Slice 4b summary lists every tracked row with row
+and tier budget status. Payload-byte limits count retained file contents, not
+the compressed artifact size.
 
 The result gate distinguishes static validation from execution: static success
 is `validated` (the sample process did not run), while execution success is

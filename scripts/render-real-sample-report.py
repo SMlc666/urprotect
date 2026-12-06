@@ -573,6 +573,8 @@ def finalize_function_protection_roots(
     records: list[dict[str, Any]] = []
     project_policies = as_mapping(policy.get("projects"))
     glibc_count = 0
+    musl_count = 0
+    bionic_count = 0
     for project_id in sorted(tracked_rows):
         project = project_by_id.get(project_id)
         if not isinstance(project, dict):
@@ -597,6 +599,10 @@ def finalize_function_protection_roots(
             raise ReportError(f"{project_id}: tracked archive digest is invalid")
         if runtime == "glibc":
             glibc_count += 1
+        elif runtime == "musl":
+            musl_count += 1
+        elif runtime == "bionic":
+            bionic_count += 1
 
         protection_root = sample_root / "function-protection"
         report_path = protection_root / "report.json"
@@ -708,9 +714,11 @@ def finalize_function_protection_roots(
             "rootSha256": root_sha256,
         })
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "trackedProjectCount": len(tracked_rows),
         "glibcProjectCount": glibc_count,
+        "muslProjectCount": musl_count,
+        "bionicProjectCount": bionic_count,
         "observedProjectCount": len(records),
         "records": records,
     }
@@ -748,7 +756,9 @@ def markdown_report(aggregate: dict[str, Any]) -> str:
         lines.extend([
             "",
             f"## Function-protection tracked rows ({protection.get('trackedProjectCount', 'unknown')} tracked; "
-            f"{protection.get('glibcProjectCount', 'unknown')} glibc)",
+            f"{protection.get('glibcProjectCount', 'unknown')} glibc; "
+            f"{protection.get('muslProjectCount', 'unknown')} musl; "
+            f"{protection.get('bionicProjectCount', 'unknown')} Bionic)",
             "",
             "| Project | Selection | Unique functions | Eligible | Attempted | Candidate | Rejected | Validated passed | Validated failed | Transformed |",
             "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",

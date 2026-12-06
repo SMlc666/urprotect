@@ -885,7 +885,7 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             with self.subTest(selector=selector):
                 self.assertTrue(GATE.validate_protection_selectors([selector]))
 
-    def test_locked_policy_preserves_existing_selectors_and_records_the_glibc_tranche(self) -> None:
+    def test_locked_policy_preserves_existing_selectors_and_records_the_glibc_and_musl_tranches(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         POLICY_VALIDATOR.validate(policy)
         manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
@@ -894,7 +894,18 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             for row in manifest["corpus"]["projects"]
             if row["target"]["runtime"] == "glibc"
         }
-        self.assertEqual(glibc_ids | {"alpine-7zip", "nodejs"}, set(policy["projects"]))
+        self.assertEqual(
+            {row["projectId"] for row in manifest["corpus"]["projects"]},
+            set(policy["projects"]),
+        )
+        musl_ids = {
+            row["projectId"]
+            for row in manifest["corpus"]["projects"]
+            if row["target"]["runtime"] == "musl"
+        }
+        self.assertEqual(21, len(musl_ids))
+        self.assertEqual(2, sum(policy["projects"][project_id]["selectionStatus"] == "selected" for project_id in musl_ids))
+        self.assertEqual(19, sum(policy["projects"][project_id]["selectionStatus"] == "ineligible" for project_id in musl_ids))
         self.assertEqual(
             31,
             sum(
@@ -937,17 +948,18 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
         self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
+        self.assertEqual("dynsym:247", policy["projects"]["alpine-fsarchiver"]["selectors"][0])
+        self.assertEqual("dynsym:151", policy["projects"]["alpine-dropbear"]["selectors"][0])
 
-    def test_protection_policy_tracks_all_glibc_rows_and_existing_musl_bionic_pilots(self) -> None:
+    def test_protection_policy_tracks_all_glibc_musl_and_bionic_rows(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
         manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
-        glibc_ids = {
-            row["projectId"]
-            for row in manifest["corpus"]["projects"]
-            if row["target"]["runtime"] == "glibc"
-        }
-        expected = glibc_ids | {"alpine-7zip", "nodejs"}
+        expected = {row["projectId"] for row in manifest["corpus"]["projects"]}
+        glibc_ids = {row["projectId"] for row in manifest["corpus"]["projects"] if row["target"]["runtime"] == "glibc"}
+        musl_ids = {row["projectId"] for row in manifest["corpus"]["projects"] if row["target"]["runtime"] == "musl"}
         self.assertEqual(78, len(glibc_ids))
+        self.assertEqual(21, len(musl_ids))
+        self.assertEqual(100, len(expected))
         self.assertEqual(expected, set(policy["pilotCandidates"]))
         self.assertEqual(expected, set(policy["projects"]))
 
@@ -978,6 +990,28 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         alpine["reason"] = "The locked member has no defined, sized function symbols."
         alpine["ineligibleInventory"] = {"selectableFunctionCount": 0, "symbols": []}
         POLICY_VALIDATOR.validate(policy)
+
+    def test_selected_musl_row_requires_review_identity_to_match_its_exact_selector(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        row = policy["projects"]["alpine-7zip"]
+        row.pop("reason")
+        row.pop("ineligibleInventory")
+        row["selectionStatus"] = "selected"
+        row["selectors"] = ["dynsym:131"]
+        row["selectorReview"] = [{
+            "selector": "dynsym:131",
+            "identity": {
+                "table": "dynsym",
+                "index": 132,
+                "name": "_init",
+                "address": "0x5998",
+                "size": 4,
+            },
+            "reason": "Test-only incorrect musl selector identity.",
+        }]
+
+        with self.assertRaisesRegex(SystemExit, "review identity does not match its exact selector"):
+            POLICY_VALIDATOR.validate(policy)
 
     def test_project_policy_rejects_automatic_and_all_functions_selection(self) -> None:
         base = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
@@ -1384,9 +1418,11 @@ Symbol table '.dynsym' contains 3 entries:
             summary = RENDER.finalize_function_protection_roots(
                 manifest["corpus"]["projects"], artifact_root, policy, "pr"
             )
-            self.assertEqual(2, summary["schemaVersion"])
+            self.assertEqual(3, summary["schemaVersion"])
             self.assertEqual(len(policy["pilotCandidates"]), summary["trackedProjectCount"])
             self.assertEqual(78, summary["glibcProjectCount"])
+            self.assertEqual(21, summary["muslProjectCount"])
+            self.assertEqual(1, summary["bionicProjectCount"])
             self.assertNotIn("pilotProjectCount", summary)
             self.assertEqual(len(policy["pilotCandidates"]), summary["observedProjectCount"])
             project_by_id = {item["projectId"]: item for item in manifest["corpus"]["projects"]}

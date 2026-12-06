@@ -610,8 +610,9 @@ of sanitized evidence per row, plus 536,870,912 bytes of uncompressed visible
 evidence per tier. The row gate compares retained monotonic nanoseconds with
 the runtime ceiling and recounts sanitized regular files; either per-row
 overage fails the gate. CI totals the visible uncompressed payload before
-upload and skips the artifact upload if the tier ceiling is exceeded. The CI
-summary reports all 80 tracked rows and their row and tier budget status. A
+upload and skips the artifact upload if the tier ceiling is exceeded. With the
+Slice 4b policy, the CI summary reports all 100 tracked rows (78 glibc, 21
+musl, and 1 Bionic) and their row and tier budget status. A
 systematic overage requires renegotiating the budget with the user; CI must not
 raise a ceiling silently. The execution-policy details and current PR-tier
 observations are recorded in `fixtures/real-samples/README.md`.

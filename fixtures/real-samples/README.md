@@ -20,12 +20,18 @@ identity. The Alpine APK increment alone contributes 20 distinct musl
 projects.
 
 The Debian package-index SHA-256 is
-`2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`; the
-current signed Alpine v3.22/aarch64 APKINDEX SHA-256 is
-`1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`, retrieved from
-`https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`. This
-same Alpine index now anchors the selected APK source records and musl runtime
-resolver. The `alpine-libarchive` sample is locked to `libarchive-tools
+`2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`. The
+registry-observed Alpine source-index SHA-256 is
+`1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`; it
+continues to anchor the selected APK source records. The musl runtime resolver
+separately pins the signed Alpine v3.22/aarch64 APKINDEX bytes currently
+observed as SHA-256
+`58e5ad5492759c9df3f7830d5db2512989f42e4b53b2cd9bbceea67de7d57c16` on
+2026-12-06 from
+`https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`.
+Resolver index changes fail closed until the lock is reviewed; package
+archives and the declared sample APKs remain checked against their exact
+archive hashes. The `alpine-libarchive` sample is locked to `libarchive-tools
 3.8.11-r0` (APK SHA-256
 `30205685c656aedd914dd4fb2c4397c12b3cc7b6010a2a0142b064ca76adf270`);
 its extracted `usr/bin/bsdtar` identity is SHA-256
@@ -192,6 +198,15 @@ contained 52,280,884 uncompressed bytes across 2,744 files. Nightly and release
 Slice 4a evidence remains pending. Payload bytes count retained file contents,
 not the compressed artifact size.
 
+The Slice 4b policy extends the tracked set to all 100 registry rows: 78 glibc,
+21 musl, and 1 Bionic. CNB AArch64 verified all 21 musl source archives and
+members and reviewed their complete bounded symbol inventories. Only
+`alpine-fsarchiver` `dynsym:247` (`main`) and `alpine-dropbear` `dynsym:151`
+(`sha256_init`) have exact musl selectors; the remaining 19 have explicit
+measured-ineligible reports. Full musl row execution, runtime/evidence costs,
+and PR/nightly/release hosted evidence are pending; the historical 80-row PR
+run above is not musl tranche evidence.
+
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
 `fixtures/real-samples/baseline-aggregate.md`. It is generated without network
@@ -231,7 +246,7 @@ nanosecond interval directly with the runtime ceiling and independently
 recounts sanitized regular-file bytes. Either per-row overage fails the gate.
 Before upload, CI totals the visible uncompressed evidence payload and skips
 the artifact upload when it exceeds the tier ceiling. The CI summary lists all
-80 tracked rows and their row and tier budget status. If a Slice 4a row
+100 tracked rows and their row and tier budget status. If a Slice 4 row
 systematically exceeds a ratified limit, that limit must be renegotiated with
 the user; it is never raised silently.
 

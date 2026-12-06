@@ -215,6 +215,48 @@ class RealSampleMeasurementTests(unittest.TestCase):
         self.assertTrue(any("runtime closure must not be environment-unavailable" in error for error in errors), errors)
         self.assertEqual([], bionic_errors)
 
+    def test_musl_tranche_rejects_environment_unavailable_layers_and_closures(self) -> None:
+        result = {"layers": {"outerWrapper": {"actual": "environment-unavailable"}}}
+        closure = {"status": "environment-unavailable"}
+
+        errors = GATE.check_musl_tranche_environment("alpine-dropbear", "musl", result, closure)
+
+        self.assertTrue(any("outerWrapper layer must not be environment-unavailable" in error for error in errors), errors)
+        self.assertTrue(any("runtime closure must not be environment-unavailable" in error for error in errors), errors)
+
+    def test_musl_tranche_rejects_selected_rows_without_terminal_function_outcomes(self) -> None:
+        identity = {
+            "table": "dynsym",
+            "index": 151,
+            "name": "sha256_init",
+            "address": "0x2169c",
+            "size": 124,
+        }
+        errors = GATE.check_musl_tranche_function_report(
+            "alpine-dropbear",
+            {
+                "selectionStatus": "selected",
+                "selectors": ["dynsym:151"],
+                "selectorReview": [{
+                    "selector": "dynsym:151",
+                    "identity": identity,
+                    "reason": "Reviewed locked Dropbear symbol.",
+                }],
+            },
+            {"status": "complete", "symbols": [identity]},
+            {
+                "selection": {
+                    "status": "selected",
+                    "resolutions": [{"selector": "dynsym:151", "matches": [identity]}],
+                },
+                "candidateRunStatus": "completed",
+                "functions": [],
+                "endToEnd": {"status": "rejected"},
+            },
+        )
+
+        self.assertTrue(any("selected musl row has no terminal function outcome" in error for error in errors), errors)
+
     def test_glibc_tranche_rejects_blocked_selected_or_ineligible_inventories(self) -> None:
         selected_errors = GATE.check_glibc_tranche_function_report(
             "caddy",

@@ -1045,7 +1045,7 @@ PYAPK
   if [[ "${expected_baseline}" != not-applicable || "${expected_outer}" != not-applicable ]]; then
     needs_runtime_oracle=true
   fi
-  if [[ "${row_protection_status}" == selected && "${runtime}" == "glibc" ]]; then
+  if [[ "${row_protection_status}" == selected && ( "${runtime}" == "glibc" || "${runtime}" == "musl" ) ]]; then
     needs_runtime_oracle=true
   fi
   if [[ "${needs_runtime_oracle}" == false ]]; then
@@ -1105,7 +1105,7 @@ PYAPK
     write_runtime_closure_record "${sample_root}" "${id}" "${runtime}" "${loader}" environment-unavailable "${artifact_sha}" "${runtime_artifact_sha}" "${closure_reason}"
   fi
   local protection_e2e_status=0
-  if [[ "${row_protection_status}" == selected && "${runtime}" == "glibc" ]]; then
+  if [[ "${row_protection_status}" == selected && ( "${runtime}" == "glibc" || "${runtime}" == "musl" ) ]]; then
     mkdir -p "${runtime_root}"
     if python3 "${repo_root}/scripts/run-real-sample-protection-e2e.py" \
         --repo-root "${repo_root}" --manifest "${manifest}" \
