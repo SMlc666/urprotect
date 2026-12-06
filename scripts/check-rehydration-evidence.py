@@ -90,6 +90,80 @@ def fail(message: str) -> None:
     raise SystemExit(message)
 
 
+SYNTHETIC_NATIVE_HANDOFF_V1_FIELDS = frozenset({
+    "schemaVersion",
+    "stage",
+    "status",
+    "helperStatus",
+    "helperExitCode",
+    "nativeImageSha256",
+    "rehydrationRecordSha256",
+    "loaderId",
+    "memfdCreated",
+    "fchmodStatus",
+    "fsyncStatus",
+    "sealsSupported",
+    "sealsApplied",
+    "execveatInvoked",
+    "execveatStatus",
+    "targetStatus",
+    "targetSignal",
+    "stdoutBytes",
+    "stderrBytes",
+    "stdoutTruncated",
+    "stderrTruncated",
+    "targetDurationNanoseconds",
+    "maxRssBytes",
+    "firstFailureStage",
+    "diagnostic",
+})
+
+
+def check_synthetic_native_handoff_v1(
+    record: dict[str, Any],
+    *,
+    expected_diagnostic: str | None = None,
+) -> None:
+    """Reject syscall/helper claims from a schema-v1 synthetic handoff record."""
+    expected_unknowns = {
+        "stage": "native-handoff",
+        "status": "failed",
+        "helperStatus": "not-observed",
+        "helperExitCode": None,
+        "nativeImageSha256": None,
+        "loaderId": None,
+        "memfdCreated": None,
+        "fchmodStatus": "not-observed",
+        "fsyncStatus": "not-observed",
+        "sealsSupported": None,
+        "sealsApplied": None,
+        "execveatInvoked": None,
+        "execveatStatus": "not-observed",
+        "targetStatus": None,
+        "targetSignal": None,
+        "stdoutBytes": None,
+        "stderrBytes": None,
+        "stdoutTruncated": None,
+        "stderrTruncated": None,
+        "targetDurationNanoseconds": None,
+        "maxRssBytes": None,
+        "firstFailureStage": "native-handoff",
+    }
+    if (
+        type(record.get("schemaVersion")) is not int
+        or record.get("schemaVersion") != 1
+        or set(record) != SYNTHETIC_NATIVE_HANDOFF_V1_FIELDS
+        or any(record.get(field) != value for field, value in expected_unknowns.items())
+    ):
+        fail("synthetic handoff record claims unobserved helper or syscall outcomes")
+    require_digest(record.get("rehydrationRecordSha256"), "synthetic handoff rehydration record SHA-256")
+    diagnostic = record.get("diagnostic")
+    if not isinstance(diagnostic, str) or len(diagnostic.encode("utf-8")) > 256:
+        fail("synthetic handoff record diagnostic is malformed")
+    if expected_diagnostic is not None and diagnostic != expected_diagnostic:
+        fail("synthetic handoff record claims unobserved helper or syscall outcomes")
+
+
 def _file_limit(relative: str) -> int:
     name = PureWindowsPath(relative).name
     if name == "SHA256SUMS":
@@ -744,14 +818,8 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
         fail("handoff process diagnostic summary is not derived from sanitized output")
 
     handoff = read_json(require_file(root, "handoff.json"))
-    if handoff.get("schemaVersion") == 1 and handoff.get("helperStatus") == "not-observed":
-        if (
-            handoff.get("diagnostic") != expected_summary
-            or handoff.get("memfdCreated") is not None
-            or handoff.get("execveatInvoked") is not None
-            or handoff.get("execveatStatus") != "not-observed"
-        ):
-            fail("synthetic handoff record claims unobserved helper or syscall outcomes")
+    if handoff.get("schemaVersion") == 1 and handoff.get("stage") == "native-handoff":
+        check_synthetic_native_handoff_v1(handoff, expected_diagnostic=expected_summary)
 
 
 def check_isolation_mode_records(
@@ -1401,6 +1469,8 @@ def check_handoff(
         fail("native handoff record schema or stage is unsupported")
     if record.get("status") not in {"passed", "failed", "not-run"}:
         fail("native handoff record status is unsupported")
+    if handoff_schema == 1 and record.get("helperStatus") == "not-observed":
+        check_synthetic_native_handoff_v1(record)
     if handoff_schema in {2, 3}:
         for field in ("memfdCreateInvoked", "memfdExecFlagRequested", "legacyMemfdFallback", "memfdCreated", "execveatInvoked"):
             if type(record.get(field)) is not bool:

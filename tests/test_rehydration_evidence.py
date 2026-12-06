@@ -62,6 +62,36 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def synthetic_unobserved_native_handoff(diagnostic: str, rehydration_sha256: str = "a" * 64) -> dict[str, object]:
+    return {
+        "schemaVersion": 1,
+        "stage": "native-handoff",
+        "status": "failed",
+        "helperStatus": "not-observed",
+        "helperExitCode": None,
+        "nativeImageSha256": None,
+        "rehydrationRecordSha256": rehydration_sha256,
+        "loaderId": None,
+        "memfdCreated": None,
+        "fchmodStatus": "not-observed",
+        "fsyncStatus": "not-observed",
+        "sealsSupported": None,
+        "sealsApplied": None,
+        "execveatInvoked": None,
+        "execveatStatus": "not-observed",
+        "targetStatus": None,
+        "targetSignal": None,
+        "stdoutBytes": None,
+        "stderrBytes": None,
+        "stdoutTruncated": None,
+        "stderrTruncated": None,
+        "targetDurationNanoseconds": None,
+        "maxRssBytes": None,
+        "firstFailureStage": "native-handoff",
+        "diagnostic": diagnostic,
+    }
+
+
 ROOTLESS_MODE_SELECTION = {
     "requestedMode": "auto",
     "mode": "rootless",
@@ -1245,18 +1275,7 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                     isolation_stderr,
                 )
             assert process_diagnostic is not None
-            _write_json(root / "handoff.json", {
-                "schemaVersion": 1,
-                "stage": "native-handoff",
-                "status": "failed",
-                "firstFailureStage": "native-handoff",
-                "helperStatus": "not-observed",
-                "helperExitCode": None,
-                "memfdCreated": None,
-                "execveatInvoked": None,
-                "execveatStatus": "not-observed",
-                "diagnostic": process_diagnostic["summary"],
-            })
+            _write_json(root / "handoff.json", synthetic_unobserved_native_handoff(process_diagnostic["summary"]))
 
             # The v1 baseline summary and its v2 helper result agree. The
             # nonzero handoff process also has bounded sanitized diagnostics.
@@ -1653,19 +1672,64 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             )
             self.assertNotIn("/tmp/urprotect-evidence/private", json.dumps(record))
             self.assertFalse((root / "handoff-isolation.stderr").exists())
-            _write_json(root / "handoff.json", {
-                "schemaVersion": 1,
-                "stage": "native-handoff",
-                "status": "failed",
-                "firstFailureStage": "native-handoff",
-                "helperStatus": "not-observed",
-                "helperExitCode": None,
-                "memfdCreated": None,
-                "execveatInvoked": None,
-                "execveatStatus": "not-observed",
-                "diagnostic": record["summary"],
-            })
+            rehydration = {"schemaVersion": 1, "stage": "rehydration", "status": "failed"}
+            _write_json(root / "rehydration.json", rehydration)
+            rehydration_sha256 = _sha((root / "rehydration.json").read_bytes())
+            handoff = synthetic_unobserved_native_handoff(record["summary"], rehydration_sha256)
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
             REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+            checked_handoff, checked_native_hash = REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root, rehydration, None, "glibc", False,
+            )
+            self.assertEqual(handoff, checked_handoff)
+            self.assertIsNone(checked_native_hash)
+
+            incomplete_handoff = synthetic_unobserved_native_handoff(record["summary"], rehydration_sha256)
+            incomplete_handoff.pop("sealsApplied")
+            _write_json(handoff_path, incomplete_handoff)
+            with self.assertRaisesRegex(SystemExit, "synthetic handoff record claims unobserved helper or syscall outcomes"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+            with self.assertRaisesRegex(SystemExit, "synthetic handoff record claims unobserved helper or syscall outcomes"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(root, rehydration, None, "glibc", False)
+
+            syscall_claims = (
+                ("memfdCreated", True),
+                ("memfdCreated", False),
+                ("fchmodStatus", "passed"),
+                ("fsyncStatus", "passed"),
+                ("sealsSupported", True),
+                ("sealsApplied", True),
+                ("sealsApplied", False),
+                ("execveatInvoked", True),
+                ("execveatInvoked", False),
+                ("execveatStatus", "passed"),
+                ("targetStatus", 0),
+                ("targetSignal", 9),
+                ("stdoutBytes", 0),
+                ("stdoutTruncated", False),
+                ("memfdCreateInvoked", True),
+                ("memfdCreateErrno", 0),
+                ("memfdExecFlagRequested", True),
+                ("legacyMemfdFallback", False),
+                ("memfdNoexecScope", 0),
+                ("execveatErrno", 0),
+                ("execveatFallbackInvoked", True),
+                ("execveatFallbackStatus", "passed"),
+                ("execveatFallbackErrno", 0),
+                ("execveatFallbackPath", "/proc/self/fd/7"),
+            )
+            for field, claimed_value in syscall_claims:
+                with self.subTest(field=field):
+                    claimed_handoff = synthetic_unobserved_native_handoff(record["summary"], rehydration_sha256)
+                    claimed_handoff[field] = claimed_value
+                    _write_json(handoff_path, claimed_handoff)
+                    with self.assertRaisesRegex(SystemExit, "synthetic handoff record claims unobserved helper or syscall outcomes"):
+                        REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+                    with self.assertRaisesRegex(SystemExit, "synthetic handoff record claims unobserved helper or syscall outcomes"):
+                        REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                            root, rehydration, None, "glibc", False,
+                        )
 
             record["sanitizedStderr"] = "tampered diagnostic\n"
             _write_json(root / "handoff-process-diagnostic.json", record)
