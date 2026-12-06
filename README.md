@@ -377,7 +377,7 @@ on exit. It never uploads the downloaded archive, ELF, or runtime rootfs.
 
 The merged Slice 4a PR observation covered all 78 registry-declared glibc rows:
 31 had individually reviewed exact selectors and 47 were measured-ineligible.
-The Slice 4b branch now wires all 21 registry-declared musl rows into the
+The merged Slice 4b tranche wires all 21 registry-declared musl rows into the
 tracked policy, for 100 tracked rows overall (78 glibc, 21 musl, 1 Bionic).
 CNB AArch64 inventory review selected only `alpine-fsarchiver` `dynsym:247`
 (`main`) and `alpine-dropbear` `dynsym:151` (`sha256_init`); the other 19 musl
@@ -388,6 +388,16 @@ The ineligible musl inventories show 16 projects with only `_init`/`_fini`,
 lifecycle and generic C++ support routines, and `alpine-zstd` with lifecycle,
 trace-hook, and thread-pool helpers but no application entry point or core
 compression/decompression function.
+
+Slice 4c wires the one Bionic row, `nodejs`, with the frozen selector
+`dynsym:20826` reviewed as `main`. Its retained terminal end-to-end outcome is
+`PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no candidate was
+generated and no function was transformed. The Bionic tranche gate rejects
+environment-unavailable runtime-closure, baseline or outer-wrapper layer, and
+row-measurement evidence. The exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
+passed the Bionic report as part of all 100 project reports, with zero omitted
+inputs and zero environment-unavailable rows. This is PR-tier evidence only;
+nightly and release remain pending, and the Bionic lock remains unqualified.
 
 The exact-head Slice 4a PR run #47556788568 (head `801b6eb`) measured the
 then-current 80 tracked rows. Its independent gate passed all 100 registry projects and
@@ -413,11 +423,25 @@ rejections; neither generated a candidate or transformed function. This
 records the PR tier only. Nightly and release must pass independently before
 the three-tier acceptance boxes can close.
 
+The exact-head Slice 4c PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
+(head `fd0f08f`) independently passed all 100 project reports and layers,
+including the one Bionic `nodejs` report. The complete inventory resolved
+`dynsym:20826` to `main` (`0x240ef80`, size 8), and the terminal report retained
+`PassUnsupported` / `AddressUnmapped` at offset 37,810,052 with
+`candidateGenerated=false` and zero transformed functions. Bionic baseline and
+outer-wrapper both recorded `accepted-and-runs`. The exact runtime interval was
+29,892,725,629 ns (29,892 ms in the summary), and sanitized row evidence was
+9,961,975 bytes. The tier upload contained 52,429,220 uncompressed bytes across
+2,830 files. The independent replay verified all checksum roots and raw-input
+absence; all row and tier costs were within their ratified budgets. This is
+PR-tier evidence only: nightly and release remain pending, and the Bionic lock
+remains `not-established`/unqualified.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible
 uncompressed payload before upload and skips the artifact upload if it exceeds
-the tier ceiling. The 100-row Slice 4b summary lists every tracked row with row
+the tier ceiling. The 100-row Slice 4 summary lists every tracked row with row
 and tier budget status. Payload-byte limits count retained file contents, not
 the compressed artifact size.
 

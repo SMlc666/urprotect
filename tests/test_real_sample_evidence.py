@@ -55,7 +55,7 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
     runtime_closure_sha256 = hashlib.sha256((project_root / "runtime-closure.json").read_bytes()).hexdigest()
     runtime = project["target"]["runtime"]
     selection_policy = project_policy.get("selectionStatus", "selected")
-    selected_runtime = runtime in {"glibc", "musl"} and selection_policy == "selected"
+    selected_runtime = runtime in {"glibc", "musl", "bionic"} and selection_policy == "selected"
     measured_ineligible = selection_policy == "ineligible"
     if selected_runtime:
         symbols = [item["identity"] for item in project_policy.get("selectorReview", [])]
@@ -72,10 +72,18 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
             ],
             "firstFailure": None,
         }
-        diagnostic = {
-            "code": "TestCandidateFailure",
-            "message": "Synthetic candidate failure for checker fixture.",
-        }
+        diagnostic = (
+            {
+                "code": "AddressUnmapped",
+                "message": "Function 'main' has a branch target outside its symbol range.",
+                "offset": 37810052,
+            }
+            if runtime == "bionic"
+            else {
+                "code": "TestCandidateFailure",
+                "message": "Synthetic candidate failure for checker fixture.",
+            }
+        )
         replay = {
             "commandId": "urprotect.protect",
             "argvTemplate": ["urprotect", "protect"],
@@ -126,6 +134,8 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
                 {"name": "byte-dependent-source-checks", "status": "not-run"},
             ],
         }
+        if runtime == "bionic":
+            end_to_end["runtimeIdentity"]["lockSha256"] = BIONIC_NODE_LOCK_SHA256
         candidate_run_status = "completed"
         inventory_status = "complete"
         selection_failure = None
@@ -256,6 +266,21 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
         json.dumps({"schemaVersion": 1, "files": members}, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     (evidence_root / "checksums.json").write_text(json.dumps(checksums, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+
+
+def close_function_protection_fixture(evidence_root: Path) -> None:
+    members = {
+        path.relative_to(evidence_root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(evidence_root.rglob("*"))
+        if path.is_file() and path.name != "checksums.json"
+    }
+    checksums = {"schemaVersion": 1, "files": members}
+    checksums["rootSha256"] = hashlib.sha256(
+        json.dumps({"schemaVersion": 1, "files": members}, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+    (evidence_root / "checksums.json").write_text(
+        json.dumps(checksums, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
@@ -1174,6 +1199,38 @@ PY'''
             result = self.run_gate(root, manifest_path)
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("checked 100 projects", result.stdout)
+
+    def test_bionic_tranche_gate_rejects_selected_row_without_terminal_function_outcome(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "evidence"
+            root.mkdir()
+            self.write_complete_text_evidence(root)
+            protection_root = root / "nodejs" / "function-protection"
+            report_path = protection_root / "report.json"
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report["candidateRunStatus"] = "not-started"
+            report["functions"] = []
+            report["counts"] = {
+                "eligible": 0,
+                "attempted": 0,
+                "candidateGenerated": 0,
+                "rejected": 0,
+                "validatedPassed": 0,
+                "validatedFailed": 0,
+                "skipped": 0,
+                "actuallyTransformed": 0,
+            }
+            report.pop("endToEnd")
+            report_path.write_text(json.dumps(report, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+            (protection_root / "product-report.json").unlink()
+            close_function_protection_fixture(protection_root)
+
+            result = self.run_gate(root)
+
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn("nodejs: selected bionic function outcomes must be completed", result.stderr)
+            self.assertIn("nodejs: selected bionic row has no terminal function outcome", result.stderr)
+            self.assertIn("nodejs: selected bionic row has no terminal end-to-end outcome", result.stderr)
 
     def test_node_runpath_must_match_retained_elf_fingerprint(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

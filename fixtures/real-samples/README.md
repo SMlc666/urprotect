@@ -54,9 +54,12 @@ pinned Termux image, base inventory, exact Node.js dependency archive
 metadata, absolute RUNPATH policy, and bounded execution contract. The host-owned Python
 runner implements locked archive acquisition, data-only extraction,
 `/system/bin/linker64` execution, and path-preserving outer-wrapper
-oracles. The lock metadata and candidate provenance are not runtime evidence:
-the bionic compatibility status remains not established until a native ARM64
-CI run produces and verifies positive baseline and outer-wrapper results.
+oracles. The lock metadata and candidate provenance are not runtime evidence.
+The exact-head Slice 4c PR run records positive Bionic baseline and
+outer-wrapper execution for `nodejs`, but this PR-tier observation does not
+qualify the runtime lock: `compatibilityStatus` remains `not-established` and
+the Bionic support claim remains unqualified. Nightly and release evidence are
+still pending, and no transformed function is validated.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -105,11 +108,12 @@ oracle for all 100 identities: a missing reviewed closure is recorded as
 `environment-unavailable` and fails the gate, never `not-applicable`, an
 expected environment result, or a silent omission.
 `not-applicable` remains reserved for layers such as HostContext whose contract
-does not apply to an ordinary executable. Bionic closure
-assembly and path-preserving outer execution now have a reviewed lock and an
-implemented host-owned execution harness, but they remain pending runtime
-proof until the native ARM64 CI lane completes a positive `/system/bin/linker64`
-baseline and outer-wrapper run. The candidate lock itself never establishes
+does not apply to an ordinary executable. The exact-head Slice 4c PR run
+[#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
+records `accepted-and-runs` for Bionic `nodejs` baseline and outer-wrapper
+execution through `/system/bin/linker64`. This is PR-tier runtime evidence
+only; nightly and release remain pending, and the lock remains
+`not-established`/unqualified. The candidate lock itself never establishes
 compatibility.
 
 The runner records these layers. Static success is `validated`: it proves
@@ -176,6 +180,13 @@ measured-ineligible with complete inventories and reasons retained. No function
 is selected automatically or via an all-functions selector. A row with no
 selectable function still receives an explicit measured report.
 
+The Slice 4c Bionic tranche tracks one selected project, `nodejs`, with the
+frozen exact selector `dynsym:20826` reviewed as `main`. Its retained terminal
+outcome is `PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no
+candidate is generated and no function is claimed as transformed. The Bionic
+tranche gate rejects `environment-unavailable` runtime-closure, baseline or
+outer-wrapper layer, and row-measurement evidence.
+
 The 19 musl measured-ineligible rows have these inventory findings: `busybox`
 exposes only utmp-family compatibility routines; `alpine-7zip`,
 `alpine-apk-tools`, `alpine-bc`, `alpine-diffutils`, `alpine-dosfstools`,
@@ -234,6 +245,23 @@ generated a candidate or transformed function. This is PR-tier evidence only;
 nightly and release evidence remain pending, and all three-tier acceptance
 checkboxes remain open. Payload bytes count retained file contents, not the
 compressed artifact size.
+
+The exact-head Slice 4c PR run
+[#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
+(head `fd0f08f`) independently passed all 100 project reports and layers,
+including the one Bionic `nodejs` report, with zero omitted inputs and zero
+environment-unavailable rows. The Node.js inventory was complete and resolved
+`dynsym:20826` to `main` (`0x240ef80`, size 8). Its closed terminal
+end-to-end record retained `PassUnsupported` / `AddressUnmapped` at offset
+37,810,052; `candidateGenerated` was false, and no function was transformed.
+Its Bionic baseline and outer-wrapper both recorded `accepted-and-runs`. The
+exact monotonic interval was 29,892,725,629 ns (29,892 ms in the summary), and
+sanitized row evidence was 9,961,975 bytes, within the 600,000 ms and 16 MiB
+per-row ceilings. The upload contained 52,429,220 uncompressed bytes across
+2,830 files, within the 536,870,912-byte tier ceiling; the replay verified
+checksum roots and raw-input absence. This is PR-tier evidence only. Nightly
+and release remain pending; the Bionic lock remains `not-established` and
+unqualified, and the result does not validate a transformed function.
 
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and

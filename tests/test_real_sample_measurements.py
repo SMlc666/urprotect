@@ -497,14 +497,95 @@ class RealSampleMeasurementTests(unittest.TestCase):
             self.assertIsNone(measurement["sourceSha256"])
             self.assertEqual("environment-unavailable", measurement["rowDisposition"])
             self.assertEqual("bionic", measurement["runtime"])
-            self.assertEqual([], GATE.check_real_sample_measurement(
+            errors = GATE.check_real_sample_measurement(
                 sample_root,
                 protected_root,
                 expected_project_id="nodejs",
                 expected_tier="pr",
                 expected_runtime="bionic",
                 expected_source_sha256=None,
-            ))
+            )
+            self.assertTrue(
+                any("bionic tranche row must not be environment-unavailable" in error for error in errors),
+                errors,
+            )
+
+    def test_bionic_tranche_rejects_environment_unavailable_layers_and_closure(self) -> None:
+        result = {
+            "layers": {
+                "baseline": {"actual": "environment-unavailable"},
+                "outerWrapper": {"actual": "environment-unavailable"},
+            },
+        }
+        closure = {"status": "environment-unavailable"}
+
+        errors = GATE.check_bionic_tranche_environment("nodejs", "bionic", result, closure)
+
+        self.assertIn(
+            "nodejs: bionic tranche runtime closure must not be environment-unavailable",
+            errors,
+        )
+        self.assertIn(
+            "nodejs: bionic tranche baseline layer must not be environment-unavailable",
+            errors,
+        )
+        self.assertIn(
+            "nodejs: bionic tranche outerWrapper layer must not be environment-unavailable",
+            errors,
+        )
+
+    def test_bionic_tranche_selected_row_requires_a_completed_terminal_outcome(self) -> None:
+        identity = {
+            "table": "dynsym",
+            "index": 20826,
+            "name": "main",
+            "address": "0x240ef80",
+            "size": 8,
+        }
+        policy_row = {
+            "selectionStatus": "selected",
+            "selectors": ["dynsym:20826"],
+            "selectorReview": [{"selector": "dynsym:20826", "identity": identity}],
+        }
+        inventory = {"status": "complete", "symbols": [identity]}
+        incomplete_report = {
+            "selection": {"status": "selected"},
+            "candidateRunStatus": "not-started",
+            "functions": [],
+            "endToEnd": None,
+        }
+
+        errors = GATE.check_bionic_tranche_function_report(
+            "nodejs", policy_row, inventory, incomplete_report
+        )
+
+        self.assertIn("nodejs: selected bionic function outcomes must be completed", errors)
+        self.assertIn("nodejs: selected bionic row has no terminal function outcome", errors)
+        self.assertIn("nodejs: selected bionic row has no terminal end-to-end outcome", errors)
+
+    def test_bionic_tranche_selector_review_must_match_inventory_identity(self) -> None:
+        identity = {
+            "table": "dynsym",
+            "index": 20826,
+            "name": "main",
+            "address": "0x240ef80",
+            "size": 8,
+        }
+        policy_row = {
+            "selectors": ["dynsym:20826"],
+            "selectorReview": [{"selector": "dynsym:20826", "identity": identity}],
+        }
+        inventory = {
+            "status": "complete",
+            "symbols": [{**identity, "name": "not_main"}],
+        }
+
+        errors = GATE._check_tranche_selector_review_identities("nodejs", policy_row, inventory)
+
+        self.assertEqual(
+            ["nodejs: selectorReview[0] reviewed selector identity differs from measured inventory"],
+            errors,
+        )
 
     def test_checker_rejects_measurement_for_a_different_runtime(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-wrong-runtime-measurement-") as directory:

@@ -2597,8 +2597,8 @@ def check_real_sample_measurement(
             "passed", "rejected", "environment-unavailable", "ineligible", "incomplete"
         }:
             errors.append(f"{label} rowDisposition is unsupported")
-        elif expected_runtime == "glibc" and row_disposition == "environment-unavailable":
-            errors.append(f"{label} glibc tranche row must not be environment-unavailable")
+        elif expected_runtime in {"glibc", "musl", "bionic"} and row_disposition == "environment-unavailable":
+            errors.append(f"{label} {expected_runtime} tranche row must not be environment-unavailable")
         report = _read_optional_measurement_input(
             sample_root / "function-protection" / "report.json", "function-protection report"
         )
@@ -2745,7 +2745,7 @@ def _check_runtime_tranche_environment(
     closure: dict[str, Any] | None,
 ) -> list[str]:
     """Keep environment-unavailable outcomes from counting as tranche row passes."""
-    if runtime not in {"glibc", "musl"}:
+    if runtime not in {"glibc", "musl", "bionic"}:
         return []
     errors: list[str] = []
     if isinstance(closure, dict) and closure.get("status") == "environment-unavailable":
@@ -2776,6 +2776,17 @@ def check_musl_tranche_environment(
     closure: dict[str, Any] | None,
 ) -> list[str]:
     if runtime != "musl":
+        return []
+    return _check_runtime_tranche_environment(project_id, runtime, result, closure)
+
+
+def check_bionic_tranche_environment(
+    project_id: str,
+    runtime: Any,
+    result: dict[str, Any] | None,
+    closure: dict[str, Any] | None,
+) -> list[str]:
+    if runtime != "bionic":
         return []
     return _check_runtime_tranche_environment(project_id, runtime, result, closure)
 
@@ -2896,6 +2907,15 @@ def check_musl_tranche_function_report(
     report: dict[str, Any] | None,
 ) -> list[str]:
     return _check_runtime_tranche_function_report(project_id, "musl", policy_row, inventory, report)
+
+
+def check_bionic_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    return _check_runtime_tranche_function_report(project_id, "bionic", policy_row, inventory, report)
 
 
 def check_real_sample_child_evidence(
@@ -3518,7 +3538,7 @@ def check_sample(
     protection_rows = protection_policy.get("projects", {}) if isinstance(protection_policy, dict) else {}
     protection_row = protection_rows.get(project_id) if isinstance(protection_rows, dict) else None
     tracked_runtime_for_tranche = tracked_row.get("runtime") if isinstance(tracked_row, dict) else None
-    if isinstance(tracked_row, dict) and tracked_runtime_for_tranche in {"glibc", "musl"}:
+    if isinstance(tracked_row, dict) and tracked_runtime_for_tranche in {"glibc", "musl", "bionic"}:
         try:
             inventory_report = read_json(sample_root / "function-protection" / "inventory.json", f"{project_id}/function-protection/inventory.json")
         except EvidenceError:
@@ -3527,11 +3547,11 @@ def check_sample(
             function_report_for_tranche = read_json(sample_root / "function-protection" / "report.json", f"{project_id}/function-protection/report.json")
         except EvidenceError:
             function_report_for_tranche = None
-        tranche_report_check = (
-            check_glibc_tranche_function_report
-            if tracked_runtime_for_tranche == "glibc"
-            else check_musl_tranche_function_report
-        )
+        tranche_report_check = {
+            "glibc": check_glibc_tranche_function_report,
+            "musl": check_musl_tranche_function_report,
+            "bionic": check_bionic_tranche_function_report,
+        }[tracked_runtime_for_tranche]
         errors.extend(tranche_report_check(
             project_id,
             protection_row if isinstance(protection_row, dict) else None,
@@ -3540,13 +3560,18 @@ def check_sample(
         ))
     if tracked_row is not None:
         expected_runtime = project.get("target", {}).get("runtime") if isinstance(project.get("target"), dict) else None
-        errors.extend(check_glibc_tranche_environment(
-            project_id, tracked_runtime_for_tranche, result,
-            closure_record if isinstance(closure_record, dict) else None,
-        ) if tracked_runtime_for_tranche == "glibc" else check_musl_tranche_environment(
-            project_id, tracked_runtime_for_tranche, result,
-            closure_record if isinstance(closure_record, dict) else None,
-        ))
+        tranche_environment_check = {
+            "glibc": check_glibc_tranche_environment,
+            "musl": check_musl_tranche_environment,
+            "bionic": check_bionic_tranche_environment,
+        }.get(tracked_runtime_for_tranche)
+        if tranche_environment_check is not None:
+            errors.extend(tranche_environment_check(
+                project_id,
+                tracked_runtime_for_tranche,
+                result,
+                closure_record if isinstance(closure_record, dict) else None,
+            ))
         if not isinstance(tracked_row, dict) or expected_runtime != tracked_row.get("runtime"):
             errors.append(f"{project_id}: registry runtime does not match the measured protection row")
         else:
@@ -3570,7 +3595,7 @@ def check_sample(
     tracked_runtime = tracked_row.get("runtime") if isinstance(tracked_row, dict) else None
     if (
         project_id == "gnu-bash"
-        or (tracked_runtime in {"glibc", "musl"} and selection_policy.get("selectionStatus", "selected") == "selected")
+        or (tracked_runtime in {"glibc", "musl", "bionic"} and selection_policy.get("selectionStatus", "selected") == "selected")
     ):
         function_report_path = sample_root / "function-protection" / "report.json"
         try:

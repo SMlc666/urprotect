@@ -135,7 +135,20 @@
       "memberPath": "data/data/com.termux/files/usr/bin/node",
       "archiveSha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
       "sourceSha256": "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6",
-      "selectionStatus": "selected"
+      "selectionStatus": "selected",
+      "selectorReview": [
+        {
+          "selector": "dynsym:20826",
+          "identity": {
+            "table": "dynsym",
+            "index": 20826,
+            "name": "main",
+            "address": "0x240ef80",
+            "size": 8
+          },
+          "reason": "Retain the Slice 3 frozen Bionic Node.js main selector and measured identity; this tranche does not qualify the Bionic lock or transformation."
+        }
+      ]
     },
     "gnu-coreutils": {
       "archiveSha256": "ec8f090a14c684879dce251254d8d9ed0876d4480f750d5807ef04e5435e1c4d",
