@@ -769,6 +769,13 @@ fi
 printf '%s\n' "$baseline_status" >"$artifact_root/baseline.status"
 
 native_helper="$repo_root/native/urprotect-runtime/build/native-image-handoff"
+handoff_make_target='native-handoff-test'
+handoff_prebuilt_variable='URPROTECT_NATIVE_HANDOFF_PREBUILT'
+if [[ -n "$real_sample_input" ]]; then
+  native_helper="$repo_root/native/urprotect-runtime/build/native-image-handoff-static"
+  handoff_make_target='native-handoff-static-test'
+  handoff_prebuilt_variable='URPROTECT_NATIVE_HANDOFF_STATIC_PREBUILT'
+fi
 helper_build_status=0
 handoff_build_stdout="$artifact_root/handoff-build.stdout"
 handoff_build_stderr="$artifact_root/handoff-build.stderr"
@@ -780,11 +787,20 @@ if [[ -n "$real_sample_input" ]]; then
   : > "$artifact_root/handoff.stdout"
   : > "$artifact_root/handoff.stderr"
 fi
-if [[ "${URPROTECT_NATIVE_HANDOFF_PREBUILT:-0}" == '1' ]]; then
+if [[ "${!handoff_prebuilt_variable:-0}" == '1' ]]; then
   printf '%s\n' 'Native handoff helper prebuilt before parallel workers.' >"$handoff_build_stdout"
   : >"$handoff_build_stderr"
 else
-  make -C "$repo_root/native/urprotect-runtime" native-image-handoff >"$handoff_build_stdout" 2>"$handoff_build_stderr" || helper_build_status=$?
+  make -C "$repo_root/native/urprotect-runtime" "$handoff_make_target" >"$handoff_build_stdout" 2>"$handoff_build_stderr" || helper_build_status=$?
+fi
+if [[ "$helper_build_status" -eq 0 && -n "$real_sample_input" ]]; then
+  static_headers="$work_root/native-image-handoff-static.program-headers.txt"
+  if ! readelf -lW "$native_helper" >"$static_headers" \
+      || grep -q 'INTERP' "$static_headers"; then
+    helper_build_status=1
+    printf '%s\n' 'real-sample handoff helper must be a static executable with no PT_INTERP' \
+      >"$handoff_build_stderr"
+  fi
 fi
 if [[ "$helper_build_status" -ne 0 || ! -x "$native_helper" ]]; then
   failure_stage='native-handoff'
