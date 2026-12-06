@@ -89,7 +89,7 @@ def expected_candidate_rows() -> dict[str, tuple[str, str]]:
 
 def validate_selector_review(project_id: str, selectors: list[str], reviews: object) -> None:
     if not isinstance(reviews, list) or len(reviews) != len(selectors):
-        fail(f"{project_id}: every exact glibc/musl selector requires one reviewed identity")
+        fail(f"{project_id}: every selected tranche selector requires one reviewed identity")
     for index, (selector, review) in enumerate(zip(selectors, reviews)):
         label = f"{project_id}: selectorReview[{index}]"
         if not isinstance(review, dict) or set(review) != {"selector", "identity", "reason"}:
@@ -165,7 +165,7 @@ def validate(policy: dict) -> None:
                 fail(f"{project_id}: " + "; ".join(selector_errors))
             if "ineligibleInventory" in entry or "reason" in entry:
                 fail(f"{project_id}: selected policy rows must not carry ineligibility evidence")
-            if runtime in {"glibc", "musl"}:
+            if runtime in RUNTIMES:
                 validate_selector_review(project_id, selectors, entry.get("selectorReview"))
         elif selection_status == "ineligible":
             if selectors:
@@ -174,7 +174,7 @@ def validate(policy: dict) -> None:
             evidence = entry.get("ineligibleInventory")
             if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
                 fail(f"{project_id}: measured ineligibility requires a bounded reason")
-            if runtime in {"glibc", "musl"} and "selectorReview" in entry:
+            if runtime in RUNTIMES and "selectorReview" in entry:
                 fail(f"{project_id}: measured-ineligible policy rows must not carry selector reviews")
             if not isinstance(evidence, dict) or not isinstance(evidence.get("symbols"), list):
                 fail(f"{project_id}: measured ineligibility requires exact inventory symbols")

@@ -962,6 +962,30 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual(100, len(expected))
         self.assertEqual(expected, set(policy["pilotCandidates"]))
         self.assertEqual(expected, set(policy["projects"]))
+        self.assertEqual(
+            {
+                "selector": "dynsym:20826",
+                "identity": {
+                    "table": "dynsym",
+                    "index": 20826,
+                    "name": "main",
+                    "address": "0x240ef80",
+                    "size": 8,
+                },
+                "reason": (
+                    "Retain the Slice 3 frozen Bionic Node.js main selector and measured identity; "
+                    "this tranche does not qualify the Bionic lock or transformation."
+                ),
+            },
+            policy["projects"]["nodejs"]["selectorReview"][0],
+        )
+
+    def test_bionic_selected_policy_requires_a_reviewed_selector_identity(self) -> None:
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        policy["projects"]["nodejs"].pop("selectorReview")
+
+        with self.assertRaisesRegex(SystemExit, "every selected tranche selector requires one reviewed identity"):
+            POLICY_VALIDATOR.validate(policy)
 
     def test_policy_selector_review_identity_is_bound_to_its_exact_selector(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))

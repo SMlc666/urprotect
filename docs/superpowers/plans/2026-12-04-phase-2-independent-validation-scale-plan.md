@@ -294,6 +294,12 @@ Round 13 hosted checkpoint and current Slice 3 status (2026-12-05):
 - [ ] Execute the 1 registry-declared Bionic project row on PR, nightly, and release tiers.
 - [ ] Acceptance: 1/1 Bionic report independently passes on each tier, with 0 omitted inputs and 0 environment-unavailable rows; every selected function has a reconciled terminal outcome; all child and aggregate checksum roots close; raw inputs are absent from upload; measured cost stays within the ratified budgets.
 
+**Slice 4c implementation record**
+
+- Round 1 wires the existing Bionic Node.js row into the independent tranche gates. The policy retains the frozen `dynsym:20826` → `main` selector and now records its exact reviewed identity; the Bionic lock remains unqualified. The checker requires complete selector inventory, a completed terminal function outcome, a closed end-to-end record, and rejects environment-unavailable Bionic closure, layer, or row-measurement outcomes. The existing runner remains bound to the Bionic Node.js runtime path and retains the prior `PassUnsupported` / `AddressUnmapped` outcome at offset 37,810,052; no candidate or transformed function is claimed.
+- RED/GREEN added regressions for unavailable Bionic evidence, a missing terminal outcome, and selector identity mismatch. A full synthetic 100-row evidence fixture with the exact retained Bionic failure passes. Local suites passed: measurements 30/30, retained real-sample evidence 48/48, protection evidence 40/40, E2E 22/22, aggregate 8/8, measurement summary 6/6, and worker 17/17; the policy validator, Python compilation, and `git diff --check` passed.
+- This checkpoint verifies gate and policy wiring only. The Bionic row has not yet been freshly executed on CNB or hosted CI, and no Slice 4c runtime, sanitized-byte, or tier-upload measurement is claimed. CNB SSH host identity matched the previously trusted fingerprint, but the network proxy disconnected before authentication; all execution and three-tier acceptance boxes remain open pending fresh hosted evidence.
+
 ### Slice 5 — User release-policy decision
 
 - [ ] Keep exploratory and validated observations separate from production eligibility.
