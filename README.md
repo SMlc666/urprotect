@@ -455,6 +455,14 @@ explicitly `not-applicable` to HostContext unless they declare `urp_entry`; a
 real-sample observation discovers or locks a regression and does not
 automatically promote an ELF/HostContext support claim.
 
+Terminal rejections remain unresolved engineering debt until converted into
+validated positives or supported by evidence of fundamental theoretical
+impossibility. Closing three-tier measurement acceptance confirms complete
+measurements; it does not resolve a rejection or establish production
+eligibility. Automatic production eligibility is based on validated positive
+observations; negative observations do not establish eligibility, and “cannot
+do it now” is not an accepted resting state.
+
 Compatibility changes must include a real-sample impact table in the plan:
 project IDs, feature/layer, oracle, expected result, and evidence path. A new
 support claim still requires a controlled positive fixture, nearest-negative
