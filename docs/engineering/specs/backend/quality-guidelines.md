@@ -638,13 +638,21 @@ with schema-3 nested `functionProtection` coverage. The shared first-failure
 taxonomy is `acquisition`, `fingerprint`, `parse-model`,
 `static-validation`, `outer`, `host-context`, or `environment`.
 
-Real observations do not promote support. A parser/validator, packer, launcher,
-native-runtime, fixture-contract, or compatibility-document change must list
-its affected real-sample project IDs, tier, layer-specific oracle, expected
-result, and evidence path in the plan. A new support claim still needs a
-controlled positive fixture, nearest-negative fixture, stable diagnostic, and
-updated contract/docs. `unexpected-rejection` and `unexpected-acceptance`
-keep the compatibility task open until classified and resolved.
+Real observations do not by themselves promote support. Terminal rejections
+remain unresolved engineering debt until converted into validated positives or
+supported by evidence of fundamental theoretical impossibility. Closing
+three-tier measurement acceptance confirms complete measurements; it does not
+resolve a rejection or establish production eligibility. Automatic production
+eligibility is based on validated positive observations; negative observations
+do not establish eligibility, and “cannot do it now” is not an accepted
+resting state. A parser/validator, packer, launcher, native-runtime,
+fixture-contract, or compatibility-document change must list its affected
+real-sample project IDs, tier, layer-specific oracle, expected result, and
+evidence path in the plan. A new support claim still needs a controlled
+positive fixture, nearest-negative fixture, stable diagnostic, and updated
+contract/docs.
+`unexpected-rejection` and `unexpected-acceptance` keep the compatibility task
+open until classified and resolved.
 
 ### Scenario: real-sample evidence and aggregate contract
 

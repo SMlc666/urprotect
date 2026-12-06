@@ -223,6 +223,14 @@ value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
 checksummed child evidence remains relocatable.
 
+Terminal rejections remain unresolved engineering debt until converted into
+validated positives or supported by evidence of fundamental theoretical
+impossibility. Closing three-tier measurement acceptance confirms complete
+measurements; it does not resolve a rejection or establish production
+eligibility. Automatic production eligibility is based on validated positive
+observations; negative observations do not establish eligibility, and “cannot
+do it now” is not an accepted resting state.
+
 The PR run #47556788568 at head `801b6eb` measured all 80 tracked function-
 protection rows (78 glibc rows plus the Alpine 7zip and Node.js controls). The
 independent gate passed all 100 project reports and layers. The glibc maximum

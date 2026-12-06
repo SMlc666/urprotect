@@ -338,7 +338,7 @@ No group currently has evidence proving, or supporting a claim of, fundamental t
 5. Investigate the four bounded-CFG no-return cases and the one direct-call-successor case as separate diagnostics within a shared CFG review. Verify complete flow and reviewed alternatives before deciding whether pass support or selector change is owed.
 6. Address the three relative jump-table outcomes as one narrow diagnostic family, then the two BLR provenance outcomes as their own narrow family. In each, test a reviewed selector alternative only as an explicit policy change and count a positive only after the full independent validation contract passes.
 
-This ordering favors the two already-transformed candidates, then restores the missing diagnostic evidence, then attacks the largest and most reusable instruction/CFG families. The counts describe current scope; they do not estimate how many positives a change will produce.
+This ordering favors the two already-transformed candidates, then restores the missing diagnostic evidence, then investigates the largest and potentially reusable instruction/CFG families. The counts describe current scope; they do not estimate how many positives a change will produce.
 
 ## Plan End State
 
