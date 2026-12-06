@@ -31,6 +31,7 @@ assert MEASUREMENT_FINALIZER_SPEC is not None and MEASUREMENT_FINALIZER_SPEC.loa
 MEASUREMENT_FINALIZER = importlib.util.module_from_spec(MEASUREMENT_FINALIZER_SPEC)
 MEASUREMENT_FINALIZER_SPEC.loader.exec_module(MEASUREMENT_FINALIZER)
 sys.path.insert(0, str(ROOT / "scripts"))
+import real_sample_schema as REAL_SAMPLE_SCHEMA  # noqa: E402
 from real_sample_schema import effective_execution_policy, validate_isolation_result  # noqa: E402
 
 
@@ -284,6 +285,102 @@ def close_function_protection_fixture(evidence_root: Path) -> None:
 
 
 class RealSampleEvidenceTests(unittest.TestCase):
+    def test_reported_handoff_diagnostic_is_bound_to_retained_child_sidecar(self) -> None:
+        specification = importlib.util.spec_from_file_location("real_sample_evidence_gate_handoff_diag", GATE)
+        self.assertIsNotNone(specification)
+        self.assertIsNotNone(specification.loader)
+        gate = importlib.util.module_from_spec(specification)
+        sys.modules[specification.name] = gate
+        specification.loader.exec_module(gate)
+
+        sanitized_stderr = "<path>: version `GLIBC_2.38' not found (required by <path>\n"
+        sidecar = {
+            "schemaVersion": 1,
+            "kind": "native-handoff-process-diagnostic",
+            "producer": "rehydration-isolation-diagnostics.py",
+            "commandId": "real-sample.native-image-handoff",
+            "resultPath": "handoff-isolation.json",
+            "resultSha256": "a" * 64,
+            "outcome": "target-exit",
+            "attempted": True,
+            "readinessSeen": True,
+            "modeSelection": {"mode": "root"},
+            "exitStatus": 1,
+            "isolationStdoutBytes": 0,
+            "isolationStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "sanitizedStdout": "",
+            "sanitizedStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "isolationStderrBytes": len(sanitized_stderr.encode()),
+            "isolationStderrSha256": "b" * 64,
+            "sanitizedStderr": sanitized_stderr,
+            "sanitizedStderrSha256": hashlib.sha256(sanitized_stderr.encode()).hexdigest(),
+            "summary": "isolated native-handoff command exited 1 after readiness: "
+            "<path>: version `GLIBC_2.38' not found (required by <path>",
+        }
+        command = {"commandId": "real-sample.native-image-handoff", "exitStatus": 1}
+        projection = REAL_SAMPLE_SCHEMA.project_handoff_process_diagnostic(
+            sidecar, expected_exit_status=1
+        )
+        end_to_end = {"firstFailure": {
+            "stage": "baseline-target-behavior",
+            "replay": command,
+            "processDiagnostic": projection,
+        }}
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-handoff-projection-binding-") as directory:
+            child_root = Path(directory)
+            (child_root / "handoff-process-diagnostic.json").write_text(json.dumps(sidecar), encoding="utf-8")
+            (child_root / "handoff-command.json").write_text(json.dumps(command), encoding="utf-8")
+            (child_root / "target.stderr").write_text("nested-target-output must stay private", encoding="utf-8")
+            self.assertEqual(
+                [],
+                gate._check_handoff_process_diagnostic_binding(
+                    end_to_end, child_root, project_id="gnu-bash"
+                ),
+            )
+
+            changed = json.loads(json.dumps(end_to_end))
+            changed["firstFailure"]["processDiagnostic"]["sanitizedStderr"] = "different sanitized message"
+            changed["firstFailure"]["processDiagnostic"]["summary"] = (
+                "isolated native-handoff command exited 1 after readiness: different sanitized message"
+            )
+            errors = gate._check_handoff_process_diagnostic_binding(
+                changed, child_root, project_id="gnu-bash"
+            )
+
+            missing_child_root = child_root / "missing-diagnostic"
+            missing_child_root.mkdir()
+            (missing_child_root / "handoff-command.json").write_text(
+                json.dumps(command), encoding="utf-8"
+            )
+            (missing_child_root / "handoff-isolation.json").write_text(json.dumps({
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 1,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_ISOLATION_MODE_SELECTION,
+            }), encoding="utf-8")
+            missing_diagnostic_errors = gate._check_handoff_process_diagnostic_binding(
+                {"firstFailure": {
+                    "stage": "baseline-target-behavior",
+                    "replay": command,
+                }},
+                missing_child_root,
+                project_id="gnu-bash",
+            )
+
+        self.assertTrue(any(
+            error.endswith("reported process diagnostic differs from the retained child diagnostic")
+            for error in errors
+        ))
+        self.assertTrue(any(
+            error.endswith("post-readiness handoff failure has no retained process diagnostic")
+            for error in missing_diagnostic_errors
+        ))
+
     def test_glibc_tranche_checker_has_one_definition(self) -> None:
         tree = ast.parse(GATE.read_text(encoding="utf-8"))
         definitions = [

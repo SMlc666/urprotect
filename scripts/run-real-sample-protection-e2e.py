@@ -27,6 +27,8 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+from real_sample_schema import project_handoff_process_diagnostic
+
 STAGE_NAMES = (
     "original-input",
     "candidate",
@@ -113,6 +115,21 @@ def regular_file(
     ):
         raise RowError(f"{label} is not a bounded regular file")
     return metadata
+
+
+def _load_handoff_process_diagnostic(
+    unit_root: Path,
+    *,
+    expected_exit_status: int,
+) -> dict[str, Any] | None:
+    path = unit_root / "handoff-process-diagnostic.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    regular_file(path, "handoff process diagnostic", maximum=64 * 1024)
+    return project_handoff_process_diagnostic(
+        load_json(path, "handoff process diagnostic"),
+        expected_exit_status=expected_exit_status,
+    )
 
 
 def file_sha256(path: Path, *, maximum: int = MAX_ELF_BYTES, allow_empty: bool = False) -> str:
@@ -517,6 +534,28 @@ def _first_failure(
         "replay": replay,
         "_environmentUnavailable": environment_unavailable,
     }
+
+
+def _attach_handoff_process_diagnostic(
+    first_failure: dict[str, Any],
+    unit_root: Path,
+    handoff_command: dict[str, Any] | None,
+) -> None:
+    if (
+        first_failure.get("stage") != "baseline-target-behavior"
+        or not isinstance(handoff_command, dict)
+        or handoff_command.get("commandId") != "real-sample.native-image-handoff"
+        or isinstance(handoff_command.get("exitStatus"), bool)
+        or not isinstance(handoff_command.get("exitStatus"), int)
+        or handoff_command["exitStatus"] == 0
+    ):
+        return
+    projection = _load_handoff_process_diagnostic(
+        unit_root,
+        expected_exit_status=handoff_command["exitStatus"],
+    )
+    if projection is not None:
+        first_failure["processDiagnostic"] = projection
 
 
 def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
@@ -1064,6 +1103,11 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                         "baseline-target-behavior", "BehaviorValidationFailed",
                         "Baseline and rehydrated target behavior did not both pass.", replay,
                         environment_unavailable=environment_unavailable,
+                    )
+                    _attach_handoff_process_diagnostic(
+                        end_to_end["firstFailure"],
+                        unit_root,
+                        handoff_command,
                     )
                     stages.append(_stage(
                         "baseline-target-behavior", "environment-unavailable" if environment_unavailable else "failed"

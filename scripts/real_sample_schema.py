@@ -8,6 +8,7 @@ and evidence gate cannot drift on first-failure or feature naming.
 from __future__ import annotations
 
 from collections.abc import Mapping
+import re
 from typing import Any
 
 RESULTS = {
@@ -67,6 +68,127 @@ RUNNER_PREFLIGHT_OUTCOMES = frozenset({
     "preflight-runtime-failure",
 })
 RUNTIME_EXECUTION_LAYERS = ("baseline", "outerWrapper")
+HANDOFF_PROCESS_DIAGNOSTIC_FIELDS = frozenset({
+    "schemaVersion", "kind", "producer", "commandId", "resultPath", "resultSha256",
+    "outcome", "attempted", "readinessSeen", "modeSelection", "exitStatus",
+    "isolationStdoutBytes", "isolationStdoutSha256", "sanitizedStdout",
+    "sanitizedStdoutSha256", "isolationStderrBytes", "isolationStderrSha256",
+    "sanitizedStderr", "sanitizedStderrSha256", "summary",
+})
+HANDOFF_PROCESS_DIAGNOSTIC_PROJECTION_FIELDS = frozenset({
+    "schemaVersion", "kind", "outcome", "attempted", "readinessSeen",
+    "isolationMode", "exitStatus", "sanitizedStdout", "sanitizedStderr", "summary",
+})
+_HANDOFF_ABSOLUTE_PATH = re.compile(r"(?<![A-Za-z0-9_.-])/(?:[^\s:]+)")
+_HANDOFF_READY_TOKEN = re.compile(r"__URP_ISOLATION_READY__:[0-9a-f]{64}__")
+_HANDOFF_SHA256 = re.compile(r"\b[0-9a-fA-F]{64}\b")
+
+
+def validate_handoff_process_diagnostic_projection(
+    value: Any,
+    *,
+    expected_exit_status: int | None = None,
+) -> list[str]:
+    """Validate the path/hash-free diagnostic projection published in row reports."""
+    errors: list[str] = []
+    if not isinstance(value, Mapping):
+        return ["handoff process diagnostic projection must be an object"]
+    if set(value) != HANDOFF_PROCESS_DIAGNOSTIC_PROJECTION_FIELDS:
+        errors.append("handoff process diagnostic projection fields are unsupported")
+    if value.get("schemaVersion") != 1:
+        errors.append("handoff process diagnostic projection schemaVersion is unsupported")
+    if value.get("kind") != "native-handoff-process-diagnostic":
+        errors.append("handoff process diagnostic projection kind is unsupported")
+    if value.get("outcome") != "target-exit" or value.get("attempted") is not True or value.get("readinessSeen") is not True:
+        errors.append("handoff process diagnostic projection does not prove a post-readiness command")
+    if value.get("isolationMode") not in {"root", "rootless"}:
+        errors.append("handoff process diagnostic projection isolation mode is unsupported")
+    exit_status = value.get("exitStatus")
+    if isinstance(exit_status, bool) or not isinstance(exit_status, int) or not 1 <= exit_status <= 255:
+        errors.append("handoff process diagnostic projection exitStatus must be a failed process status")
+    elif expected_exit_status is not None and exit_status != expected_exit_status:
+        errors.append("handoff process diagnostic projection exit status differs from its command")
+
+    streams: dict[str, str] = {}
+    for field in ("sanitizedStdout", "sanitizedStderr"):
+        text = value.get(field)
+        if not isinstance(text, str) or len(text.encode("utf-8", errors="replace")) > 4096:
+            errors.append(f"handoff process diagnostic projection {field} is malformed")
+            continue
+        if any(not character.isprintable() and character not in "\n\t" for character in text):
+            errors.append(f"handoff process diagnostic projection {field} has control characters")
+        if (
+            _HANDOFF_ABSOLUTE_PATH.search(text)
+            or _HANDOFF_READY_TOKEN.search(text)
+            or _HANDOFF_SHA256.search(text)
+        ):
+            errors.append(f"handoff process diagnostic projection {field} retains a path, token, or digest")
+        streams[field] = text
+
+    summary = value.get("summary")
+    if not isinstance(summary, str) or len(summary.encode("utf-8", errors="replace")) > 240:
+        errors.append("handoff process diagnostic projection summary is malformed")
+    elif "sanitizedStdout" in streams and "sanitizedStderr" in streams and isinstance(exit_status, int) and not isinstance(exit_status, bool):
+        summary_stream = streams["sanitizedStderr"] or streams["sanitizedStdout"]
+        if summary_stream:
+            expected_summary = (
+                f"isolated native-handoff command exited {exit_status} after readiness: "
+                f"{summary_stream.strip().replace(chr(10), ' | ')}"
+            )[:240]
+        else:
+            expected_summary = (
+                f"isolated native-handoff command exited {exit_status} after readiness; "
+                "no diagnostic output was emitted"
+            )[:240]
+        if summary != expected_summary:
+            errors.append("handoff process diagnostic projection summary is not derived from its streams")
+    return errors
+
+
+def project_handoff_process_diagnostic(
+    value: Any,
+    *,
+    expected_exit_status: int | None = None,
+) -> dict[str, Any]:
+    """Project a retained diagnostic without its paths, tokens, or digest bindings.
+
+    The retained sidecar's streams are captured from the outer isolation command.
+    The nested target's separate stdout/stderr captures are never inputs here.
+    """
+    if not isinstance(value, Mapping) or set(value) != HANDOFF_PROCESS_DIAGNOSTIC_FIELDS:
+        raise ValueError("handoff process diagnostic fields are unsupported")
+    mode_selection = value.get("modeSelection")
+    if not isinstance(mode_selection, Mapping):
+        raise ValueError("handoff process diagnostic mode selection is malformed")
+    projection = {
+        "schemaVersion": 1,
+        "kind": "native-handoff-process-diagnostic",
+        "outcome": value.get("outcome"),
+        "attempted": value.get("attempted"),
+        "readinessSeen": value.get("readinessSeen"),
+        "isolationMode": mode_selection.get("mode"),
+        "exitStatus": value.get("exitStatus"),
+        "sanitizedStdout": value.get("sanitizedStdout"),
+        "sanitizedStderr": value.get("sanitizedStderr"),
+        "summary": value.get("summary"),
+    }
+    errors = validate_handoff_process_diagnostic_projection(
+        projection,
+        expected_exit_status=expected_exit_status,
+    )
+    if (
+        value.get("schemaVersion") != 1
+        or value.get("producer") != "rehydration-isolation-diagnostics.py"
+        or value.get("commandId") != "real-sample.native-image-handoff"
+        or value.get("resultPath") != "handoff-isolation.json"
+        or value.get("outcome") != "target-exit"
+        or value.get("attempted") is not True
+        or value.get("readinessSeen") is not True
+        or errors
+    ):
+        detail = errors[0] if errors else "handoff process diagnostic does not identify a failed post-readiness command"
+        raise ValueError(detail)
+    return projection
 
 
 def effective_execution_policy(project: Mapping[str, Any], tier: str) -> dict[str, dict[str, Any]]:
