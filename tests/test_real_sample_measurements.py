@@ -257,6 +257,20 @@ class RealSampleMeasurementTests(unittest.TestCase):
 
         self.assertTrue(any("selected musl row has no terminal function outcome" in error for error in errors), errors)
 
+    def test_musl_tranche_rejects_ineligible_inventory_without_complete_snapshot(self) -> None:
+        errors = GATE.check_musl_tranche_function_report(
+            "alpine-patchelf",
+            {"selectionStatus": "ineligible", "selectors": []},
+            {"status": "ineligible", "selectableFunctionCount": 0, "symbols": []},
+            {
+                "selection": {"status": "ineligible"},
+                "candidateRunStatus": "not-started",
+                "functions": [],
+            },
+        )
+
+        self.assertTrue(any("ineligible musl inventory must be complete" in error for error in errors), errors)
+
     def test_glibc_tranche_rejects_blocked_selected_or_ineligible_inventories(self) -> None:
         selected_errors = GATE.check_glibc_tranche_function_report(
             "caddy",

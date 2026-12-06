@@ -1294,24 +1294,41 @@ Symbol table '.dynsym' contains 3 entries:
             self.assertEqual(0, report["counts"]["attempted"])
             self.assertEqual(0, report["counts"]["candidateGenerated"])
             close_root(evidence_root)
-            errors = GATE.check_function_protection_report(
-                evidence_root,
-                expected_project_id=PROJECT_ID,
-                expected_identity_key=IDENTITY_KEY,
-                expected_member_path=MEMBER_PATH,
-                expected_archive_url=ARCHIVE_URL,
-                expected_archive_version=ARCHIVE_VERSION,
-                expected_archive_sha256=ARCHIVE_SHA256,
-                expected_runtime=RUNTIME,
-                expected_source_sha256=source_sha256,
-                expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
-                expected_passes=["control-flow-flattening"],
-                policy_selectors=[],
-                policy_selection_status="ineligible",
-                measured_ineligible_symbols=measured_symbols,
-                measured_ineligibility_reason=reason,
-            )
+            check_arguments = {
+                "expected_project_id": PROJECT_ID,
+                "expected_identity_key": IDENTITY_KEY,
+                "expected_member_path": MEMBER_PATH,
+                "expected_archive_url": ARCHIVE_URL,
+                "expected_archive_version": ARCHIVE_VERSION,
+                "expected_archive_sha256": ARCHIVE_SHA256,
+                "expected_runtime": RUNTIME,
+                "expected_source_sha256": source_sha256,
+                "expected_runtime_closure_sha256": RUNTIME_CLOSURE_SHA256,
+                "expected_passes": ["control-flow-flattening"],
+                "policy_selectors": [],
+                "policy_selection_status": "ineligible",
+                "measured_ineligible_symbols": measured_symbols,
+                "measured_ineligibility_reason": reason,
+            }
+            errors = GATE.check_function_protection_report(evidence_root, **check_arguments)
             self.assertEqual([], errors)
+
+            # An attacker can refresh the checksum closure after dropping the
+            # observed symbols. The policy lock must still reject that record.
+            inventory_path = evidence_root / "inventory.json"
+            incomplete_inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+            incomplete_inventory.update({
+                "status": "ineligible",
+                "selectableFunctionCount": 0,
+                "symbols": [],
+            })
+            write_json(inventory_path, incomplete_inventory)
+            close_root(evidence_root)
+            tampered_errors = GATE.check_function_protection_report(evidence_root, **check_arguments)
+            self.assertTrue(
+                any("measured-ineligible symbol inventory must be complete" in error for error in tampered_errors),
+                tampered_errors,
+            )
 
     def test_inventory_writer_locks_unique_selector_without_starting_candidates(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -823,10 +823,12 @@ def check_function_protection_report(
             errors.append("unavailable source input must use the SourceUnavailable diagnostic")
         if resolutions:
             errors.append("unavailable source input must not claim selector resolutions")
-    elif policy_selection_status == "ineligible" and inventory_status == "complete":
+    elif policy_selection_status == "ineligible":
+        if inventory_status != "complete":
+            errors.append("measured-ineligible symbol inventory must be complete")
         if policy_selectors:
             errors.append("measured-ineligible policy row must not request selectors")
-        if inventory_symbols != (measured_ineligible_symbols or []):
+        if inventory_status == "complete" and inventory_symbols != (measured_ineligible_symbols or []):
             errors.append("measured-ineligible symbol inventory differs from the locked ineligibility evidence")
         if selection_status != "ineligible":
             errors.append("measured-ineligible policy row must be terminally classified ineligible")
@@ -2865,6 +2867,8 @@ def _check_runtime_tranche_function_report(
     elif disposition == "ineligible":
         if inventory_status == "blocked" or inventory_status is None:
             errors.append(f"{project_id}: ineligible {tranche_runtime} inventory must not be blocked")
+        if inventory_status != "complete":
+            errors.append(f"{project_id}: ineligible {tranche_runtime} inventory must be complete")
         if selection_status != "ineligible":
             errors.append(f"{project_id}: ineligible {tranche_runtime} row must retain its measured disposition")
         if candidate_run_status != "not-started" or functions != []:
