@@ -48,6 +48,15 @@ def _write_closed(path: Path, content: bytes) -> None:
         os.close(descriptor)
 
 
+def _write_or_verify_closed(path: Path, content: bytes, label: str) -> None:
+    """Accept an exact runner copy of a protocol result without replacing it."""
+    try:
+        _write_closed(path, content)
+    except FileExistsError:
+        if _read_regular(path, label) != content:
+            raise ValueError(f"existing {label} differs from the retained helper result")
+
+
 def retain_helper_failure(
     root: Path,
     side: str,
@@ -104,7 +113,7 @@ def retain_helper_failure(
     isolation_stdout_name = f"{stem}.stdout"
     isolation_stderr_name = f"{stem}.stderr"
     record_name = f"{stem}-diagnostic.json"
-    _write_closed(root / result_name, result_bytes)
+    _write_or_verify_closed(root / result_name, result_bytes, "isolation helper result")
     _write_closed(root / stdout_name, stdout_bytes)
     _write_closed(root / stderr_name, stderr_bytes)
     _write_closed(root / isolation_stdout_name, isolation_stdout_bytes)

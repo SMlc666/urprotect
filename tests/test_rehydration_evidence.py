@@ -1408,6 +1408,60 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "helper diagnostic hash mismatch"):
                 REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
 
+    def test_baseline_isolation_diagnostic_accepts_runner_copied_matching_result(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-existing-result-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            })
+            # The runner retains this protocol result before asking the
+            # diagnostic writer to add the helper-only sidecar files.
+            copied_result_path = root / "baseline-isolation-result.json"
+            copied_result_path.write_bytes(result_path.read_bytes())
+            helper_stdout = inputs / "helper.stdout"
+            helper_stdout.write_bytes(b"")
+            helper_stderr = inputs / "helper.stderr"
+            helper_stderr.write_bytes(b"environment-unavailable: setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed\n")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                root,
+                "baseline",
+                result_path,
+                helper_stdout,
+                helper_stderr,
+                isolation_stdout,
+                isolation_stderr,
+            )
+
+            self.assertIsNotNone(record)
+            assert record is not None
+            self.assertEqual(result_path.read_bytes(), copied_result_path.read_bytes())
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "effectiveStatus": 125,
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+                "stdoutSha256": record["isolationStdoutSha256"],
+                "stderrSha256": record["isolationStderrSha256"],
+            })
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
     def test_baseline_isolation_diagnostic_binds_recorded_baseline_status_and_streams(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
         self.addCleanup(
