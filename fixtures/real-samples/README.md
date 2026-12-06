@@ -271,6 +271,22 @@ checksum roots and raw-input absence. This is PR-tier evidence only. Nightly
 and release remain pending; the Bionic lock remains `not-established` and
 unqualified, and the result does not validate a transformed function.
 
+The elimination-slice-1 hosted run
+[#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
+(head `c42db40`) retained passing end-to-end records for the only two selected
+rows that passed validation: `gnu-bash` `dynsym:260` (`test_binop`) and `python`
+`dynsym:785` (`Py_BytesMain`). All six stages passed for each, including
+same-runtime baseline/target behavior. Their measurements were 12,999 ms /
+2,337,521 sanitized bytes and 13,942 ms / 7,958,760 bytes, within the per-row
+ceilings. The matrix gate and retained-evidence recheck rejected both because
+`runtimeIdentity.loaderSha256` was null, so neither currently counts as a
+checker-accepted positive. The old producer skipped the declared
+`/lib/ld-linux-aarch64.so.1` symlink; it now resolves and hashes the actual
+loader file within the row's runtime closure, with bounded traversal and
+fail-closed handling for missing or unsafe paths. A fresh hosted run must retain
+the measured digest and pass both gates before either row is credited as a
+validated positive.
+
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
 `fixtures/real-samples/baseline-aggregate.md`. It is generated without network

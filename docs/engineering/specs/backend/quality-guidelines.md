@@ -729,6 +729,11 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   stage records. In sanitized real-sample evidence, baseline status and stream
   hashes in behavior comparisons must match the retained
   `baseline-isolation.json`; equality flags alone are not evidence of equality.
+- A non-Bionic end-to-end success must retain `runtimeIdentity.loaderSha256`,
+  measured from the actual loader bytes resolved inside that row's runtime
+  closure. Loader symlinks are resolved within the closure root; missing,
+  escaping, unstable, or over-bound loader files fail closed. A path or
+  synthetic digest is not a measurement.
 - Before Protected Image child `SHA256SUMS` closure, stage and role evidence
   paths are normalized to unit-relative paths. The closed child evidence must
   remain relocatable and independently verifiable after artifact extraction.

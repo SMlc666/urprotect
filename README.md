@@ -437,6 +437,16 @@ absence; all row and tier costs were within their ratified budgets. This is
 PR-tier evidence only: nightly and release remain pending, and the Bionic lock
 remains `not-established`/unqualified.
 
+The elimination-slice-1 hosted run [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
+recorded passing end-to-end and selected-function validation outcomes for
+`gnu-bash` `dynsym:260` and `python` `dynsym:785`, including passing
+same-runtime behavior checks. The evidence gate rejected both reports because
+their runtime-loader SHA-256 fields were null, so neither is yet a
+checker-accepted positive. The producer now measures the actual loader resolved
+inside each row's runtime closure and fails closed if it is missing or unsafe;
+a fresh hosted matrix and retained-evidence recheck must pass before either row
+counts as a validated positive.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible
