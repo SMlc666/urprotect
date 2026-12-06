@@ -59,7 +59,8 @@ The exact-head Slice 4c PR run records positive Bionic baseline and
 outer-wrapper execution for `nodejs`, but this PR-tier observation does not
 qualify the runtime lock: `compatibilityStatus` remains `not-established` and
 the Bionic support claim remains unqualified. Nightly and release evidence are
-still pending, and no transformed function is validated.
+still pending. This Bionic observation does not validate the `nodejs` function
+as transformed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -271,7 +272,7 @@ checksum roots and raw-input absence. This is PR-tier evidence only. Nightly
 and release remain pending; the Bionic lock remains `not-established` and
 unqualified, and the result does not validate a transformed function.
 
-The elimination-slice-1 hosted run
+The earlier elimination-slice-1 hosted run
 [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
 (head `c42db40`) retained passing end-to-end records for the only two selected
 rows that passed validation: `gnu-bash` `dynsym:260` (`test_binop`) and `python`
@@ -280,12 +281,21 @@ same-runtime baseline/target behavior. Their measurements were 12,999 ms /
 2,337,521 sanitized bytes and 13,942 ms / 7,958,760 bytes, within the per-row
 ceilings. The matrix gate and retained-evidence recheck rejected both because
 `runtimeIdentity.loaderSha256` was null, so neither currently counts as a
-checker-accepted positive. The old producer skipped the declared
+checker-accepted positive at that head. The old producer skipped the declared
 `/lib/ld-linux-aarch64.so.1` symlink; it now resolves and hashes the actual
 loader file within the row's runtime closure, with bounded traversal and
-fail-closed handling for missing or unsafe paths. A fresh hosted run must retain
-the measured digest and pass both gates before either row is credited as a
-validated positive.
+fail-closed handling for missing or unsafe paths.
+
+The later exact-head run
+[#47659392847](https://github.com/SMlc666/urprotect/actions/runs/47659392847)
+(head `ea86bb9`) passed the independent evidence gate for all 100 projects and
+layers. It records exactly two validated transformed rows: `gnu-bash`
+`dynsym:260` (`test_binop`) and `python` `dynsym:785` (`Py_BytesMain`); the other
+32 selected functions remain terminal rejections. The two row measurements
+were 13,866 ms / 2,337,583 sanitized bytes and 13,229 ms / 7,958,901 bytes,
+within the ratified per-row ceilings. This is PR-tier evidence only; nightly
+and release remain pending. The Bionic lock remains unqualified, and this result
+makes no broader production-eligibility or support claim.
 
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
