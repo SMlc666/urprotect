@@ -1462,6 +1462,46 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             })
             REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
 
+    def test_baseline_isolation_diagnostic_rejects_conflicting_runner_copy(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-conflicting-result-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": False,
+                "helperStatus": 125,
+                "targetStatus": None,
+                "readinessSeen": False,
+                "outcome": "helper-environment",
+                "modeSelection": ROOTLESS_MODE_SELECTION,
+            })
+            conflicting_copy = root / "baseline-isolation-result.json"
+            conflicting_copy.write_bytes(b"different result bytes\n")
+            helper_stdout = inputs / "helper.stdout"
+            helper_stdout.write_bytes(b"")
+            helper_stderr = inputs / "helper.stderr"
+            helper_stderr.write_bytes(b"environment-unavailable: setup failed\n")
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(b"bwrap: Creating new namespace failed\n")
+
+            with self.assertRaisesRegex(ValueError, "existing isolation helper result differs"):
+                ISOLATION_DIAGNOSTICS_MODULE.retain_helper_failure(
+                    root,
+                    "baseline",
+                    result_path,
+                    helper_stdout,
+                    helper_stderr,
+                    isolation_stdout,
+                    isolation_stderr,
+                )
+            self.assertEqual(b"different result bytes\n", conflicting_copy.read_bytes())
+
     def test_baseline_isolation_diagnostic_binds_recorded_baseline_status_and_streams(self) -> None:
         previous_evidence_tree = REHYDRATION_PRIVATE_CHECKER._ACTIVE_EVIDENCE_TREE
         self.addCleanup(
