@@ -7,6 +7,8 @@ import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -986,6 +988,22 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
 
         with self.assertRaisesRegex(SystemExit, "every selected tranche selector requires one reviewed identity"):
             POLICY_VALIDATOR.validate(policy)
+
+    def test_policy_validator_help_describes_reviewed_selector_requirement(self) -> None:
+        result = subprocess.run(
+            [sys.executable, str(POLICY_VALIDATOR_SCRIPT), "--help"],
+            cwd=ROOT,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn(
+            "Each selected glibc, musl, or Bionic selector requires one reviewed identity.",
+            help_text,
+        )
 
     def test_policy_selector_review_identity_is_bound_to_its_exact_selector(self) -> None:
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))

@@ -611,7 +611,7 @@ evidence per tier. The row gate compares retained monotonic nanoseconds with
 the runtime ceiling and recounts sanitized regular files; either per-row
 overage fails the gate. CI totals the visible uncompressed payload before
 upload and skips the artifact upload if the tier ceiling is exceeded. With the
-Slice 4b policy, the CI summary reports all 100 tracked rows (78 glibc, 21
+complete Slice 4 policy, the CI summary reports all 100 tracked rows (78 glibc, 21
 musl, and 1 Bionic) and their row and tier budget status. A
 systematic overage requires renegotiating the budget with the user; CI must not
 raise a ceiling silently. The execution-policy details and current PR-tier
@@ -691,6 +691,13 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   symbol inventory. The retained symbols and `MeasuredIneligibility` reason
   must exactly match policy. An incomplete or emptied inventory fails the
   gate, even if its checksum closure is recomputed.
+- Every selected tranche row must retain a complete symbol inventory and one
+  reviewed identity for each exact policy selector. The review identity must
+  match both the selector and the retained inventory; a missing or mismatched
+  review fails the gate.
+- The Bionic tranche rejects `environment-unavailable` runtime-closure,
+  baseline or outer-wrapper layer, and row-measurement evidence. Such evidence
+  cannot count as a completed Bionic report.
 - Features at or above 5% require a matching entry in
   `fixtures/real-samples/feature-dispositions.json`; a disposition never
   changes product support status.

@@ -272,8 +272,13 @@ def validate(policy: dict) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser()
-    parser.add_argument("policy", type=Path)
+    parser = argparse.ArgumentParser(
+        description=(
+            "Validate selected and measured-ineligible function-protection rows. "
+            "Each selected glibc, musl, or Bionic selector requires one reviewed identity."
+        )
+    )
+    parser.add_argument("policy", type=Path, help="Path to protection-policy.json.")
     args = parser.parse_args()
     try:
         validate(json.loads(args.policy.read_text()))
