@@ -42,7 +42,49 @@ NODEJS_IDENTITY = {
 NODEJS_SOURCE_SHA256 = "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6"
 
 
+def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
+    loader_bytes = b"synthetic test runtime loader"
+    loader = runtime_root / loader_path.lstrip("/")
+    loader.parent.mkdir(parents=True, exist_ok=True)
+    loader.write_bytes(loader_bytes)
+    return hashlib.sha256(loader_bytes).hexdigest()
+
+
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_runtime_loader_digest_follows_absolute_symlink_inside_closure(self) -> None:
+        loader_bytes = b"registry-bound runtime loader bytes"
+        with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
+            root = Path(directory)
+            loader = root / "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+            loader.parent.mkdir(parents=True)
+            loader.write_bytes(loader_bytes)
+            alias = root / "lib64/ld-linux-aarch64.so.1"
+            alias.parent.mkdir(parents=True)
+            alias.symlink_to("/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1")
+            relative_alias = root / "lib/ld-linux-aarch64.so.1"
+            relative_alias.symlink_to("aarch64-linux-gnu/ld-linux-aarch64.so.1")
+
+            self.assertEqual(
+                hashlib.sha256(loader_bytes).hexdigest(),
+                E2E._runtime_loader_sha256(root, "/lib64/ld-linux-aarch64.so.1"),
+            )
+            self.assertEqual(
+                hashlib.sha256(loader_bytes).hexdigest(),
+                E2E._runtime_loader_sha256(root, "/lib/ld-linux-aarch64.so.1"),
+            )
+
+    def test_runtime_loader_digest_rejects_missing_or_escaping_loader(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
+            root = Path(directory)
+            (root / "lib").mkdir()
+            escaping_alias = root / "lib/ld-linux-aarch64.so.1"
+            escaping_alias.symlink_to("/../../etc/passwd")
+
+            with self.assertRaises(E2E.RowError):
+                E2E._runtime_loader_sha256(root, "/lib/ld-linux-aarch64.so.1")
+            with self.assertRaises(E2E.RowError):
+                E2E._runtime_loader_sha256(root, "/lib/missing-loader.so")
+
     def test_handoff_process_diagnostic_projection_is_useful_and_contains_no_bindings(self) -> None:
         sanitized_stderr = (
             "<path>: <path>: version `GLIBC_2.38' not found (required by <path>\n"
@@ -305,6 +347,10 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         manifest=manifest_path,
                         protection_policy=policy_path,
                     )
+                    loader_sha256 = create_test_runtime_loader(
+                        arguments.runtime_root,
+                        project["target"]["loader"],
+                    )
                     with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                         E2E, "elf_function", return_value=(identity, b"locked function bytes")
                     ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
@@ -327,6 +373,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                             "message": "No sanitized producer classification was retained.",
                         },
                     }, written["endToEnd"]["producerOutcome"])
+                    self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
                     self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_lua_versioned_selector_reaches_a_terminal_row_report(self) -> None:
@@ -396,6 +443,10 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 manifest=manifest_path,
                 protection_policy=policy_path,
             )
+            loader_sha256 = create_test_runtime_loader(
+                arguments.runtime_root,
+                project["target"]["loader"],
+            )
             with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                 E2E, "elf_function", return_value=(raw_identity, b"locked Lua function bytes")
             ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
@@ -410,6 +461,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertTrue(function["attempted"])
             self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
             self.assertEqual("Unknown", written["endToEnd"]["producerOutcome"]["classification"])
+            self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
             self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_nodejs_bionic_candidate_failure_is_retained_without_runtime_borrowing(self) -> None:
