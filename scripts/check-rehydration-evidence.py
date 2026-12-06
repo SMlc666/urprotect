@@ -626,6 +626,133 @@ def check_isolation_helper_diagnostics(root: Path) -> None:
             ):
                 fail("handoff stage diagnostic differs from its retained isolation helper result")
 
+    diagnostic_path = root / "handoff-process-diagnostic.json"
+    result_path = root / "handoff-isolation.json"
+    if diagnostic_path.is_symlink():
+        fail("handoff process diagnostic must not be a symlink")
+    if not diagnostic_path.exists():
+        if result_path.exists() and not result_path.is_symlink():
+            result = read_json(require_file(root, "handoff-isolation.json"))
+            if (
+                result.get("producer") == "run-isolated-real-sample.py"
+                and result.get("attempted") is True
+                and result.get("readinessSeen") is True
+                and result.get("outcome") == "target-exit"
+                and type(result.get("targetStatus")) is int
+                and result.get("targetStatus") != 0
+            ):
+                fail("failed handoff process has no retained sanitized diagnostic")
+        return
+
+    record = read_json(require_file(root, "handoff-process-diagnostic.json"))
+    expected_fields = {
+        "schemaVersion", "kind", "producer", "commandId", "resultPath", "resultSha256",
+        "outcome", "attempted", "readinessSeen", "modeSelection", "exitStatus",
+        "isolationStdoutBytes", "isolationStdoutSha256", "sanitizedStdout",
+        "sanitizedStdoutSha256", "isolationStderrBytes", "isolationStderrSha256",
+        "sanitizedStderr", "sanitizedStderrSha256", "summary",
+    }
+    if set(record) != expected_fields:
+        fail("handoff process diagnostic fields are unsupported")
+    if (
+        record.get("schemaVersion") != 1
+        or record.get("kind") != "native-handoff-process-diagnostic"
+        or record.get("producer") != "rehydration-isolation-diagnostics.py"
+        or record.get("commandId") != "real-sample.native-image-handoff"
+        or record.get("resultPath") != "handoff-isolation.json"
+        or record.get("outcome") != "target-exit"
+        or record.get("attempted") is not True
+        or record.get("readinessSeen") is not True
+        or type(record.get("exitStatus")) is not int
+        or record.get("exitStatus") == 0
+    ):
+        fail("handoff process diagnostic does not prove a failed post-readiness command")
+
+    result_bytes = read_evidence_file(require_file(root, "handoff-isolation.json"), MAX_RECORD_BYTES)
+    try:
+        result = json.loads(result_bytes.decode("utf-8"))
+    except (UnicodeError, json.JSONDecodeError) as error:
+        fail(f"handoff isolation result is malformed: {error}")
+    if not isinstance(result, dict):
+        fail("handoff isolation result is not an object")
+    protocol_errors = validate_isolation_result(result)
+    if protocol_errors:
+        fail("handoff isolation result is invalid: " + "; ".join(protocol_errors))
+    require_digest(record.get("resultSha256"), "handoff process result SHA-256")
+    if (
+        hashlib.sha256(result_bytes).hexdigest() != record["resultSha256"]
+        or result.get("producer") != "run-isolated-real-sample.py"
+        or result.get("attempted") is not True
+        or result.get("readinessSeen") is not True
+        or result.get("outcome") != "target-exit"
+        or result.get("helperStatus") is not None
+        or result.get("targetStatus") != record.get("exitStatus")
+        or result.get("modeSelection") != record.get("modeSelection")
+    ):
+        fail("handoff process diagnostic differs from its retained isolation result")
+
+    command = read_json(require_file(root, "handoff-command.json"))
+    if (
+        command.get("commandId") != record.get("commandId")
+        or command.get("exitStatus") != record.get("exitStatus")
+    ):
+        fail("handoff process diagnostic differs from its command record")
+    for stream in ("Stdout", "Stderr"):
+        raw_bytes_field = f"isolation{stream}Bytes"
+        raw_digest_field = f"isolation{stream}Sha256"
+        sanitized_field = f"sanitized{stream}"
+        sanitized_digest_field = f"sanitized{stream}Sha256"
+        raw_bytes = record.get(raw_bytes_field)
+        if type(raw_bytes) is not int or raw_bytes < 0 or raw_bytes > MAX_STREAM_BYTES:
+            fail(f"handoff isolation {stream.lower()} byte count is outside its limit")
+        raw_digest = record.get(raw_digest_field)
+        require_digest(raw_digest, f"handoff isolation {stream.lower()} stream SHA-256")
+        if (
+            command.get(raw_bytes_field) != raw_bytes
+            or command.get(raw_digest_field) != raw_digest
+        ):
+            fail(f"handoff command does not bind the isolated {stream.lower()} stream")
+
+        sanitized = record.get(sanitized_field)
+        if not isinstance(sanitized, str) or len(sanitized.encode("utf-8")) > 4096:
+            fail(f"handoff sanitized {stream.lower()} diagnostic is malformed")
+        if any(not character.isprintable() and character not in "\n\t" for character in sanitized):
+            fail(f"handoff sanitized {stream.lower()} diagnostic has control characters")
+        if (
+            re.search(r"(?<![A-Za-z0-9_.-])/(?:[^\s:]+)", sanitized)
+            or re.search(r"__URP_ISOLATION_READY__:[0-9a-f]{64}__", sanitized)
+            or re.search(r"\b[0-9a-fA-F]{64}\b", sanitized)
+        ):
+            fail(f"handoff sanitized {stream.lower()} diagnostic retains a path, token, or digest")
+        sanitized_digest = record.get(sanitized_digest_field)
+        require_digest(sanitized_digest, f"handoff sanitized {stream.lower()} SHA-256")
+        if hashlib.sha256(sanitized.encode("utf-8")).hexdigest() != sanitized_digest:
+            fail(f"handoff sanitized {stream.lower()} diagnostic hash mismatch")
+
+    summary_stream = record["sanitizedStderr"] or record["sanitizedStdout"]
+    if summary_stream:
+        expected_summary = (
+            f"isolated native-handoff command exited {record['exitStatus']} after readiness: "
+            f"{summary_stream.strip().replace(chr(10), ' | ')}"
+        )[:240]
+    else:
+        expected_summary = (
+            f"isolated native-handoff command exited {record['exitStatus']} after readiness; "
+            "no diagnostic output was emitted"
+        )[:240]
+    if record.get("summary") != expected_summary:
+        fail("handoff process diagnostic summary is not derived from sanitized output")
+
+    handoff = read_json(require_file(root, "handoff.json"))
+    if handoff.get("schemaVersion") == 1 and handoff.get("helperStatus") == "not-observed":
+        if (
+            handoff.get("diagnostic") != expected_summary
+            or handoff.get("memfdCreated") is not None
+            or handoff.get("execveatInvoked") is not None
+            or handoff.get("execveatStatus") != "not-observed"
+        ):
+            fail("synthetic handoff record claims unobserved helper or syscall outcomes")
+
 
 def check_isolation_mode_records(
     root: Path,

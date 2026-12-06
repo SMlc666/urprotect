@@ -1224,10 +1224,42 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
                 "modeSelection": ROOT_MODE_SELECTION,
             }
             _write_json(root / "handoff-isolation.json", handoff_result)
-            _write_json(root / "handoff-command.json", {"exitStatus": 1})
+            _write_json(root / "handoff-command.json", {
+                "schemaVersion": 1,
+                "commandId": "real-sample.native-image-handoff",
+                "argvTemplate": ["native-image-handoff", "<NATIVE-IMAGE>", "<LOCKED-ARGV>"],
+                "exitStatus": 1,
+                "stdoutSha256": _sha(b""),
+                "stderrSha256": _sha(b""),
+            })
 
-            # These are the artifact's exact mode records: the v1 baseline
-            # summary and its v2 helper result agree, as does the v2 handoff.
+            with tempfile.TemporaryDirectory(prefix="rehydration-gnu-bash-process-output-") as output_directory:
+                isolation_stdout = Path(output_directory) / "handoff.stdout"
+                isolation_stderr = Path(output_directory) / "handoff.stderr"
+                isolation_stdout.write_bytes(b"")
+                isolation_stderr.write_bytes(b"")
+                process_diagnostic = ISOLATION_DIAGNOSTICS_MODULE.retain_handoff_process_failure(
+                    root,
+                    root / "handoff-isolation.json",
+                    isolation_stdout,
+                    isolation_stderr,
+                )
+            assert process_diagnostic is not None
+            _write_json(root / "handoff.json", {
+                "schemaVersion": 1,
+                "stage": "native-handoff",
+                "status": "failed",
+                "firstFailureStage": "native-handoff",
+                "helperStatus": "not-observed",
+                "helperExitCode": None,
+                "memfdCreated": None,
+                "execveatInvoked": None,
+                "execveatStatus": "not-observed",
+                "diagnostic": process_diagnostic["summary"],
+            })
+
+            # The v1 baseline summary and its v2 helper result agree. The
+            # nonzero handoff process also has bounded sanitized diagnostics.
             REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
             REHYDRATION_PRIVATE_CHECKER.check_isolation_mode_records(root)
 
@@ -1243,6 +1275,19 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             with self.subTest(marker=marker):
                 self.assertIn(marker, runner)
         self.assertIn("check_isolation_helper_diagnostics", checker)
+        self.assertIn("retain_handoff_process_failure", runner)
+        self.assertIn("--retain-handoff-process-failure", runner)
+        self.assertIn("handoff-process-diagnostic.json", runner)
+        self.assertIn('"memfdCreated": None if process_observed else False', runner)
+        self.assertIn('"execveatInvoked": None if process_observed else False', runner)
+
+    def test_native_handoff_keeps_nested_target_output_out_of_process_diagnostics(self) -> None:
+        handoff = HANDOFF.read_text(encoding="utf-8")
+        self.assertIn("dup2(stdout_pipe[1], STDOUT_FILENO)", handoff)
+        self.assertIn("dup2(stderr_pipe[1], STDERR_FILENO)", handoff)
+        self.assertIn("capture_child_streams(", handoff)
+        self.assertIn("drain_stream(&stdout_fd, stdout_file", handoff)
+        self.assertIn("drain_stream(&stderr_fd, stderr_file", handoff)
 
     def test_real_sample_rehydration_uses_the_shared_launch_boundary_dropper(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
@@ -1464,6 +1509,121 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
 
             self.assertIsNone(record)
             self.assertEqual([], list(root.iterdir()))
+
+    def test_handoff_process_failure_retains_only_sanitized_post_readiness_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-handoff-process-diagnostic-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            result = {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 1,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            }
+            _write_json(result_path, result)
+            (root / "handoff-isolation.json").write_bytes(result_path.read_bytes())
+            _write_json(root / "handoff-command.json", {
+                "schemaVersion": 1,
+                "commandId": "real-sample.native-image-handoff",
+                "argvTemplate": ["native-image-handoff", "<NATIVE-IMAGE>", "<LOCKED-ARGV>"],
+                "exitStatus": 1,
+                "stdoutSha256": _sha(b""),
+                "stderrSha256": _sha(b""),
+            })
+            isolation_stdout = inputs / "isolation.stdout"
+            isolation_stdout.write_bytes(b"")
+            isolation_stderr = inputs / "isolation.stderr"
+            isolation_stderr.write_bytes(
+                b"error while loading shared libraries: /tmp/urprotect-evidence/private/libhelper.so: "
+                b"cannot open shared object file\n"
+            )
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_handoff_process_failure(
+                root, result_path, isolation_stdout, isolation_stderr
+            )
+
+            self.assertIsNotNone(record)
+            assert record is not None
+            self.assertEqual(1, record["exitStatus"])
+            self.assertTrue(record["readinessSeen"])
+            self.assertEqual(
+                "error while loading shared libraries: <path>: cannot open shared object file\n",
+                record["sanitizedStderr"],
+            )
+            self.assertNotIn("/tmp/urprotect-evidence/private", json.dumps(record))
+            self.assertFalse((root / "handoff-isolation.stderr").exists())
+            _write_json(root / "handoff.json", {
+                "schemaVersion": 1,
+                "stage": "native-handoff",
+                "status": "failed",
+                "firstFailureStage": "native-handoff",
+                "helperStatus": "not-observed",
+                "helperExitCode": None,
+                "memfdCreated": None,
+                "execveatInvoked": None,
+                "execveatStatus": "not-observed",
+                "diagnostic": record["summary"],
+            })
+            REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+            record["sanitizedStderr"] = "tampered diagnostic\n"
+            _write_json(root / "handoff-process-diagnostic.json", record)
+            with self.assertRaisesRegex(SystemExit, "sanitized stderr diagnostic hash mismatch"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
+
+    def test_handoff_process_diagnostic_does_not_retain_non_failure_target_streams(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-handoff-process-success-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            inputs = Path(directory) / "inputs"
+            inputs.mkdir()
+            result_path = inputs / "result.json"
+            _write_json(result_path, {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            })
+            stdout = inputs / "isolation.stdout"
+            stdout.write_bytes(b"target output must not be retained\n")
+            stderr = inputs / "isolation.stderr"
+            stderr.write_bytes(b"")
+
+            record = ISOLATION_DIAGNOSTICS_MODULE.retain_handoff_process_failure(
+                root, result_path, stdout, stderr
+            )
+
+            self.assertIsNone(record)
+            self.assertEqual([], list(root.iterdir()))
+
+    def test_checker_rejects_failed_handoff_process_without_sanitized_diagnostic(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-handoff-process-missing-diagnostic-") as directory:
+            root = Path(directory) / "real-sample.unit"
+            root.mkdir()
+            _write_json(root / "handoff-isolation.json", {
+                "schemaVersion": 2,
+                "producer": "run-isolated-real-sample.py",
+                "attempted": True,
+                "helperStatus": None,
+                "targetStatus": 1,
+                "readinessSeen": True,
+                "outcome": "target-exit",
+                "modeSelection": ROOT_MODE_SELECTION,
+            })
+
+            with self.assertRaisesRegex(SystemExit, "no retained sanitized diagnostic"):
+                REHYDRATION_PRIVATE_CHECKER.check_isolation_helper_diagnostics(root)
 
     def test_real_sample_handoff_retention_does_not_dereference_symlinks(self) -> None:
         runner = RUNNER.read_text(encoding="utf-8")
