@@ -422,6 +422,51 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         with self.assertRaisesRegex(E2E.RowError, "measured-ineligible"):
             E2E.resolve_selected_row_policy("alpine-7zip", project_by_id["alpine-7zip"], policy)
 
+    def test_selected_musl_row_requires_and_accepts_its_exact_runtime_lock(self) -> None:
+        project = {
+            "target": {"runtime": "musl"},
+            "provenance": {
+                "artifactPath": "usr/sbin/dropbear",
+                "archiveSha256": "a" * 64,
+            },
+        }
+        policy = {
+            "pilotCandidates": {
+                "alpine-dropbear": {
+                    "memberPath": "usr/sbin/dropbear",
+                    "runtime": "musl",
+                    "passes": ["control-flow-flattening"],
+                },
+            },
+            "projects": {
+                "alpine-dropbear": {
+                    "memberPath": "usr/sbin/dropbear",
+                    "archiveSha256": "a" * 64,
+                    "runtime": "musl",
+                    "passes": ["control-flow-flattening"],
+                    "selectors": ["dynsym:151"],
+                    "selectorReview": [{
+                        "selector": "dynsym:151",
+                        "identity": {
+                            "table": "dynsym",
+                            "index": 151,
+                            "name": "sha256_init",
+                            "address": "0x2169c",
+                            "size": 124,
+                        },
+                        "reason": "The locked artifact defines this exact SSH digest initialization function.",
+                    }],
+                },
+            },
+        }
+
+        runtime, selector, _row = E2E.resolve_selected_row_policy("alpine-dropbear", project, policy)
+        self.assertEqual(("musl", "dynsym:151"), (runtime, selector))
+
+        policy["pilotCandidates"]["alpine-dropbear"]["runtime"] = "glibc"
+        with self.assertRaisesRegex(E2E.RowError, "locked project/runtime policy"):
+            E2E.resolve_selected_row_policy("alpine-dropbear", project, policy)
+
     def test_gnu_bash_test_binop_probe_is_used_for_baseline_and_target_behavior(self) -> None:
         policy = json.loads(
             (ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8")
