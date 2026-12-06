@@ -280,7 +280,7 @@ rows that passed validation: `gnu-bash` `dynsym:260` (`test_binop`) and `python`
 same-runtime baseline/target behavior. Their measurements were 12,999 ms /
 2,337,521 sanitized bytes and 13,942 ms / 7,958,760 bytes, within the per-row
 ceilings. The matrix gate and retained-evidence recheck rejected both because
-`runtimeIdentity.loaderSha256` was null, so neither currently counts as a
+`runtimeIdentity.loaderSha256` was null, so neither counted as a
 checker-accepted positive at that head. The old producer skipped the declared
 `/lib/ld-linux-aarch64.so.1` symlink; it now resolves and hashes the actual
 loader file within the row's runtime closure, with bounded traversal and
