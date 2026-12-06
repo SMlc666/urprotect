@@ -2177,6 +2177,868 @@
           "reason": "Zip diagnostic helper selected by its exact dynsym identity."
         }
       ]
+    },
+    "busybox": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "bin/busybox",
+      "archiveSha256": "041fa34a81788242df9e78fa69b97ab45b8ec47ddbf88864755610414a7bf3de",
+      "sourceSha256": "15dc498280f770f436b688d2087e1e9ecd38e804e2096f7a8c9a3ea5ea21a008",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only utmp-family compatibility exports and no BusyBox applet or dispatcher function suitable for the tranche; no selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 7,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 396,
+            "name": "_init",
+            "address": "0xc010",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 397,
+            "name": "setutxent",
+            "address": "0xb7768",
+            "size": 44
+          },
+          {
+            "table": "dynsym",
+            "index": 398,
+            "name": "_fini",
+            "address": "0xb8a20",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 399,
+            "name": "endutxent",
+            "address": "0xb76c4",
+            "size": 12
+          },
+          {
+            "table": "dynsym",
+            "index": 400,
+            "name": "getutxent",
+            "address": "0xb76d0",
+            "size": 68
+          },
+          {
+            "table": "dynsym",
+            "index": 401,
+            "name": "updwtmpx",
+            "address": "0xb7794",
+            "size": 20
+          },
+          {
+            "table": "dynsym",
+            "index": 402,
+            "name": "pututxline",
+            "address": "0xb7714",
+            "size": 84
+          }
+        ]
+      }
+    },
+    "alpine-apk-tools": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "sbin/apk",
+      "archiveSha256": "d10c8d46cec91a67fbfec3f28bf4b3a7edcc6b9b0c479df5bdaa560719a0bf3f",
+      "sourceSha256": "7e6a2fcb49a5206018866dfe7e9f1b13eacda0c2c12f6d5920a8126a8c32a8ad",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 178,
+            "name": "_init",
+            "address": "0x3160",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 179,
+            "name": "_fini",
+            "address": "0xb2a8",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-bc": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/bc",
+      "archiveSha256": "a2a95089b09a84ce41d62a10d715d0067a3a82d9978933b8a19604244549220c",
+      "sourceSha256": "a2bad022846e46b5cffc300f83a8ff1d2c99c794d878071b8ceacbafd1e1e317",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 61,
+            "name": "_init",
+            "address": "0x10c8",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 62,
+            "name": "_fini",
+            "address": "0xaff0",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-diffutils": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/diff",
+      "archiveSha256": "518bf86b8087b59aee88dbb1e331ae487d4c5af45510b26656768d926f42bf31",
+      "sourceSha256": "304f35b1dc22cbf18987e703971efaaaac9093e6e10082cd296d65457eeb2a8e",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 136,
+            "name": "_init",
+            "address": "0x2158",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 137,
+            "name": "_fini",
+            "address": "0x1e900",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-dosfstools": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "sbin/fsck.fat",
+      "archiveSha256": "ad4862a6de158f54934aa885f9de53f25803c825c8df4f68116057151e97a20e",
+      "sourceSha256": "35aa00d1378e18b22e4cdc91f536dfc2b5e40befca28f05933f8528e1401a31f",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 69,
+            "name": "_init",
+            "address": "0x1260",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 70,
+            "name": "_fini",
+            "address": "0xa680",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-ed": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "bin/ed",
+      "archiveSha256": "25e04b9786242587823c651f4c97db46b68f3d7ab438b5aef4cf69f476588445",
+      "sourceSha256": "bb507eed8f4b65e8d01622a8244eadb5fdc9dea700453dadb3fdb39990fa11ba",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 68,
+            "name": "_init",
+            "address": "0x1218",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 69,
+            "name": "_fini",
+            "address": "0x80a4",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-fish": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/fish",
+      "archiveSha256": "2b3de41f01f925f5d9f1d9c26357670e5fe75a16ee1a4f590cf351ccd8d88ade",
+      "sourceSha256": "c4de5799a72f61435b2c572dc3fdf75e03b666489a00feddbc5bb3f239ddcda8",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 202,
+            "name": "_init",
+            "address": "0x45d0",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 203,
+            "name": "_fini",
+            "address": "0x19b584",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-fping": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/sbin/fping",
+      "archiveSha256": "31e6ffe6f7dfc4eb4f4f50f6aa6cf0054b54cbcaeeb55a146e568a484374ee4c",
+      "sourceSha256": "05006cc1a338af3f27e45977448707517f2dc2e441143ae45fd16eb8889c2053",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 77,
+            "name": "_init",
+            "address": "0x1440",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 78,
+            "name": "_fini",
+            "address": "0x674c",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-fsarchiver": {
+      "selectors": [
+        "dynsym:247"
+      ],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/sbin/fsarchiver",
+      "archiveSha256": "321ebdff786930e2d3dbc087ec122b59601328b82a3efcb9a85bfe76d367b5f5",
+      "sourceSha256": "519f20843929fa96e7d34ef89c459fd8c5c4abba121a6f46b6f884a3c71f0519",
+      "selectionStatus": "selected",
+      "selectorReview": [
+        {
+          "selector": "dynsym:247",
+          "identity": {
+            "table": "dynsym",
+            "index": 247,
+            "name": "main",
+            "address": "0x78e0",
+            "size": 236
+          },
+          "reason": "The locked Alpine v3.22 APK exposes this exact defined STT_FUNC named main as the application entry point; the selector is bound to its observed table index, address, size, and member SHA-256."
+        }
+      ]
+    },
+    "alpine-libarchive": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/bsdtar",
+      "archiveSha256": "30205685c656aedd914dd4fb2c4397c12b3cc7b6010a2a0142b064ca76adf270",
+      "sourceSha256": "39a96688e55b8269dd19214343a8abf76286314e6f4ff6cf741b2d60ed0f324b",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 296,
+            "name": "_init",
+            "address": "0x4ba0",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 297,
+            "name": "_fini",
+            "address": "0x72390",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-mandoc": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/mandoc",
+      "archiveSha256": "1c8749220dd37a2e514d54c73e41adeeeada1849e5e3c229995fa9a5eeecb78f",
+      "sourceSha256": "32d66fa403ddf7c041466843c2848a2da33f1935f5976701c66dfccca5547a61",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 181,
+            "name": "_init",
+            "address": "0xb788",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 182,
+            "name": "_fini",
+            "address": "0x2cfec",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-mc": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/mc",
+      "archiveSha256": "455be2e052f25ea3623dc53c18e2d87b747ea9074b7fa807aae9480d555e7605",
+      "sourceSha256": "00cfff17c6de19a5b6cf864e7e9d9eeb1c7bd1b27d068ee133f7bd32cabe6595",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 562,
+            "name": "_init",
+            "address": "0x9400",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 563,
+            "name": "_fini",
+            "address": "0xa6c30",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-memcached": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/memcached",
+      "archiveSha256": "1d8b16b2bad58f8d525c4b300d4407a25960de73236d9855480dcde959bc5043",
+      "sourceSha256": "a7eb3ca52de9ff30552b3a132dac5ea13e13e0434fe3f18f7f38553711b9326a",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 168,
+            "name": "_init",
+            "address": "0x2978",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 169,
+            "name": "_fini",
+            "address": "0x2bc90",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-openssh": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/ssh",
+      "archiveSha256": "8df7c09e340fefe4c0e46a9af5eb41be6f40fff7eb35906d8e0258b477f50063",
+      "sourceSha256": "fe830f67aa3c2a1ea559e1845e730a87ad89787a3dbf4bd00f6940d721906f0f",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 421,
+            "name": "_init",
+            "address": "0x6be8",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 422,
+            "name": "_fini",
+            "address": "0x87898",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-parted": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/sbin/parted",
+      "archiveSha256": "78ca87a06cdea79369b57def3e6a100d82ad5d250d651b153791f813754daafe",
+      "sourceSha256": "a09fd973327b183f7bd0246dac0b67d5461b333a7a2c6ac0da04070bef4e4887",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 178,
+            "name": "_init",
+            "address": "0x3210",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 179,
+            "name": "_fini",
+            "address": "0xb664",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-patch": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/patch",
+      "archiveSha256": "f27c2d1c55950c62f065f3f33c0c6501676ff02f327ab37a345e7fb1ab7c0a8b",
+      "sourceSha256": "f5fca311267757105cfcb1366bac4223d833b32ede3ad39d980f1cb9302b1365",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 128,
+            "name": "_init",
+            "address": "0x1f80",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 129,
+            "name": "_fini",
+            "address": "0x1778c",
+            "size": 4
+          }
+        ]
+      }
+    },
+    "alpine-patchelf": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/patchelf",
+      "archiveSha256": "788d8b8d892f7545527542eeb4c3d302de61630f9bb90d24ab2ada5bccca1f8c",
+      "sourceSha256": "e929f32722e50af0efdb8ab5fb46595aed19d90d43aa4a43d45da798c8d59d84",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory exposes only _init/_fini and generic C++ standard-library support functions; no patchelf application function is selectable.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 27,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 88,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE6resizeEmc",
+            "address": "0xc9a8",
+            "size": 188
+          },
+          {
+            "table": "dynsym",
+            "index": 89,
+            "name": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE4findEcm",
+            "address": "0x7f68",
+            "size": 80
+          },
+          {
+            "table": "dynsym",
+            "index": 90,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7_S_copyEPcPKcm",
+            "address": "0x84a0",
+            "size": 32
+          },
+          {
+            "table": "dynsym",
+            "index": 92,
+            "name": "_ZStplIcSt11char_traitsIcESaIcEENSt7__cxx1112basic_stringIT_T0_T1_EEPKS5_RKS8_",
+            "address": "0xaf64",
+            "size": 132
+          },
+          {
+            "table": "dynsym",
+            "index": 93,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2EOS4_",
+            "address": "0x7fc8",
+            "size": 124
+          },
+          {
+            "table": "dynsym",
+            "index": 94,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED1Ev",
+            "address": "0x8080",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 95,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_assignERKS4_",
+            "address": "0x91d0",
+            "size": 200
+          },
+          {
+            "table": "dynsym",
+            "index": 98,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE6appendEPKcm",
+            "address": "0x99fc",
+            "size": 44
+          },
+          {
+            "table": "dynsym",
+            "index": 99,
+            "name": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE8capacityEv",
+            "address": "0x8920",
+            "size": 48
+          },
+          {
+            "table": "dynsym",
+            "index": 100,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEED2Ev",
+            "address": "0x8080",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 101,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE6appendEPKc",
+            "address": "0x9b20",
+            "size": 84
+          },
+          {
+            "table": "dynsym",
+            "index": 103,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7_S_moveEPcPKcm",
+            "address": "0x8a84",
+            "size": 32
+          },
+          {
+            "table": "dynsym",
+            "index": 104,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2ERKS4_",
+            "address": "0x84f0",
+            "size": 176
+          },
+          {
+            "table": "dynsym",
+            "index": 105,
+            "name": "_fini",
+            "address": "0x20f2c",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 106,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE10_M_disposeEv",
+            "address": "0x8044",
+            "size": 60
+          },
+          {
+            "table": "dynsym",
+            "index": 107,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1ERKS4_",
+            "address": "0x84f0",
+            "size": 176
+          },
+          {
+            "table": "dynsym",
+            "index": 108,
+            "name": "_init",
+            "address": "0x2a70",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 109,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1EOS4_",
+            "address": "0x7fc8",
+            "size": 124
+          },
+          {
+            "table": "dynsym",
+            "index": 110,
+            "name": "_ZNSt16_Sp_counted_baseILN9__gnu_cxx12_Lock_policyE2EE24_M_release_last_use_coldEv",
+            "address": "0x7d3c",
+            "size": 92
+          },
+          {
+            "table": "dynsym",
+            "index": 111,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_mutateEmmPKcm",
+            "address": "0x986c",
+            "size": 260
+          },
+          {
+            "table": "dynsym",
+            "index": 112,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2ERKS4_mm",
+            "address": "0x8d8c",
+            "size": 76
+          },
+          {
+            "table": "dynsym",
+            "index": 113,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1EPKcmRKS3_",
+            "address": "0x84c0",
+            "size": 48
+          },
+          {
+            "table": "dynsym",
+            "index": 114,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE9_M_appendEPKcm",
+            "address": "0x9970",
+            "size": 140
+          },
+          {
+            "table": "dynsym",
+            "index": 116,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC1ERKS4_mm",
+            "address": "0x8d8c",
+            "size": 76
+          },
+          {
+            "table": "dynsym",
+            "index": 117,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC2EPKcmRKS3_",
+            "address": "0x84c0",
+            "size": 48
+          },
+          {
+            "table": "dynsym",
+            "index": 118,
+            "name": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE11_M_is_localEv",
+            "address": "0x7fb8",
+            "size": 16
+          },
+          {
+            "table": "dynsym",
+            "index": 119,
+            "name": "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE15_M_replace_coldEPcmPKcmm",
+            "address": "0x2f20",
+            "size": 252
+          }
+        ]
+      }
+    },
+    "alpine-dropbear": {
+      "selectors": [
+        "dynsym:151"
+      ],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/sbin/dropbear",
+      "archiveSha256": "1f0be7952d825fc368ca2efc37d63ef104775e87c1a2c3f436afd1aebd285ace",
+      "sourceSha256": "5f4585b5c6f880dd5189d2e81d774bdb80b501f5d80270661071e7452fa628be",
+      "selectionStatus": "selected",
+      "selectorReview": [
+        {
+          "selector": "dynsym:151",
+          "identity": {
+            "table": "dynsym",
+            "index": 151,
+            "name": "sha256_init",
+            "address": "0x2169c",
+            "size": 124
+          },
+          "reason": "The locked Alpine v3.22 APK exposes this exact defined STT_FUNC sha256_init, a named SSH digest initialization routine; the selector is bound to its observed table index, address, size, and member SHA-256."
+        }
+      ]
+    },
+    "alpine-zstd": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/zstd",
+      "archiveSha256": "8240fab3a4187ba670637e1ce4500fef75732104fe55e8f8746f9d7e3273f481",
+      "sourceSha256": "87e84931170363fa15ccf9bdd29e0ac580ef7800f7ff433baeaba49dbb87beaf",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory exposes only _init/_fini, trace-hook, and thread-pool helper symbols; it exposes no CLI entry point or core compression/decompression function to select.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 8,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 145,
+            "name": "ZSTD_trace_decompress_begin",
+            "address": "0x5dc0",
+            "size": 32
+          },
+          {
+            "table": "dynsym",
+            "index": 146,
+            "name": "ZSTD_freeThreadPool",
+            "address": "0x315c",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 147,
+            "name": "ZSTD_trace_compress_end",
+            "address": "0x1d388",
+            "size": 68
+          },
+          {
+            "table": "dynsym",
+            "index": 148,
+            "name": "ZSTD_trace_compress_begin",
+            "address": "0x4fc0",
+            "size": 32
+          },
+          {
+            "table": "dynsym",
+            "index": 149,
+            "name": "_fini",
+            "address": "0x1eff4",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 150,
+            "name": "ZSTD_trace_decompress_end",
+            "address": "0x1de80",
+            "size": 68
+          },
+          {
+            "table": "dynsym",
+            "index": 151,
+            "name": "_init",
+            "address": "0x27d8",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 152,
+            "name": "ZSTD_createThreadPool",
+            "address": "0x3160",
+            "size": 8
+          }
+        ]
+      }
+    },
+    "alpine-bluez": {
+      "selectors": [],
+      "passes": [
+        "control-flow-flattening"
+      ],
+      "runtime": "musl",
+      "memberPath": "usr/bin/hciconfig",
+      "archiveSha256": "ad47afe7cc8a5751005d6df90fa1b2bdd38fd4b64a2c42f8860162de8d93a49d",
+      "sourceSha256": "a887004f525ec7b76aefef54a7d771dfd8ad65100485b88326dbea2379f4a911",
+      "selectionStatus": "ineligible",
+      "reason": "The complete locked inventory contains only the defined, sized startup/termination functions _init and _fini; no application-function selector is frozen.",
+      "ineligibleInventory": {
+        "selectableFunctionCount": 2,
+        "symbols": [
+          {
+            "table": "dynsym",
+            "index": 54,
+            "name": "_init",
+            "address": "0xf98",
+            "size": 4
+          },
+          {
+            "table": "dynsym",
+            "index": 55,
+            "name": "_fini",
+            "address": "0xe0f4",
+            "size": 4
+          }
+        ]
+      }
     }
   },
   "pilotCandidates": {
@@ -2736,6 +3598,146 @@
     "zip": {
       "memberPath": "usr/bin/zip",
       "runtime": "glibc",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "busybox": {
+      "memberPath": "bin/busybox",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-apk-tools": {
+      "memberPath": "sbin/apk",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-bc": {
+      "memberPath": "usr/bin/bc",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-diffutils": {
+      "memberPath": "usr/bin/diff",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-dosfstools": {
+      "memberPath": "sbin/fsck.fat",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-ed": {
+      "memberPath": "bin/ed",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-fish": {
+      "memberPath": "usr/bin/fish",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-fping": {
+      "memberPath": "usr/sbin/fping",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-fsarchiver": {
+      "memberPath": "usr/sbin/fsarchiver",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-libarchive": {
+      "memberPath": "usr/bin/bsdtar",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-mandoc": {
+      "memberPath": "usr/bin/mandoc",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-mc": {
+      "memberPath": "usr/bin/mc",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-memcached": {
+      "memberPath": "usr/bin/memcached",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-openssh": {
+      "memberPath": "usr/bin/ssh",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-parted": {
+      "memberPath": "usr/sbin/parted",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-patch": {
+      "memberPath": "usr/bin/patch",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-patchelf": {
+      "memberPath": "usr/bin/patchelf",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-dropbear": {
+      "memberPath": "usr/sbin/dropbear",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-zstd": {
+      "memberPath": "usr/bin/zstd",
+      "runtime": "musl",
+      "passes": [
+        "control-flow-flattening"
+      ]
+    },
+    "alpine-bluez": {
+      "memberPath": "usr/bin/hciconfig",
+      "runtime": "musl",
       "passes": [
         "control-flow-flattening"
       ]

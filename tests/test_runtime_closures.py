@@ -43,12 +43,12 @@ class RuntimeClosureContractTests(unittest.TestCase):
         )
         self.assertEqual(completed.returncode, 0, completed.stderr or completed.stdout)
 
-    def test_musl_closure_uses_signed_index_without_policy_change(self) -> None:
+    def test_musl_closure_pins_the_current_index_and_preserves_registry_observation(self) -> None:
         closures = json.loads(
             (ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8")
         )
         musl = closures["runtimes"]["musl"]
-        expected_index = "ec53c87c57b5c79b867b13fe70549c62956c719189db9765bb79015ed10500ec"
+        expected_index = "58e5ad5492759c9df3f7830d5db2512989f42e4b53b2cd9bbceea67de7d57c16"
         registry_index = "1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798"
         self.assertEqual(
             musl["packageIndexUrl"],

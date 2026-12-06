@@ -19,10 +19,6 @@ SHA256 = re.compile(r"^[0-9a-f]{64}$")
 INDEX_SELECTOR = re.compile(r"^(symtab|dynsym):(0|[1-9][0-9]*)$")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPOSITORY_ROOT / "fixtures/real-samples/manifest.json"
-NON_GLIBC_CANDIDATES = {
-    "alpine-7zip": ("usr/bin/7z", "musl"),
-    "nodejs": ("data/data/com.termux/files/usr/bin/node", "bionic"),
-}
 BASH_SLICE2_SELECTOR_AMENDMENT = {
     "previousSelector": "dynsym:2385",
     "previousIdentity": {
@@ -69,26 +65,31 @@ def expected_candidate_rows() -> dict[str, tuple[str, str]]:
     except (OSError, json.JSONDecodeError) as error:
         fail(f"could not read locked real-sample manifest: {error}")
     rows = manifest.get("corpus", {}).get("projects", []) if isinstance(manifest, dict) else []
-    expected = dict(NON_GLIBC_CANDIDATES)
+    expected: dict[str, tuple[str, str]] = {}
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("projectId"), str):
             fail("locked real-sample manifest contains a malformed project row")
         target = row.get("target")
-        if not isinstance(target, dict) or target.get("runtime") != "glibc":
+        runtime = target.get("runtime") if isinstance(target, dict) else None
+        if runtime not in RUNTIMES:
             continue
         provenance = row.get("provenance")
         member_path = provenance.get("artifactPath") if isinstance(provenance, dict) else None
         if not isinstance(member_path, str) or not member_path:
-            fail(f"{row['projectId']}: glibc manifest row has no declared member path")
-        expected[row["projectId"]] = (member_path, "glibc")
+            fail(f"{row['projectId']}: {runtime} manifest row has no declared member path")
+        expected[row["projectId"]] = (member_path, runtime)
     if sum(runtime == "glibc" for _, runtime in expected.values()) != 78:
         fail("locked manifest must declare exactly 78 glibc project rows")
+    if sum(runtime == "musl" for _, runtime in expected.values()) != 21:
+        fail("locked manifest must declare exactly 21 musl project rows")
+    if sum(runtime == "bionic" for _, runtime in expected.values()) != 1:
+        fail("locked manifest must declare exactly one Bionic project row")
     return expected
 
 
 def validate_selector_review(project_id: str, selectors: list[str], reviews: object) -> None:
     if not isinstance(reviews, list) or len(reviews) != len(selectors):
-        fail(f"{project_id}: every exact glibc selector requires one reviewed identity")
+        fail(f"{project_id}: every exact glibc/musl selector requires one reviewed identity")
     for index, (selector, review) in enumerate(zip(selectors, reviews)):
         label = f"{project_id}: selectorReview[{index}]"
         if not isinstance(review, dict) or set(review) != {"selector", "identity", "reason"}:
@@ -142,7 +143,7 @@ def validate(policy: dict) -> None:
     pilots = policy.get("pilotCandidates")
     expected_candidates = expected_candidate_rows()
     if not isinstance(pilots, dict) or set(pilots) != set(expected_candidates):
-        fail("protection policy pilotCandidates must contain all 78 glibc rows and the frozen musl/Bionic rows")
+        fail("protection policy pilotCandidates must contain all 78 glibc, 21 musl, and one Bionic row")
     if set(projects) != set(expected_candidates):
         fail("protection policy must record selection or measured ineligibility for every planned row")
     for project_id, entry in projects.items():
@@ -164,7 +165,7 @@ def validate(policy: dict) -> None:
                 fail(f"{project_id}: " + "; ".join(selector_errors))
             if "ineligibleInventory" in entry or "reason" in entry:
                 fail(f"{project_id}: selected policy rows must not carry ineligibility evidence")
-            if runtime == "glibc":
+            if runtime in {"glibc", "musl"}:
                 validate_selector_review(project_id, selectors, entry.get("selectorReview"))
         elif selection_status == "ineligible":
             if selectors:
@@ -173,7 +174,7 @@ def validate(policy: dict) -> None:
             evidence = entry.get("ineligibleInventory")
             if not isinstance(reason, str) or not reason.strip() or len(reason.encode("utf-8")) > 4096:
                 fail(f"{project_id}: measured ineligibility requires a bounded reason")
-            if runtime == "glibc" and "selectorReview" in entry:
+            if runtime in {"glibc", "musl"} and "selectorReview" in entry:
                 fail(f"{project_id}: measured-ineligible policy rows must not carry selector reviews")
             if not isinstance(evidence, dict) or not isinstance(evidence.get("symbols"), list):
                 fail(f"{project_id}: measured ineligibility requires exact inventory symbols")

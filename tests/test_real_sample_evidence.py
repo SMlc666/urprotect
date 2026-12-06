@@ -55,9 +55,9 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
     runtime_closure_sha256 = hashlib.sha256((project_root / "runtime-closure.json").read_bytes()).hexdigest()
     runtime = project["target"]["runtime"]
     selection_policy = project_policy.get("selectionStatus", "selected")
-    selected_glibc = runtime == "glibc" and selection_policy == "selected"
+    selected_runtime = runtime in {"glibc", "musl"} and selection_policy == "selected"
     measured_ineligible = selection_policy == "ineligible"
-    if selected_glibc:
+    if selected_runtime:
         symbols = [item["identity"] for item in project_policy.get("selectorReview", [])]
         if len(symbols) != len(selectors) or not symbols:
             raise AssertionError(f"{project['projectId']} fixture lacks exact reviewed selector identities")
@@ -1883,7 +1883,17 @@ PY'''
             root.mkdir()
             manifest_path = self.write_pr_ready_evidence(root)
             hashes_path = root / "busybox" / "hashes.txt"
-            hashes = hashes_path.read_text(encoding="utf-8").replace("runtimeArtifactSha256=" + "a" * 64, "runtimeArtifactSha256=" + "b" * 64)
+            hash_text = hashes_path.read_text(encoding="utf-8")
+            runtime_hash = next(
+                line.split("=", 1)[1]
+                for line in hash_text.splitlines()
+                if line.startswith("runtimeArtifactSha256=")
+            )
+            changed_hash = "b" * 64 if runtime_hash != "b" * 64 else "c" * 64
+            hashes = hash_text.replace(
+                "runtimeArtifactSha256=" + runtime_hash,
+                "runtimeArtifactSha256=" + changed_hash,
+            )
             hashes_path.write_text(hashes, encoding="utf-8")
             result = self.run_gate(root, manifest_path)
             self.assertNotEqual(result.returncode, 0)

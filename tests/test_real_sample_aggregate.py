@@ -45,8 +45,10 @@ class RealSampleAggregateTests(unittest.TestCase):
             "firstFailureLayers": {},
             "records": [],
             "functionProtection": {
-                "trackedProjectCount": 80,
+                "trackedProjectCount": 100,
                 "glibcProjectCount": 78,
+                "muslProjectCount": 21,
+                "bionicProjectCount": 1,
                 "records": [],
             },
             "featureHistogram": [],
@@ -57,7 +59,7 @@ class RealSampleAggregateTests(unittest.TestCase):
             "unexpectedOutcomes": [],
         })
 
-        self.assertIn("## Function-protection tracked rows (80 tracked; 78 glibc)", markdown)
+        self.assertIn("## Function-protection tracked rows (100 tracked; 78 glibc; 21 musl; 1 Bionic)", markdown)
         self.assertNotIn("pilot", markdown.lower())
 
     def test_checked_in_baseline_is_distinct_identity_schema_two(self) -> None:

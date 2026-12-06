@@ -20,12 +20,18 @@ identity. The Alpine APK increment alone contributes 20 distinct musl
 projects.
 
 The Debian package-index SHA-256 is
-`2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`; the
-current signed Alpine v3.22/aarch64 APKINDEX SHA-256 is
-`1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`, retrieved from
-`https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`. This
-same Alpine index now anchors the selected APK source records and musl runtime
-resolver. The `alpine-libarchive` sample is locked to `libarchive-tools
+`2ddb1737692e8c45c53e8d57c0ce4cd21c78c5703b830c3226b1423566a06c00`. The
+registry-observed Alpine source-index SHA-256 is
+`1b76ed780dcf5c798c2fc8e47f796a6de7dde4e989f76d7b73d8f19f17dc8798`; it
+continues to anchor the selected APK source records. The musl runtime resolver
+separately pins the signed Alpine v3.22/aarch64 APKINDEX bytes currently
+observed as SHA-256
+`58e5ad5492759c9df3f7830d5db2512989f42e4b53b2cd9bbceea67de7d57c16` on
+2026-12-06 from
+`https://dl-4.alpinelinux.org/alpine/v3.22/main/aarch64/APKINDEX.tar.gz`.
+Resolver index changes fail closed until the lock is reviewed; package
+archives and the declared sample APKs remain checked against their exact
+archive hashes. The `alpine-libarchive` sample is locked to `libarchive-tools
 3.8.11-r0` (APK SHA-256
 `30205685c656aedd914dd4fb2c4397c12b3cc7b6010a2a0142b064ca76adf270`);
 its extracted `usr/bin/bsdtar` identity is SHA-256
@@ -149,20 +155,42 @@ The evidence root is `.artifacts/real-samples/<tier>/`. It contains normalized
 fingerprints, bounded readelf output, reports, hashes, environment facts,
 result JSON, logs, and an aggregate report. It does not contain source
 archives, ELF executables, shared objects, or runtime rootfs contents.
-Aggregate schema 2 reports include distinct-identity feature histograms,
-producer/runtime/loader and page-size coverage, diagnostics, result
+The top-level aggregate remains schema 2 and includes distinct-identity feature
+histograms, producer/runtime/loader and page-size coverage, diagnostics, result
 classifications, and the fixed first-failure taxonomy
 (`acquisition`, `fingerprint`, `parse-model`, `static-validation`, `outer`,
-`host-context`, `environment`).
+`host-context`, `environment`). Its nested `functionProtection` evidence is
+schema 3, with `trackedProjectCount`, `glibcProjectCount`, `muslProjectCount`,
+and `bionicProjectCount` alongside per-project selection records and checksum
+roots.
 
 Function-protection evidence under `<project>/function-protection/` now covers
-all 78 registry-declared glibc rows. Each `inventory.json` contains a bounded,
-metadata-only inventory of defined, sized `STT_FUNC` symbols, and each
-`report.json` binds the inventory and selection outcome to the locked input.
-Thirty-one rows have individually reviewed exact selectors; the other 47 are
-measured-ineligible with their complete inventories and reasons retained. No
-function is selected automatically or via an all-functions selector. A row
-with no selectable function still receives an explicit measured report.
+all 100 tracked registry rows: 78 glibc, 21 musl, and 1 Bionic. Each
+`inventory.json` contains a bounded, metadata-only inventory of defined, sized
+`STT_FUNC` symbols, and each `report.json` binds the inventory and selection
+outcome to the locked input. The glibc tranche has 31 individually reviewed
+exact selectors and 47 measured-ineligible rows. The musl tranche has exact
+selectors only for `alpine-fsarchiver` `dynsym:247` (`main`) and
+`alpine-dropbear` `dynsym:151` (`sha256_init`); its other 19 rows are
+measured-ineligible with complete inventories and reasons retained. No function
+is selected automatically or via an all-functions selector. A row with no
+selectable function still receives an explicit measured report.
+
+The 19 musl measured-ineligible rows have these inventory findings: `busybox`
+exposes only utmp-family compatibility routines; `alpine-7zip`,
+`alpine-apk-tools`, `alpine-bc`, `alpine-diffutils`, `alpine-dosfstools`,
+`alpine-ed`, `alpine-fish`, `alpine-fping`, `alpine-libarchive`,
+`alpine-mandoc`, `alpine-mc`, `alpine-memcached`, `alpine-openssh`,
+`alpine-parted`, `alpine-patch`, and `alpine-bluez` expose only `_init`/`_fini`;
+`alpine-patchelf` exposes lifecycle and generic C++ support routines; and
+`alpine-zstd` exposes lifecycle, trace-hook, and thread-pool helper symbols but
+no application entry point or core compression/decompression function.
+
+An ineligible row must retain a complete inventory, including when the locked
+symbol list is empty. An incomplete or emptied inventory fails the gate even
+when its checksum closure is refreshed. The retained symbol list and terminal
+`MeasuredIneligibility` diagnostic reason must match the policy's locked
+ineligibility evidence exactly.
 
 Every selected function has a terminal outcome. When a candidate fails without
 a sanitized producer classification, the report records an explicit `Unknown`
@@ -191,6 +219,21 @@ was 15,085 ms (`mpv`) and 7,956,186 sanitized bytes (Python). The tier upload
 contained 52,280,884 uncompressed bytes across 2,744 files. Nightly and release
 Slice 4a evidence remains pending. Payload bytes count retained file contents,
 not the compressed artifact size.
+
+The exact-head PR run #47599849965 at head `4c97e3c` independently passed all
+21 musl reports, with zero omitted and zero environment-unavailable rows. The
+independent aggregate replay also passed all 100 registry projects and layers.
+The slowest musl row was `alpine-fsarchiver` at 2,968 ms (2,968,819,813 ns); the
+largest sanitized musl row was `alpine-fish` at 435,525 bytes. The full visible
+100-row upload contained 52,429,216 uncompressed bytes across 2,830 files,
+within the 536,870,912-byte tier ceiling. All musl row runtime and sanitized
+evidence measurements were within the ratified 600,000 ms and 16 MiB per-row
+ceilings. The two selected functions ended in terminal candidate-stage
+`PassUnsupported` / `ProtectionUnsupportedInstruction` rejections; neither
+generated a candidate or transformed function. This is PR-tier evidence only;
+nightly and release evidence remain pending, and all three-tier acceptance
+checkboxes remain open. Payload bytes count retained file contents, not the
+compressed artifact size.
 
 A metadata-only baseline is retained at
 `fixtures/real-samples/baseline-aggregate.json` and
@@ -231,7 +274,7 @@ nanosecond interval directly with the runtime ceiling and independently
 recounts sanitized regular-file bytes. Either per-row overage fails the gate.
 Before upload, CI totals the visible uncompressed evidence payload and skips
 the artifact upload when it exceeds the tier ceiling. The CI summary lists all
-80 tracked rows and their row and tier budget status. If a Slice 4a row
+100 tracked rows and their row and tier budget status. If a Slice 4 row
 systematically exceeds a ratified limit, that limit must be renegotiated with
 the user; it is never raised silently.
 

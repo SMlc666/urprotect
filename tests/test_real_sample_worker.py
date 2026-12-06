@@ -121,13 +121,15 @@ FIRST_FAILURE_LAYER=environment CLI_SUCCESS=true SOURCE_ARTIFACT_SHA="{'a' * 64}
         self.assertEqual("not-applicable", record["layers"]["outerWrapper"]["actual"])
         self.assertIsNone(record["firstFailureLayer"])
 
-    def test_all_selected_glibc_rows_force_the_declared_closure_and_run_their_e2e(self) -> None:
+    def test_all_selected_glibc_and_musl_rows_force_their_runtime_closure_and_e2e(self) -> None:
         source = MATRIX.read_text(encoding="utf-8")
         policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
-        self.assertIn('"${row_protection_status}" == selected && "${runtime}" == "glibc"', source)
+        self.assertIn('"${row_protection_status}" == selected && ( "${runtime}" == "glibc" || "${runtime}" == "musl" )', source)
         self.assertIn('"${id}" == "nodejs"', source)
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
         self.assertEqual("musl", policy["pilotCandidates"]["alpine-7zip"]["runtime"])
+        self.assertEqual("selected", policy["projects"]["alpine-fsarchiver"]["selectionStatus"])
+        self.assertEqual("selected", policy["projects"]["alpine-dropbear"]["selectionStatus"])
         self.assertIn("run-real-sample-protection-e2e.py", source)
         self.assertIn("e2e-row-start-ns.txt", source)
         self.assertIn("e2e-row-end-ns.txt", source)

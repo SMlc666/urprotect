@@ -823,10 +823,12 @@ def check_function_protection_report(
             errors.append("unavailable source input must use the SourceUnavailable diagnostic")
         if resolutions:
             errors.append("unavailable source input must not claim selector resolutions")
-    elif policy_selection_status == "ineligible" and inventory_status == "complete":
+    elif policy_selection_status == "ineligible":
+        if inventory_status != "complete":
+            errors.append("measured-ineligible symbol inventory must be complete")
         if policy_selectors:
             errors.append("measured-ineligible policy row must not request selectors")
-        if inventory_symbols != (measured_ineligible_symbols or []):
+        if inventory_status == "complete" and inventory_symbols != (measured_ineligible_symbols or []):
             errors.append("measured-ineligible symbol inventory differs from the locked ineligibility evidence")
         if selection_status != "ineligible":
             errors.append("measured-ineligible policy row must be terminally classified ineligible")
@@ -2736,32 +2738,54 @@ def check_uploaded_payload_budget(artifact_root: Path) -> list[str]:
     return []
 
 
+def _check_runtime_tranche_environment(
+    project_id: str,
+    runtime: Any,
+    result: dict[str, Any] | None,
+    closure: dict[str, Any] | None,
+) -> list[str]:
+    """Keep environment-unavailable outcomes from counting as tranche row passes."""
+    if runtime not in {"glibc", "musl"}:
+        return []
+    errors: list[str] = []
+    if isinstance(closure, dict) and closure.get("status") == "environment-unavailable":
+        errors.append(f"{project_id}: {runtime} tranche runtime closure must not be environment-unavailable")
+    layers = result.get("layers") if isinstance(result, dict) else None
+    if isinstance(layers, dict):
+        for layer_name, layer in layers.items():
+            if isinstance(layer, dict) and layer.get("actual") == "environment-unavailable":
+                errors.append(f"{project_id}: {runtime} tranche {layer_name} layer must not be environment-unavailable")
+    return errors
+
+
 def check_glibc_tranche_environment(
     project_id: str,
     runtime: Any,
     result: dict[str, Any] | None,
     closure: dict[str, Any] | None,
 ) -> list[str]:
-    """Keep environment-unavailable outcomes from counting as glibc row passes."""
     if runtime != "glibc":
         return []
-    errors: list[str] = []
-    if isinstance(closure, dict) and closure.get("status") == "environment-unavailable":
-        errors.append(f"{project_id}: glibc tranche runtime closure must not be environment-unavailable")
-    layers = result.get("layers") if isinstance(result, dict) else None
-    if isinstance(layers, dict):
-        for layer_name, layer in layers.items():
-            if isinstance(layer, dict) and layer.get("actual") == "environment-unavailable":
-                errors.append(f"{project_id}: glibc tranche {layer_name} layer must not be environment-unavailable")
-    return errors
+    return _check_runtime_tranche_environment(project_id, runtime, result, closure)
 
 
-def _check_glibc_selector_review_identities(
+def check_musl_tranche_environment(
+    project_id: str,
+    runtime: Any,
+    result: dict[str, Any] | None,
+    closure: dict[str, Any] | None,
+) -> list[str]:
+    if runtime != "musl":
+        return []
+    return _check_runtime_tranche_environment(project_id, runtime, result, closure)
+
+
+def _check_tranche_selector_review_identities(
     project_id: str,
     policy_row: dict[str, Any],
     inventory: dict[str, Any] | None,
 ) -> list[str]:
-    """Bind every reviewed glibc selector identity to its measured symbol."""
+    """Bind every reviewed tranche selector identity to its measured symbol."""
     if inventory is None or inventory.get("status") != "complete":
         return []
     selectors = policy_row.get("selectors")
@@ -2806,16 +2830,18 @@ def _check_glibc_selector_review_identities(
     return errors
 
 
-def check_glibc_tranche_function_report(
+def _check_runtime_tranche_function_report(
     project_id: str,
+    tranche_runtime: str,
     policy_row: dict[str, Any] | None,
     inventory: dict[str, Any] | None,
     report: dict[str, Any] | None,
 ) -> list[str]:
-    """Require completed inventory and terminal function outcomes for glibc rows."""
+    """Require completed inventory and terminal function outcomes for one runtime tranche."""
+    label = f"{tranche_runtime} tranche"
     errors: list[str] = []
     if not isinstance(policy_row, dict):
-        return [f"{project_id}: glibc tranche policy row is missing"]
+        return [f"{project_id}: {label} policy row is missing"]
     disposition = policy_row.get("selectionStatus", "selected")
     inventory_status = inventory.get("status") if isinstance(inventory, dict) else None
     selection = report.get("selection") if isinstance(report, dict) else None
@@ -2824,32 +2850,52 @@ def check_glibc_tranche_function_report(
     candidate_run_status = report.get("candidateRunStatus") if isinstance(report, dict) else None
     if disposition == "selected":
         if inventory_status != "complete":
-            errors.append(f"{project_id}: selected glibc inventory must be complete")
+            errors.append(f"{project_id}: selected {tranche_runtime} inventory must be complete")
         if selection_status != "selected":
-            errors.append(f"{project_id}: selected glibc selector must resolve uniquely")
+            errors.append(f"{project_id}: selected {tranche_runtime} selector must resolve uniquely")
         selectors = policy_row.get("selectors")
         if not isinstance(selectors, list) or not selectors:
-            errors.append(f"{project_id}: selected glibc row has no locked selector")
+            errors.append(f"{project_id}: selected {tranche_runtime} row has no locked selector")
         if candidate_run_status != "completed":
-            errors.append(f"{project_id}: selected glibc function outcomes must be completed")
+            errors.append(f"{project_id}: selected {tranche_runtime} function outcomes must be completed")
         if not isinstance(functions, list) or not functions:
-            errors.append(f"{project_id}: selected glibc row has no terminal function outcome")
+            errors.append(f"{project_id}: selected {tranche_runtime} row has no terminal function outcome")
         elif isinstance(selectors, list) and len(functions) != len(selectors):
-            errors.append(f"{project_id}: selected glibc function outcomes do not cover every selector")
+            errors.append(f"{project_id}: selected {tranche_runtime} function outcomes do not cover every selector")
         if not isinstance(report.get("endToEnd") if isinstance(report, dict) else None, dict):
-            errors.append(f"{project_id}: selected glibc row has no terminal end-to-end outcome")
+            errors.append(f"{project_id}: selected {tranche_runtime} row has no terminal end-to-end outcome")
     elif disposition == "ineligible":
         if inventory_status == "blocked" or inventory_status is None:
-            errors.append(f"{project_id}: ineligible glibc inventory must not be blocked")
+            errors.append(f"{project_id}: ineligible {tranche_runtime} inventory must not be blocked")
+        if inventory_status != "complete":
+            errors.append(f"{project_id}: ineligible {tranche_runtime} inventory must be complete")
         if selection_status != "ineligible":
-            errors.append(f"{project_id}: ineligible glibc row must retain its measured disposition")
+            errors.append(f"{project_id}: ineligible {tranche_runtime} row must retain its measured disposition")
         if candidate_run_status != "not-started" or functions != []:
-            errors.append(f"{project_id}: ineligible glibc row must not invent function outcomes")
+            errors.append(f"{project_id}: ineligible {tranche_runtime} row must not invent function outcomes")
     else:
-        errors.append(f"{project_id}: glibc tranche selection disposition is unsupported")
+        errors.append(f"{project_id}: {label} selection disposition is unsupported")
     if disposition == "selected":
-        errors.extend(_check_glibc_selector_review_identities(project_id, policy_row, inventory))
+        errors.extend(_check_tranche_selector_review_identities(project_id, policy_row, inventory))
     return errors
+
+
+def check_glibc_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    return _check_runtime_tranche_function_report(project_id, "glibc", policy_row, inventory, report)
+
+
+def check_musl_tranche_function_report(
+    project_id: str,
+    policy_row: dict[str, Any] | None,
+    inventory: dict[str, Any] | None,
+    report: dict[str, Any] | None,
+) -> list[str]:
+    return _check_runtime_tranche_function_report(project_id, "musl", policy_row, inventory, report)
 
 
 def check_real_sample_child_evidence(
@@ -3089,11 +3135,18 @@ def expected_function_protection_aggregate(
     records: list[dict[str, Any]] = []
     errors: list[str] = []
     glibc_count = 0
+    musl_count = 0
+    bionic_count = 0
     for project_id in sorted(tracked_rows):
         project = project_by_id.get(project_id)
         target = project.get("target") if isinstance(project, dict) else None
-        if isinstance(target, dict) and target.get("runtime") == "glibc":
+        runtime = target.get("runtime") if isinstance(target, dict) else None
+        if runtime == "glibc":
             glibc_count += 1
+        elif runtime == "musl":
+            musl_count += 1
+        elif runtime == "bionic":
+            bionic_count += 1
         sample_root = root / project_id / "function-protection"
         try:
             report = read_json(sample_root / "report.json", f"{project_id}/function-protection/report.json")
@@ -3118,9 +3171,11 @@ def expected_function_protection_aggregate(
             "rootSha256": checksums.get("rootSha256"),
         })
     return {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "trackedProjectCount": len(tracked_rows),
         "glibcProjectCount": glibc_count,
+        "muslProjectCount": musl_count,
+        "bionicProjectCount": bionic_count,
         "observedProjectCount": len(records),
         "records": records,
     }, errors
@@ -3462,7 +3517,8 @@ def check_sample(
     tracked_row = tracked_rows.get(project_id) if isinstance(tracked_rows, dict) else None
     protection_rows = protection_policy.get("projects", {}) if isinstance(protection_policy, dict) else {}
     protection_row = protection_rows.get(project_id) if isinstance(protection_rows, dict) else None
-    if isinstance(tracked_row, dict) and tracked_row.get("runtime") == "glibc":
+    tracked_runtime_for_tranche = tracked_row.get("runtime") if isinstance(tracked_row, dict) else None
+    if isinstance(tracked_row, dict) and tracked_runtime_for_tranche in {"glibc", "musl"}:
         try:
             inventory_report = read_json(sample_root / "function-protection" / "inventory.json", f"{project_id}/function-protection/inventory.json")
         except EvidenceError:
@@ -3471,7 +3527,12 @@ def check_sample(
             function_report_for_tranche = read_json(sample_root / "function-protection" / "report.json", f"{project_id}/function-protection/report.json")
         except EvidenceError:
             function_report_for_tranche = None
-        errors.extend(check_glibc_tranche_function_report(
+        tranche_report_check = (
+            check_glibc_tranche_function_report
+            if tracked_runtime_for_tranche == "glibc"
+            else check_musl_tranche_function_report
+        )
+        errors.extend(tranche_report_check(
             project_id,
             protection_row if isinstance(protection_row, dict) else None,
             inventory_report if isinstance(inventory_report, dict) else None,
@@ -3480,9 +3541,10 @@ def check_sample(
     if tracked_row is not None:
         expected_runtime = project.get("target", {}).get("runtime") if isinstance(project.get("target"), dict) else None
         errors.extend(check_glibc_tranche_environment(
-            project_id,
-            tracked_row.get("runtime") if isinstance(tracked_row, dict) else None,
-            result,
+            project_id, tracked_runtime_for_tranche, result,
+            closure_record if isinstance(closure_record, dict) else None,
+        ) if tracked_runtime_for_tranche == "glibc" else check_musl_tranche_environment(
+            project_id, tracked_runtime_for_tranche, result,
             closure_record if isinstance(closure_record, dict) else None,
         ))
         if not isinstance(tracked_row, dict) or expected_runtime != tracked_row.get("runtime"):
@@ -3508,7 +3570,7 @@ def check_sample(
     tracked_runtime = tracked_row.get("runtime") if isinstance(tracked_row, dict) else None
     if (
         project_id == "gnu-bash"
-        or (tracked_runtime == "glibc" and selection_policy.get("selectionStatus", "selected") == "selected")
+        or (tracked_runtime in {"glibc", "musl"} and selection_policy.get("selectionStatus", "selected") == "selected")
     ):
         function_report_path = sample_root / "function-protection" / "report.json"
         try:

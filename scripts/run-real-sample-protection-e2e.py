@@ -585,7 +585,7 @@ def resolve_selected_row_policy(
     project: dict[str, Any],
     policy: dict[str, Any],
 ) -> tuple[str, str, dict[str, Any]]:
-    """Resolve one explicitly selected glibc row or the frozen Node.js row."""
+    """Resolve one explicitly selected glibc/musl row or the frozen Node.js row."""
     candidates = policy.get("pilotCandidates")
     candidate = candidates.get(project_id) if isinstance(candidates, dict) else None
     projects = policy.get("projects")
@@ -599,8 +599,8 @@ def resolve_selected_row_policy(
         raise RowError("measured-ineligible project must not run a selected-function candidate")
     if policy_row.get("selectionStatus", "selected") != "selected":
         raise RowError("project has an unsupported function-selection status")
-    if runtime not in {"glibc", "bionic"} or (runtime == "bionic" and project_id != "nodejs"):
-        raise RowError("end-to-end protection is limited to glibc rows and the frozen Node.js Bionic row")
+    if runtime not in {"glibc", "musl", "bionic"} or (runtime == "bionic" and project_id != "nodejs"):
+        raise RowError("end-to-end protection is limited to selected glibc/musl rows and the frozen Node.js Bionic row")
     if (
         candidate.get("runtime") != runtime
         or candidate.get("memberPath") != (provenance.get("artifactPath") if isinstance(provenance, dict) else None)
