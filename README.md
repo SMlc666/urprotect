@@ -358,9 +358,12 @@ python3 tests/test_real_sample_security.py
 
 The checked-in metadata-only baseline aggregate is
 [`fixtures/real-samples/baseline-aggregate.json`](fixtures/real-samples/baseline-aggregate.json).
-CI renders schema-2 aggregate evidence with distinct-identity feature
+CI keeps the top-level aggregate at schema 2, with distinct-identity feature
 frequencies, producer/runtime/loader/page-size coverage, diagnostics, and
-first-failure layers. Baseline metadata does not promote product support.
+first-failure layers. Its nested `functionProtection` projection is schema 3
+and records `trackedProjectCount`, `glibcProjectCount`, `muslProjectCount`, and
+`bionicProjectCount` alongside per-project records and checksum roots. Baseline
+metadata does not promote product support.
 
 Every pull request runs the full 100-project suite on the native
 `ubuntu-24.04-arm` runner; no affected-path or sample filter can reduce it.
@@ -380,15 +383,35 @@ CNB AArch64 inventory review selected only `alpine-fsarchiver` `dynsym:247`
 (`main`) and `alpine-dropbear` `dynsym:151` (`sha256_init`); the other 19 musl
 rows have explicit measured-ineligible records. All tracked rows retain an
 explicit report, and selectors remain exact and individually reviewed.
+The ineligible musl inventories show 16 projects with only `_init`/`_fini`,
+`busybox` with only utmp-family compatibility routines, `alpine-patchelf` with
+lifecycle and generic C++ support routines, and `alpine-zstd` with lifecycle,
+trace-hook, and thread-pool helpers but no application entry point or core
+compression/decompression function.
 
-The exact-head PR run #47556788568 (head `801b6eb`) measured the then-current
-80 tracked rows. Its independent gate passed all 100 registry projects and
+The exact-head Slice 4a PR run #47556788568 (head `801b6eb`) measured the
+then-current 80 tracked rows. Its independent gate passed all 100 registry projects and
 every layer; all 78 glibc reports passed, with no omitted inputs or
 environment-unavailable rows. The slowest glibc row was `mpv` at 15,085 ms and
 the largest glibc row evidence was Python at 7,956,186 bytes. The uncompressed
 upload payload was 52,280,884 bytes across 2,744 files, and raw inputs were
-absent. This is the Slice 4a PR observation only; Slice 4b hosted execution is
-pending.
+absent. This is the Slice 4a PR observation only; Slice 4b evidence is recorded
+separately below.
+
+The exact-head Slice 4b PR run [#47599849965](https://github.com/SMlc666/urprotect/actions/runs/47599849965)
+(head `4c97e3c`) independently passed 21/21 musl reports, with zero omitted
+inputs and zero environment-unavailable musl rows. The aggregate evidence
+replay also passed all 100 registry projects and layers. Across the musl
+tranche, the slowest row was `alpine-fsarchiver` at 2,968 ms (2,968,819,813 ns) and the
+largest sanitized row evidence was `alpine-fish` at 435,525 bytes. The full
+visible 100-row upload was 52,429,216 uncompressed bytes across 2,830 files,
+within the 536,870,912-byte tier budget. All musl row runtime and sanitized
+evidence measurements were within the 600,000 ms and 16 MiB per-row budgets;
+raw inputs were absent. The two selected functions ended in terminal
+candidate-stage `PassUnsupported` / `ProtectionUnsupportedInstruction`
+rejections; neither generated a candidate or transformed function. This
+records the PR tier only. Nightly and release must pass independently before
+the three-tier acceptance boxes can close.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

@@ -633,8 +633,9 @@ process count, output, and cleanup. A missing isolation capability is
 contract is an explicit `not-applicable` result, never a silent skip. The
 runner and `check-real-sample-evidence.py` retain normalized fingerprint,
 bounded readelf output, UrProtect JSON, hashes, environment facts, result
-classification, per-sample logs, and schema-2 aggregate coverage. The shared
-first-failure taxonomy is `acquisition`, `fingerprint`, `parse-model`,
+classification, per-sample logs, and schema-2 top-level aggregate coverage
+with schema-3 nested `functionProtection` coverage. The shared first-failure
+taxonomy is `acquisition`, `fingerprint`, `parse-model`,
 `static-validation`, `outer`, `host-context`, or `environment`.
 
 Real observations do not promote support. A parser/validator, packer, launcher,
@@ -645,14 +646,15 @@ controlled positive fixture, nearest-negative fixture, stable diagnostic, and
 updated contract/docs. `unexpected-rejection` and `unexpected-acceptance`
 keep the compatibility task open until classified and resolved.
 
-### Scenario: schema-2 real-sample evidence and aggregate contract
+### Scenario: real-sample evidence and aggregate contract
 
 #### 1. Scope / Trigger
 
 Changes to the public real-sample inspector, CI runner, evidence gate,
-aggregate renderer, registry validator, or candidate ledger must preserve one
-bounded schema across `pr`, `nightly`, and `release`. The checked-in baseline
-is metadata-only; only the native CI artifact root is execution evidence.
+aggregate renderer, registry validator, or candidate ledger must preserve the
+documented bounded evidence schemas across `pr`, `nightly`, and `release`. The
+checked-in baseline is metadata-only; only the native CI artifact root is
+execution evidence.
 
 #### 2. Signatures
 
@@ -678,10 +680,17 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   field cannot otherwise override the retained evidence. The supported values
   are `acquisition`, `fingerprint`, `parse-model`,
   `static-validation`, `outer`, `host-context`, and `environment`.
-- Schema-2 aggregate output contains `identityCount`, `coverage` with target,
-  current count, and shortfall, `featureHistogram`, `firstFailureLayers`, and
-  project IDs. Feature frequency is counted by distinct `identityKey`, not by
-  variants.
+- The top-level aggregate remains schema 2 and contains `identityCount`,
+  `coverage` with target, current count, and shortfall, `featureHistogram`,
+  `firstFailureLayers`, and project IDs. Feature frequency is counted by
+  distinct `identityKey`, not by variants. Its nested `functionProtection`
+  evidence is schema 3 and includes `trackedProjectCount`, `glibcProjectCount`,
+  `muslProjectCount`, and `bionicProjectCount`, plus per-project selection
+  records and checksum roots.
+- A policy-ineligible function-protection row must retain a complete measured
+  symbol inventory. The retained symbols and `MeasuredIneligibility` reason
+  must exactly match policy. An incomplete or emptied inventory fails the
+  gate, even if its checksum closure is recomputed.
 - Features at or above 5% require a matching entry in
   `fixtures/real-samples/feature-dispositions.json`; a disposition never
   changes product support status.
