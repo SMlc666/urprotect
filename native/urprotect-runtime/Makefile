@@ -103,6 +103,7 @@ DYNAMIC_IMPORT_FIXTURE_S := $(BUILD_DIR)/host-context-dynamic-import-fixture.S.o
 STATIC_FUNCTION_POINTER_FIXTURE := $(BUILD_DIR)/host-context-static-function-pointer-fixture.so
 STATIC_FUNCTION_POINTER_FIXTURE_OBJECT := $(BUILD_DIR)/host-context-static-function-pointer-fixture.o
 NATIVE_IMAGE_HANDOFF := $(BUILD_DIR)/native-image-handoff
+NATIVE_IMAGE_HANDOFF_STATIC := $(BUILD_DIR)/native-image-handoff-static
 HOST_CONTEXT_IMAGE_HANDOFF := $(BUILD_DIR)/host-context-image-handoff
 NATIVE_PROCESS_IDENTITY_TEST := $(BUILD_DIR)/native-process-identity-self-test
 HOST_IMAGE_VALIDATION_PROBE := $(BUILD_DIR)/host-image-validation-probe
@@ -121,7 +122,7 @@ ENTRY_FIXTURE_LDFLAGS ?=
 INDIRECT_CONTROL_FIXTURE_LDFLAGS ?=
 HOST_CONTEXT_PLATFORM_CFLAGS ?=
 
-.PHONY: all test runtime self-test host-context-launcher host-context-entry-fixture host-context-image-handoff host-image-validation-probe tls-validation-test symbol-fixture symbol-self-test plt-fixture plt-self-test version-self-test dependency-fixture tls-fixture tlsle-fixture tlsld-fixture tlsgd-fixture tlsdesc-fixture tls-outer-fixtures threaded-tls-fixture threaded-tls-harness threaded-tls-trace-test threaded-tls-runtime-test thread-adapter-test cfi-fixture cfi-runtime-test jump-table-fixture jump-table-index-clobber-fixture external-jump-table-fixture external-provider-fixtures external-provider-self-test external-provider-image-handoff external-provider-provider-loaded-rollback-test shared-jump-table-fixture dynamic-import-fixture static-function-pointer-fixture native-image-handoff native-handoff-test native-process-identity-self-test property-fixture graph-fixture graph-self-test contract-probe contract-check clean check-host
+.PHONY: all test runtime self-test host-context-launcher host-context-entry-fixture host-context-image-handoff host-image-validation-probe tls-validation-test symbol-fixture symbol-self-test plt-fixture plt-self-test version-self-test dependency-fixture tls-fixture tlsle-fixture tlsld-fixture tlsgd-fixture tlsdesc-fixture tls-outer-fixtures threaded-tls-fixture threaded-tls-harness threaded-tls-trace-test threaded-tls-runtime-test thread-adapter-test cfi-fixture cfi-runtime-test jump-table-fixture jump-table-index-clobber-fixture external-jump-table-fixture external-provider-fixtures external-provider-self-test external-provider-image-handoff external-provider-provider-loaded-rollback-test shared-jump-table-fixture dynamic-import-fixture static-function-pointer-fixture native-image-handoff native-image-handoff-static native-handoff-test native-handoff-static-test native-process-identity-self-test property-fixture graph-fixture graph-self-test contract-probe contract-check clean check-host
 
 all: test
 
@@ -253,9 +254,25 @@ tls-validation-test: $(TLS_VALIDATION_TEST)
 native-handoff-test: $(NATIVE_IMAGE_HANDOFF)
 	./test_native_image_handoff.sh "$(NATIVE_IMAGE_HANDOFF)"
 
+native-image-handoff-static: $(NATIVE_IMAGE_HANDOFF_STATIC)
+
+native-handoff-static-test: $(NATIVE_IMAGE_HANDOFF_STATIC)
+	@headers="$(BUILD_DIR)/native-image-handoff-static.program-headers.txt"; \
+	if ! readelf -lW "$(NATIVE_IMAGE_HANDOFF_STATIC)" > "$$headers"; then \
+	  echo 'could not inspect the static native handoff helper' >&2; exit 1; \
+	fi; \
+	if grep -q 'INTERP' "$$headers"; then \
+	  echo 'static native handoff helper unexpectedly has a dynamic interpreter' >&2; exit 1; \
+	fi
+	./test_native_image_handoff_static.sh "$(NATIVE_IMAGE_HANDOFF_STATIC)"
+
 $(NATIVE_IMAGE_HANDOFF): native_image_handoff.c ../urprotect-launcher/sha256.c ../urprotect-launcher/sha256.h
 	@mkdir -p "$(BUILD_DIR)"
 	$(CC) $(CPPFLAGS) $(CFLAGS) native_image_handoff.c ../urprotect-launcher/sha256.c -o "$@"
+
+$(NATIVE_IMAGE_HANDOFF_STATIC): native_image_handoff.c ../urprotect-launcher/sha256.c ../urprotect-launcher/sha256.h
+	@mkdir -p "$(BUILD_DIR)"
+	musl-gcc $(CPPFLAGS) $(CFLAGS) -DURPROTECT_EXECVEAT_SYSCALL=1 -static native_image_handoff.c ../urprotect-launcher/sha256.c -o "$@"
 
 $(HOST_CONTEXT_IMAGE_HANDOFF): host_context_image_handoff.c native_process_identity.c native_process_identity.h ../urprotect-launcher/sha256.c ../urprotect-launcher/sha256.h $(BUILD_DIR)/host_adapter.o $(BUILD_DIR)/host_image_validation.o
 	@mkdir -p "$(BUILD_DIR)"

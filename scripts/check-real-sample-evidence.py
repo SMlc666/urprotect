@@ -31,6 +31,8 @@ from real_sample_schema import (
     first_failure_layer,
     diagnostic_code,
     observed_features,
+    project_handoff_process_diagnostic,
+    validate_handoff_process_diagnostic_projection,
     ISOLATION_ENVIRONMENT_STATUS,
     ISOLATION_TIMEOUT_STATUS,
     LAYERS,
@@ -372,12 +374,35 @@ def check_real_sample_protection_end_to_end(
         parsed_failure, failure_errors = _protection_failure(failure, f"{label} firstFailure", first_failure_stage)
         errors.extend(failure_errors)
         if parsed_failure is not None:
+            allowed_failure_fields = {"stage", "diagnostic", "replay"}
+            if "processDiagnostic" in parsed_failure:
+                allowed_failure_fields.add("processDiagnostic")
+            if "_environmentUnavailable" in parsed_failure:
+                # Older retained reports include this internal resolution bit.
+                # Keep replay compatible while constraining it to a boolean.
+                allowed_failure_fields.add("_environmentUnavailable")
+                if not isinstance(parsed_failure.get("_environmentUnavailable"), bool):
+                    errors.append(f"{label} firstFailure environment marker must be boolean")
+            if set(parsed_failure) != allowed_failure_fields:
+                errors.append(f"{label} firstFailure has unsupported fields")
             diagnostic = parsed_failure.get("diagnostic")
             if isinstance(diagnostic, dict):
                 message = diagnostic.get("message")
                 if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
                     errors.append(f"{label} first-failure diagnostic is not sanitized")
                 errors.extend(_check_real_sample_replay(parsed_failure.get("replay"), label))
+                process_diagnostic = parsed_failure.get("processDiagnostic")
+                if process_diagnostic is not None:
+                    errors.extend(validate_handoff_process_diagnostic_projection(process_diagnostic))
+                    replay = parsed_failure.get("replay")
+                    if (
+                        first_failure_stage != "baseline-target-behavior"
+                        or not isinstance(replay, dict)
+                        or replay.get("commandId") != "real-sample.native-image-handoff"
+                    ):
+                        errors.append(f"{label} process diagnostic is not attached to a native handoff failure")
+                    elif isinstance(process_diagnostic, dict) and replay.get("exitStatus") != process_diagnostic.get("exitStatus"):
+                        errors.append(f"{label} process diagnostic exit status differs from its replay")
                 function_failure = function.get("firstFailure")
                 if (
                     not isinstance(function_failure, dict)
@@ -2918,6 +2943,92 @@ def check_bionic_tranche_function_report(
     return _check_runtime_tranche_function_report(project_id, "bionic", policy_row, inventory, report)
 
 
+def _check_handoff_process_diagnostic_binding(
+    end_to_end: dict[str, Any],
+    child_root: Path,
+    *,
+    project_id: str,
+) -> list[str]:
+    label = f"{project_id}: reported process diagnostic"
+    first_failure = end_to_end.get("firstFailure")
+    first_failure = first_failure if isinstance(first_failure, dict) else {}
+    reported = first_failure.get("processDiagnostic")
+    sidecar_path = child_root / "handoff-process-diagnostic.json"
+    if sidecar_path.is_symlink():
+        return [f"{label} child sidecar is a symlink"]
+    if not sidecar_path.exists():
+        if reported is not None:
+            return [f"{label} has no retained child sidecar"]
+        replay = first_failure.get("replay")
+        if (
+            first_failure.get("stage") == "baseline-target-behavior"
+            and isinstance(replay, dict)
+            and replay.get("commandId") == "real-sample.native-image-handoff"
+            and isinstance(replay.get("exitStatus"), int)
+            and not isinstance(replay.get("exitStatus"), bool)
+            and replay["exitStatus"] != 0
+        ):
+            isolation_path = child_root / "handoff-isolation.json"
+            if isolation_path.is_symlink():
+                return [f"{label} retained handoff isolation result is a symlink"]
+            try:
+                isolation_metadata = isolation_path.lstat()
+                if (
+                    not stat.S_ISREG(isolation_metadata.st_mode)
+                    or isolation_metadata.st_size <= 0
+                    or isolation_metadata.st_size > 64 * 1024
+                ):
+                    return [f"{label} retained handoff isolation result is not a bounded regular file"]
+                isolation_result = json.loads(isolation_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeError, json.JSONDecodeError):
+                return [f"{label} retained handoff isolation result is unreadable or malformed"]
+            isolation_errors = validate_isolation_result(isolation_result)
+            if isolation_errors:
+                return [f"{label} retained handoff isolation result is invalid"]
+            if (
+                isolation_result.get("attempted") is True
+                and isolation_result.get("readinessSeen") is True
+                and isolation_result.get("outcome") == "target-exit"
+                and isinstance(isolation_result.get("targetStatus"), int)
+                and not isinstance(isolation_result.get("targetStatus"), bool)
+                and isolation_result["targetStatus"] != 0
+            ):
+                return [f"{label} post-readiness handoff failure has no retained process diagnostic"]
+        return []
+    try:
+        metadata = sidecar_path.lstat()
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_size <= 0 or metadata.st_size > 64 * 1024:
+            return [f"{label} child sidecar is not a bounded regular file"]
+        sidecar = json.loads(sidecar_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return [f"{label} child sidecar is unreadable or malformed"]
+    if not isinstance(sidecar, dict):
+        return [f"{label} child sidecar is not an object"]
+
+    command_path = child_root / "handoff-command.json"
+    if command_path.is_symlink():
+        return [f"{label} command record is a symlink"]
+    try:
+        command_metadata = command_path.lstat()
+        if not stat.S_ISREG(command_metadata.st_mode) or command_metadata.st_size <= 0 or command_metadata.st_size > 64 * 1024:
+            return [f"{label} command record is not a bounded regular file"]
+        command = json.loads(command_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return [f"{label} command record is unreadable or malformed"]
+    if not isinstance(command, dict) or command.get("commandId") != "real-sample.native-image-handoff":
+        return [f"{label} command record is unsupported"]
+    exit_status = command.get("exitStatus")
+    if isinstance(exit_status, bool) or not isinstance(exit_status, int):
+        return [f"{label} command record has no valid exit status"]
+    try:
+        expected = project_handoff_process_diagnostic(sidecar, expected_exit_status=exit_status)
+    except ValueError:
+        return [f"{label} child sidecar is invalid"]
+    if reported is None or reported != expected:
+        return [f"{label} differs from the retained child diagnostic"]
+    return []
+
+
 def check_real_sample_child_evidence(
     sample_root: Path,
     artifacts_root: Path,
@@ -2930,6 +3041,11 @@ def check_real_sample_child_evidence(
 ) -> list[str]:
     unit = f"real-sample.{project_id}"
     child_root = artifacts_root / "protected-image" / tier / runtime / unit
+    errors = _check_handoff_process_diagnostic_binding(
+        end_to_end,
+        child_root,
+        project_id=project_id,
+    )
     stages = end_to_end.get("stages")
     protected_stage = next(
         (stage for stage in stages if isinstance(stage, dict) and stage.get("name") == "protected-image"),
@@ -2940,10 +3056,9 @@ def check_real_sample_child_evidence(
         None,
     ) if isinstance(stages, list) else None
     if protected_stage is None or candidate_stage is None:
-        return [f"{project_id}: end-to-end stages omit candidate or Protected Image"]
-    errors: list[str] = []
+        return errors + [f"{project_id}: end-to-end stages omit candidate or Protected Image"]
     if child_root.is_symlink():
-        return [f"{project_id}: Protected Image root is a symlink"]
+        return errors + [f"{project_id}: Protected Image root is a symlink"]
     if not child_root.exists():
         if end_to_end.get("status") == "passed" or protected_stage.get("status") == "passed":
             errors.append(f"{project_id}: Protected Image root is missing for a passed row")
@@ -2951,9 +3066,9 @@ def check_real_sample_child_evidence(
             errors.append(f"{project_id}: Protected Image stage is not-run after candidate passed")
         return errors
     if not child_root.is_dir():
-        return [f"{project_id}: Protected Image root is not a directory"]
+        return errors + [f"{project_id}: Protected Image root is not a directory"]
     if candidate_stage.get("status") != "passed" and protected_stage.get("status") == "not-run":
-        return [f"{project_id}: Protected Image root exists although the candidate stage did not run"]
+        return errors + [f"{project_id}: Protected Image root exists although the candidate stage did not run"]
 
     stage: dict[str, Any] = {}
     try:

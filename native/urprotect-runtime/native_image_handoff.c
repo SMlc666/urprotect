@@ -16,6 +16,7 @@
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -408,6 +409,20 @@ static bool capture_child_streams(
     return success;
 }
 
+static int invoke_execveat(
+    int directory_fd,
+    const char *path,
+    char *const arguments[],
+    char *const environment[],
+    int flags)
+{
+#if defined(URPROTECT_EXECVEAT_SYSCALL)
+    return (int)syscall(SYS_execveat, directory_fd, path, arguments, environment, flags);
+#else
+    return execveat(directory_fd, path, arguments, environment, flags);
+#endif
+}
+
 static bool run_target(
     int memfd,
     char **target_argv,
@@ -460,7 +475,7 @@ static bool run_target(
         }
         (void)close(stdout_pipe[1]);
         (void)close(stderr_pipe[1]);
-        execveat(memfd, "", target_argv, environ, AT_EMPTY_PATH_VALUE);
+        invoke_execveat(memfd, "", target_argv, environ, AT_EMPTY_PATH_VALUE);
         int primary_errno = errno;
         child_exec_event primary_event = { CHILD_EXEC_PRIMARY_FAILED, primary_errno };
         if (!write_all(exec_error_pipe[1], (const uint8_t *)&primary_event, sizeof(primary_event))) {
@@ -476,7 +491,7 @@ static bool run_target(
             if (!write_all(exec_error_pipe[1], (const uint8_t *)&fallback_event, sizeof(fallback_event))) {
                 _exit(126);
             }
-            execveat(AT_FDCWD, fallback_path, target_argv, environ, 0);
+            invoke_execveat(AT_FDCWD, fallback_path, target_argv, environ, 0);
             child_exec_event fallback_failure = { CHILD_EXEC_FALLBACK_FAILED, errno };
             if (!write_all(exec_error_pipe[1], (const uint8_t *)&fallback_failure, sizeof(fallback_failure))) {
                 _exit(126);

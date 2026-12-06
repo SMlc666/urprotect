@@ -18,6 +18,7 @@ import re
 import selectors
 import signal
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -27,6 +28,8 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
+from real_sample_schema import project_handoff_process_diagnostic
+
 STAGE_NAMES = (
     "original-input",
     "candidate",
@@ -115,6 +118,21 @@ def regular_file(
     return metadata
 
 
+def _load_handoff_process_diagnostic(
+    unit_root: Path,
+    *,
+    expected_exit_status: int,
+) -> dict[str, Any] | None:
+    path = unit_root / "handoff-process-diagnostic.json"
+    if not path.exists() and not path.is_symlink():
+        return None
+    regular_file(path, "handoff process diagnostic", maximum=64 * 1024)
+    return project_handoff_process_diagnostic(
+        load_json(path, "handoff process diagnostic"),
+        expected_exit_status=expected_exit_status,
+    )
+
+
 def file_sha256(path: Path, *, maximum: int = MAX_ELF_BYTES, allow_empty: bool = False) -> str:
     before = regular_file(path, str(path), maximum=maximum, allow_empty=allow_empty)
     flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0)
@@ -141,6 +159,155 @@ def file_sha256(path: Path, *, maximum: int = MAX_ELF_BYTES, allow_empty: bool =
         return digest.hexdigest()
     finally:
         os.close(descriptor)
+
+
+def _runtime_loader_sha256(runtime_root: Path, loader_path: str) -> str:
+    """Hash the loader resolved as the runtime closure's root would resolve it."""
+    if (
+        not isinstance(loader_path, str)
+        or not loader_path.startswith("/")
+        or len(loader_path.encode("utf-8", errors="replace")) > 4096
+        or "\x00" in loader_path
+    ):
+        raise RowError("runtime loader path is invalid")
+    pending = loader_path[1:].split("/")
+    if not pending or len(pending) > 256 or any(part in {"", ".", ".."} for part in pending):
+        raise RowError("runtime loader path is not canonical")
+
+    root = Path(os.path.abspath(runtime_root))
+    try:
+        root_metadata = root.lstat()
+    except OSError as error:
+        raise RowError("runtime closure root is unavailable for loader measurement") from error
+    if (
+        stat.S_ISLNK(root_metadata.st_mode)
+        or not stat.S_ISDIR(root_metadata.st_mode)
+        or Path(os.path.realpath(root)) != root
+    ):
+        raise RowError("runtime closure root is unsafe for loader measurement")
+
+    directory_flags = os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_DIRECTORY", 0)
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        root_fd = os.open(root, directory_flags | nofollow)
+    except OSError as error:
+        raise RowError("runtime closure root could not be opened for loader measurement") from error
+    directory_fds = [root_fd]
+    link_count = 0
+    try:
+        opened_root = os.fstat(root_fd)
+        if (opened_root.st_dev, opened_root.st_ino) != (root_metadata.st_dev, root_metadata.st_ino):
+            raise RowError("runtime closure root changed during loader measurement")
+
+        while pending:
+            component = pending.pop(0)
+            if component == "..":
+                if len(directory_fds) == 1:
+                    raise RowError("runtime loader symlink escapes its closure")
+                os.close(directory_fds.pop())
+                continue
+            try:
+                metadata = os.stat(component, dir_fd=directory_fds[-1], follow_symlinks=False)
+            except OSError as error:
+                raise RowError("runtime loader is unavailable inside its closure") from error
+
+            if stat.S_ISLNK(metadata.st_mode):
+                link_count += 1
+                if link_count > 40:
+                    raise RowError("runtime loader symlink chain exceeds its bound")
+                try:
+                    target = os.readlink(component, dir_fd=directory_fds[-1])
+                except OSError as error:
+                    raise RowError("runtime loader symlink could not be read safely") from error
+                if (
+                    not isinstance(target, str)
+                    or not target
+                    or len(target.encode("utf-8", errors="replace")) > 4096
+                    or "\x00" in target
+                ):
+                    raise RowError("runtime loader symlink target is invalid")
+                target_parts = [part for part in target.split("/") if part not in {"", "."}]
+                if target.startswith("/"):
+                    while len(directory_fds) > 1:
+                        os.close(directory_fds.pop())
+                pending = target_parts + pending
+                if len(pending) > 256:
+                    raise RowError("runtime loader resolution exceeds its component bound")
+                continue
+
+            if pending:
+                if not stat.S_ISDIR(metadata.st_mode):
+                    raise RowError("runtime loader path contains a non-directory component")
+                directory_fd = -1
+                try:
+                    directory_fd = os.open(
+                        component,
+                        directory_flags | nofollow,
+                        dir_fd=directory_fds[-1],
+                    )
+                    opened_directory = os.fstat(directory_fd)
+                except OSError as error:
+                    if directory_fd >= 0:
+                        os.close(directory_fd)
+                    raise RowError("runtime loader directory changed during measurement") from error
+                if (
+                    not stat.S_ISDIR(opened_directory.st_mode)
+                    or (opened_directory.st_dev, opened_directory.st_ino)
+                    != (metadata.st_dev, metadata.st_ino)
+                ):
+                    os.close(directory_fd)
+                    raise RowError("runtime loader directory changed during measurement")
+                directory_fds.append(directory_fd)
+                continue
+
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size <= 0 or metadata.st_size > MAX_ELF_BYTES:
+                raise RowError("runtime loader is not a bounded regular file")
+            try:
+                loader_fd = os.open(
+                    component,
+                    os.O_RDONLY | os.O_CLOEXEC | nofollow,
+                    dir_fd=directory_fds[-1],
+                )
+            except OSError as error:
+                raise RowError("runtime loader changed during measurement") from error
+            try:
+                opened_loader = os.fstat(loader_fd)
+                if (
+                    not stat.S_ISREG(opened_loader.st_mode)
+                    or (opened_loader.st_dev, opened_loader.st_ino, opened_loader.st_size)
+                    != (metadata.st_dev, metadata.st_ino, metadata.st_size)
+                ):
+                    raise RowError("runtime loader changed during measurement")
+                digest = hashlib.sha256()
+                total = 0
+                while True:
+                    chunk = os.read(loader_fd, min(1024 * 1024, MAX_ELF_BYTES + 1 - total))
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > MAX_ELF_BYTES:
+                        raise RowError("runtime loader exceeds its measurement bound")
+                    digest.update(chunk)
+                final_loader = os.fstat(loader_fd)
+                if (
+                    total != opened_loader.st_size
+                    or (final_loader.st_dev, final_loader.st_ino, final_loader.st_size, final_loader.st_mtime_ns)
+                    != (
+                        opened_loader.st_dev,
+                        opened_loader.st_ino,
+                        opened_loader.st_size,
+                        opened_loader.st_mtime_ns,
+                    )
+                ):
+                    raise RowError("runtime loader changed while being hashed")
+                return digest.hexdigest()
+            finally:
+                os.close(loader_fd)
+
+        raise RowError("runtime loader path resolves to no file")
+    finally:
+        while directory_fds:
+            os.close(directory_fds.pop())
 
 
 def bounded_read(path: Path, *, maximum: int = MAX_ELF_BYTES) -> bytes:
@@ -519,6 +686,28 @@ def _first_failure(
     }
 
 
+def _attach_handoff_process_diagnostic(
+    first_failure: dict[str, Any],
+    unit_root: Path,
+    handoff_command: dict[str, Any] | None,
+) -> None:
+    if (
+        first_failure.get("stage") != "baseline-target-behavior"
+        or not isinstance(handoff_command, dict)
+        or handoff_command.get("commandId") != "real-sample.native-image-handoff"
+        or isinstance(handoff_command.get("exitStatus"), bool)
+        or not isinstance(handoff_command.get("exitStatus"), int)
+        or handoff_command["exitStatus"] == 0
+    ):
+        return
+    projection = _load_handoff_process_diagnostic(
+        unit_root,
+        expected_exit_status=handoff_command["exitStatus"],
+    )
+    if projection is not None:
+        first_failure["processDiagnostic"] = projection
+
+
 def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
     if not isinstance(function, dict):
         return UNKNOWN_PRODUCER_OUTCOME.copy()
@@ -827,9 +1016,7 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             "imageId": base_image.get("id"),
         })
     else:
-        loader_file = runtime_root / loader_path.lstrip("/")
-        if loader_file.is_file() and not loader_file.is_symlink():
-            loader_sha256 = file_sha256(loader_file)
+        loader_sha256 = _runtime_loader_sha256(runtime_root, loader_path)
         runtime_identity["loaderSha256"] = loader_sha256
 
     protection_root = sample_root / "function-protection"
@@ -1064,6 +1251,11 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                         "baseline-target-behavior", "BehaviorValidationFailed",
                         "Baseline and rehydrated target behavior did not both pass.", replay,
                         environment_unavailable=environment_unavailable,
+                    )
+                    _attach_handoff_process_diagnostic(
+                        end_to_end["firstFailure"],
+                        unit_root,
+                        handoff_command,
                     )
                     stages.append(_stage(
                         "baseline-target-behavior", "environment-unavailable" if environment_unavailable else "failed"

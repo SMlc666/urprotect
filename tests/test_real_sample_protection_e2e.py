@@ -16,6 +16,8 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNNER = ROOT / "scripts/run-real-sample-protection-e2e.py"
+sys.path.insert(0, str(ROOT / "scripts"))
+import real_sample_schema as REAL_SAMPLE_SCHEMA  # noqa: E402
 SPEC = importlib.util.spec_from_file_location("real_sample_protection_e2e", RUNNER)
 assert SPEC is not None and SPEC.loader is not None
 E2E = importlib.util.module_from_spec(SPEC)
@@ -40,7 +42,177 @@ NODEJS_IDENTITY = {
 NODEJS_SOURCE_SHA256 = "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6"
 
 
+def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
+    loader_bytes = b"synthetic test runtime loader"
+    loader = runtime_root / loader_path.lstrip("/")
+    loader.parent.mkdir(parents=True, exist_ok=True)
+    loader.write_bytes(loader_bytes)
+    return hashlib.sha256(loader_bytes).hexdigest()
+
+
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_runtime_loader_digest_follows_absolute_symlink_inside_closure(self) -> None:
+        loader_bytes = b"registry-bound runtime loader bytes"
+        with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
+            root = Path(directory)
+            loader = root / "lib/aarch64-linux-gnu/ld-linux-aarch64.so.1"
+            loader.parent.mkdir(parents=True)
+            loader.write_bytes(loader_bytes)
+            alias = root / "lib64/ld-linux-aarch64.so.1"
+            alias.parent.mkdir(parents=True)
+            alias.symlink_to("/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1")
+            relative_alias = root / "lib/ld-linux-aarch64.so.1"
+            relative_alias.symlink_to("aarch64-linux-gnu/ld-linux-aarch64.so.1")
+
+            self.assertEqual(
+                hashlib.sha256(loader_bytes).hexdigest(),
+                E2E._runtime_loader_sha256(root, "/lib64/ld-linux-aarch64.so.1"),
+            )
+            self.assertEqual(
+                hashlib.sha256(loader_bytes).hexdigest(),
+                E2E._runtime_loader_sha256(root, "/lib/ld-linux-aarch64.so.1"),
+            )
+
+    def test_runtime_loader_digest_rejects_missing_or_escaping_loader(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
+            root = Path(directory)
+            (root / "lib").mkdir()
+            escaping_alias = root / "lib/ld-linux-aarch64.so.1"
+            escaping_alias.symlink_to("/../../etc/passwd")
+
+            with self.assertRaises(E2E.RowError):
+                E2E._runtime_loader_sha256(root, "/lib/ld-linux-aarch64.so.1")
+            with self.assertRaises(E2E.RowError):
+                E2E._runtime_loader_sha256(root, "/lib/missing-loader.so")
+
+    def test_handoff_process_diagnostic_projection_is_useful_and_contains_no_bindings(self) -> None:
+        sanitized_stderr = (
+            "<path>: <path>: version `GLIBC_2.38' not found (required by <path>\n"
+        )
+        record = {
+            "schemaVersion": 1,
+            "kind": "native-handoff-process-diagnostic",
+            "producer": "rehydration-isolation-diagnostics.py",
+            "commandId": "real-sample.native-image-handoff",
+            "resultPath": "handoff-isolation.json",
+            "resultSha256": "a" * 64,
+            "outcome": "target-exit",
+            "attempted": True,
+            "readinessSeen": True,
+            "modeSelection": {"mode": "root"},
+            "exitStatus": 1,
+            "isolationStdoutBytes": 0,
+            "isolationStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "sanitizedStdout": "",
+            "sanitizedStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "isolationStderrBytes": len(sanitized_stderr.encode()),
+            "isolationStderrSha256": "b" * 64,
+            "sanitizedStderr": sanitized_stderr,
+            "sanitizedStderrSha256": hashlib.sha256(sanitized_stderr.encode()).hexdigest(),
+            "summary": "isolated native-handoff command exited 1 after readiness: "
+            "<path>: <path>: version `GLIBC_2.38' not found (required by <path>",
+        }
+
+        projection = REAL_SAMPLE_SCHEMA.project_handoff_process_diagnostic(
+            record, expected_exit_status=1
+        )
+
+        self.assertEqual("<path>", projection["sanitizedStderr"].split(":", 1)[0])
+        self.assertIn("GLIBC_2.38", projection["summary"])
+        serialized = json.dumps(projection)
+        self.assertNotIn("sha256", serialized.lower())
+        self.assertNotIn("a" * 64, serialized)
+        self.assertNotIn("b" * 64, serialized)
+        self.assertNotIn("/tmp/", serialized)
+        self.assertNotIn("nested-target-output", serialized)
+
+    def test_handoff_process_diagnostic_is_projected_into_failure_report_not_target_streams(self) -> None:
+        sanitized_stderr = "<path>: version `GLIBC_2.38' not found (required by <path>\n"
+        record = {
+            "schemaVersion": 1,
+            "kind": "native-handoff-process-diagnostic",
+            "producer": "rehydration-isolation-diagnostics.py",
+            "commandId": "real-sample.native-image-handoff",
+            "resultPath": "handoff-isolation.json",
+            "resultSha256": "a" * 64,
+            "outcome": "target-exit",
+            "attempted": True,
+            "readinessSeen": True,
+            "modeSelection": {"mode": "root"},
+            "exitStatus": 1,
+            "isolationStdoutBytes": 0,
+            "isolationStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "sanitizedStdout": "",
+            "sanitizedStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "isolationStderrBytes": len(sanitized_stderr.encode()),
+            "isolationStderrSha256": "b" * 64,
+            "sanitizedStderr": sanitized_stderr,
+            "sanitizedStderrSha256": hashlib.sha256(sanitized_stderr.encode()).hexdigest(),
+            "summary": "isolated native-handoff command exited 1 after readiness: "
+            "<path>: version `GLIBC_2.38' not found (required by <path>",
+        }
+        command = {
+            "commandId": "real-sample.native-image-handoff",
+            "exitStatus": 1,
+        }
+        first_failure = {
+            "stage": "baseline-target-behavior",
+            "diagnostic": {"code": "BehaviorValidationFailed", "message": "The handoff failed."},
+            "replay": command,
+        }
+
+        with tempfile.TemporaryDirectory(prefix="real-sample-process-diagnostic-") as directory:
+            unit_root = Path(directory)
+            (unit_root / "handoff-process-diagnostic.json").write_text(json.dumps(record), encoding="utf-8")
+            (unit_root / "target.stderr").write_text("nested-target-output must stay private", encoding="utf-8")
+
+            E2E._attach_handoff_process_diagnostic(first_failure, unit_root, command)
+
+        projection = first_failure["processDiagnostic"]
+        self.assertIn("GLIBC_2.38", projection["sanitizedStderr"])
+        self.assertNotIn("nested-target-output", json.dumps(projection))
+        self.assertNotIn("sha256", json.dumps(projection).lower())
+
+    def test_handoff_process_diagnostic_projection_rejects_raw_path_token_and_digest(self) -> None:
+        sanitized_stderr = "safe loader error"
+        record = {
+            "schemaVersion": 1,
+            "kind": "native-handoff-process-diagnostic",
+            "producer": "rehydration-isolation-diagnostics.py",
+            "commandId": "real-sample.native-image-handoff",
+            "resultPath": "handoff-isolation.json",
+            "resultSha256": "a" * 64,
+            "outcome": "target-exit",
+            "attempted": True,
+            "readinessSeen": True,
+            "modeSelection": {"mode": "root"},
+            "exitStatus": 1,
+            "isolationStdoutBytes": 0,
+            "isolationStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "sanitizedStdout": "",
+            "sanitizedStdoutSha256": hashlib.sha256(b"").hexdigest(),
+            "isolationStderrBytes": len(sanitized_stderr.encode()),
+            "isolationStderrSha256": "b" * 64,
+            "sanitizedStderr": sanitized_stderr,
+            "sanitizedStderrSha256": hashlib.sha256(sanitized_stderr.encode()).hexdigest(),
+            "summary": "isolated native-handoff command exited 1 after readiness: safe loader error",
+        }
+        for unsafe in (
+            "/tmp/private/sample",
+            "__URP_ISOLATION_READY__:" + "c" * 64 + "__",
+            "d" * 64,
+        ):
+            with self.subTest(unsafe=unsafe[:32]):
+                changed = dict(record)
+                changed["sanitizedStderr"] = unsafe
+                changed["summary"] = (
+                    f"isolated native-handoff command exited 1 after readiness: {unsafe}"
+                )[:240]
+                with self.assertRaises(ValueError):
+                    REAL_SAMPLE_SCHEMA.project_handoff_process_diagnostic(
+                        changed, expected_exit_status=1
+                    )
+
     def test_terminal_rejection_is_successful_row_evidence_production(self) -> None:
         result = {
             "projectId": "gnu-bash",
@@ -175,6 +347,10 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         manifest=manifest_path,
                         protection_policy=policy_path,
                     )
+                    loader_sha256 = create_test_runtime_loader(
+                        arguments.runtime_root,
+                        project["target"]["loader"],
+                    )
                     with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                         E2E, "elf_function", return_value=(identity, b"locked function bytes")
                     ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
@@ -197,6 +373,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                             "message": "No sanitized producer classification was retained.",
                         },
                     }, written["endToEnd"]["producerOutcome"])
+                    self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
                     self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_lua_versioned_selector_reaches_a_terminal_row_report(self) -> None:
@@ -266,6 +443,10 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 manifest=manifest_path,
                 protection_policy=policy_path,
             )
+            loader_sha256 = create_test_runtime_loader(
+                arguments.runtime_root,
+                project["target"]["loader"],
+            )
             with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                 E2E, "elf_function", return_value=(raw_identity, b"locked Lua function bytes")
             ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
@@ -280,6 +461,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertTrue(function["attempted"])
             self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
             self.assertEqual("Unknown", written["endToEnd"]["producerOutcome"]["classification"])
+            self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
             self.assertTrue((protection_root / "checksums.json").is_file())
 
     def test_nodejs_bionic_candidate_failure_is_retained_without_runtime_borrowing(self) -> None:

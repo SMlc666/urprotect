@@ -102,6 +102,15 @@ chmod 755 "${isolation_dropper_dir}"
 isolation_dropper="${isolation_dropper_dir}/urp-dropper"
 musl-gcc -static -O2 -s "${isolation_dropper_source}" -o "${isolation_dropper}"
 chmod 755 "${isolation_dropper}"
+# The real-sample native handoff helper is copied into each runtime closure.
+# Build and exercise one static musl image before the parallel row workers so
+# it can start in both glibc and musl roots without a host glibc dependency.
+if ! make -C "${repo_root}/native/urprotect-runtime" native-handoff-static-test; then
+  echo 'static real-sample native handoff helper failed its build or smoke test' >&2
+  exit 2
+fi
+URPROTECT_NATIVE_HANDOFF_STATIC_PREBUILT=1
+export URPROTECT_NATIVE_HANDOFF_STATIC_PREBUILT
 parallelism="${REAL_SAMPLE_PARALLELISM:-4}"
 if [[ ! "${parallelism}" =~ ^[1-9][0-9]*$ || "${parallelism}" -gt 8 ]]; then
   echo 'REAL_SAMPLE_PARALLELISM must be an integer from 1 through 8' >&2

@@ -133,6 +133,17 @@ retain_isolation_helper_diagnostic() {
     --isolation-stdout "$isolation_stdout_path" --isolation-stderr "$isolation_stderr_path"
 }
 
+retain_handoff_process_failure() {
+  local result_path="$1"
+  local isolation_stdout_path="$2"
+  local isolation_stderr_path="$3"
+  python3 "$repo_root/scripts/rehydration-isolation-diagnostics.py" \
+    --root "$artifact_root" --side handoff --retain-handoff-process-failure \
+    --result "$result_path" \
+    --wrapper-stdout "$work_root/handoff.stdout" --wrapper-stderr "$work_root/handoff.stderr" \
+    --isolation-stdout "$isolation_stdout_path" --isolation-stderr "$isolation_stderr_path"
+}
+
 close_manifest() {
   (
     cd "$artifact_root"
@@ -301,17 +312,34 @@ record = {
 if not (root / "rehydration.json").is_file():
     (root / "rehydration.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 if not (root / "handoff.json").is_file():
+    process_diagnostic = {}
+    try:
+        process_diagnostic = json.loads((root / "handoff-process-diagnostic.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        pass
+    process_observed = (
+        isinstance(process_diagnostic, dict)
+        and process_diagnostic.get("kind") == "native-handoff-process-diagnostic"
+    )
     (root / "handoff.json").write_text(json.dumps({
     "schemaVersion": 1, "stage": "native-handoff", "status": "failed",
-    "helperStatus": "not-run", "helperExitCode": None,
+    "helperStatus": "not-observed" if process_observed else "not-run", "helperExitCode": None,
     "nativeImageSha256": None,
     "rehydrationRecordSha256": hashlib.sha256((root / "rehydration.json").read_bytes()).hexdigest(),
-    "loaderId": "kernel.execveat-at-empty-path",
-    "memfdCreated": False, "fchmodStatus": "not-run", "fsyncStatus": "not-run",
-    "sealsSupported": False, "sealsApplied": False, "execveatInvoked": False,
-    "execveatStatus": "not-run", "targetStatus": None, "targetSignal": None,
-    "stdoutBytes": 0, "stderrBytes": 0, "stdoutTruncated": False,
-    "stderrTruncated": False, "targetDurationNanoseconds": 0, "maxRssBytes": None,
+    "loaderId": None if process_observed else "kernel.execveat-at-empty-path",
+    "memfdCreated": None if process_observed else False,
+    "fchmodStatus": "not-observed" if process_observed else "not-run",
+    "fsyncStatus": "not-observed" if process_observed else "not-run",
+    "sealsSupported": None if process_observed else False,
+    "sealsApplied": None if process_observed else False,
+    "execveatInvoked": None if process_observed else False,
+    "execveatStatus": "not-observed" if process_observed else "not-run",
+    "targetStatus": None, "targetSignal": None,
+    "stdoutBytes": None if process_observed else 0,
+    "stderrBytes": None if process_observed else 0,
+    "stdoutTruncated": None if process_observed else False,
+    "stderrTruncated": None if process_observed else False,
+    "targetDurationNanoseconds": None if process_observed else 0, "maxRssBytes": None,
     "firstFailureStage": stage, "diagnostic": reason[:256],
     }, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 if not (root / "target-loader.json").is_file():
@@ -741,6 +769,13 @@ fi
 printf '%s\n' "$baseline_status" >"$artifact_root/baseline.status"
 
 native_helper="$repo_root/native/urprotect-runtime/build/native-image-handoff"
+handoff_make_target='native-handoff-test'
+handoff_prebuilt_variable='URPROTECT_NATIVE_HANDOFF_PREBUILT'
+if [[ -n "$real_sample_input" ]]; then
+  native_helper="$repo_root/native/urprotect-runtime/build/native-image-handoff-static"
+  handoff_make_target='native-handoff-static-test'
+  handoff_prebuilt_variable='URPROTECT_NATIVE_HANDOFF_STATIC_PREBUILT'
+fi
 helper_build_status=0
 handoff_build_stdout="$artifact_root/handoff-build.stdout"
 handoff_build_stderr="$artifact_root/handoff-build.stderr"
@@ -752,11 +787,20 @@ if [[ -n "$real_sample_input" ]]; then
   : > "$artifact_root/handoff.stdout"
   : > "$artifact_root/handoff.stderr"
 fi
-if [[ "${URPROTECT_NATIVE_HANDOFF_PREBUILT:-0}" == '1' ]]; then
+if [[ "${!handoff_prebuilt_variable:-0}" == '1' ]]; then
   printf '%s\n' 'Native handoff helper prebuilt before parallel workers.' >"$handoff_build_stdout"
   : >"$handoff_build_stderr"
 else
-  make -C "$repo_root/native/urprotect-runtime" native-image-handoff >"$handoff_build_stdout" 2>"$handoff_build_stderr" || helper_build_status=$?
+  make -C "$repo_root/native/urprotect-runtime" "$handoff_make_target" >"$handoff_build_stdout" 2>"$handoff_build_stderr" || helper_build_status=$?
+fi
+if [[ "$helper_build_status" -eq 0 && -n "$real_sample_input" ]]; then
+  static_headers="$work_root/native-image-handoff-static.program-headers.txt"
+  if ! readelf -lW "$native_helper" >"$static_headers" \
+      || grep -q 'INTERP' "$static_headers"; then
+    helper_build_status=1
+    printf '%s\n' 'real-sample handoff helper must be a static executable with no PT_INTERP' \
+      >"$handoff_build_stderr"
+  fi
 fi
 if [[ "$helper_build_status" -ne 0 || ! -x "$native_helper" ]]; then
   failure_stage='native-handoff'
@@ -831,6 +875,17 @@ else
           fi
         done
       fi
+      handoff_process_diagnostic=''
+      if handoff_process_diagnostic="$(retain_handoff_process_failure \
+        "$artifact_root/handoff-isolation.json" \
+        "$work_root/handoff-isolation.stdout" "$work_root/handoff-isolation.stderr" 2>/dev/null)"; then
+        if [[ -n "$handoff_process_diagnostic" ]]; then
+          printf '%s\n' "$handoff_process_diagnostic" >&2
+        fi
+      else
+        handoff_process_diagnostic='could not retain sanitized post-readiness handoff diagnostics'
+        printf '%s\n' "$handoff_process_diagnostic" >&2
+      fi
       [[ -f "$artifact_root/handoff.stdout" ]] || : > "$artifact_root/handoff.stdout"
       [[ -f "$artifact_root/handoff.stderr" ]] || : > "$artifact_root/handoff.stderr"
     else
@@ -844,7 +899,9 @@ else
     fi
     if [[ "$helper_status" -ne 0 || ! -s "$handoff_path" ]]; then
       failure_stage='native-handoff'
-      if [[ -n "${handoff_isolation_diagnostic:-}" ]]; then
+      if [[ -n "${handoff_process_diagnostic:-}" ]]; then
+        failure_reason="$handoff_process_diagnostic"
+      elif [[ -n "${handoff_isolation_diagnostic:-}" ]]; then
         failure_reason="$handoff_isolation_diagnostic"
       else
         failure_reason="native handoff helper returned status ${helper_status}"
