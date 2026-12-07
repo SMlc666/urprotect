@@ -1,7 +1,6 @@
 using System.Buffers.Binary;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
-using UrProtect.Core.UnwindMetadata;
 
 namespace UrProtect.Core.Aarch64Semantics;
 
@@ -248,10 +247,20 @@ public sealed class Aarch64FunctionAnalyzer
         ElfConstants.RArm64TlsDescCall,
     };
     private readonly AsmStoneAdapter decoder;
+    private readonly IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider;
 
     public Aarch64FunctionAnalyzer(AsmStoneAdapter? decoder = null)
     {
         this.decoder = decoder ?? new AsmStoneAdapter();
+    }
+
+    internal Aarch64FunctionAnalyzer(
+        AsmStoneAdapter? decoder,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider)
+        : this(decoder)
+    {
+        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
+            ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
     }
 
     public Aarch64FunctionAnalysis Analyze(
@@ -345,8 +354,6 @@ public sealed class Aarch64FunctionAnalyzer
         var staticFunctionPointerCalls = new Dictionary<ulong, Aarch64StaticFunctionPointerCallResolution>();
         var externalJumpTableConsumers = new Dictionary<ulong, Aarch64ExternalJumpTableConsumerProof>();
         var externalTailTransfers = new Dictionary<ulong, Aarch64ExternalTailTransfer>();
-        UnwindMetadataParseResult? unwindTargetOwnership = null;
-        var unwindTargetOwnershipParsed = false;
         var establishedProofContext = proofContext is not null
             && proofContext.MatchesEntry(function)
             && proofContext.MatchesSource(file)
@@ -380,8 +387,7 @@ public sealed class Aarch64FunctionAnalyzer
                                 function,
                                 instruction.Address,
                                 decoded.DirectTarget,
-                                ref unwindTargetOwnershipParsed,
-                                ref unwindTargetOwnership,
+                                unwindFdeOwnerEvidenceProvider,
                                 out var tailTransfer))
                         {
                             externalTailTransfers.Add(instruction.Address, tailTransfer);
@@ -734,8 +740,7 @@ public sealed class Aarch64FunctionAnalyzer
         ElfFunctionSymbol selectedFunction,
         ulong sourceAddress,
         ulong? decodedTarget,
-        ref bool unwindMetadataParsed,
-        ref UnwindMetadataParseResult? unwindMetadata,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
         out Aarch64ExternalTailTransfer transfer)
     {
         transfer = default!;
@@ -782,38 +787,17 @@ public sealed class Aarch64FunctionAnalyzer
             return true;
         }
 
-        if (!unwindMetadataParsed)
-        {
-            unwindMetadata = UnwindMetadataParser.Parse(file);
-            unwindMetadataParsed = true;
-        }
-
-        if (unwindMetadata is not { IsSuccess: true, Model: { } model })
+        if (unwindFdeOwnerEvidenceProvider is null
+            || !unwindFdeOwnerEvidenceProvider.TryResolve(target, out var ownerEvidence)
+            || ownerEvidence is null)
         {
             return false;
         }
 
-        var coveringFdes = model.Fdes
-            .Where(fde => fde.AddressRange > 0
-                && fde.InitialLocation <= target
-                && fde.InitialLocation <= ulong.MaxValue - fde.AddressRange
-                && target < fde.InitialLocation + fde.AddressRange)
-            .ToArray();
-        if (coveringFdes.Length != 1)
-        {
-            return false;
-        }
-
-        var ownerFde = coveringFdes[0];
-        if (ownerFde.InitialLocation != target
-            || target > ulong.MaxValue - ownerFde.AddressRange
-            || model.Fdes.Any(other =>
-                other.EntryOffset != ownerFde.EntryOffset
-                && other.AddressRange > 0
-                && other.InitialLocation <= ulong.MaxValue - other.AddressRange
-                && other.InitialLocation < target + ownerFde.AddressRange
-                && target < other.InitialLocation + other.AddressRange)
-            || !IsUniquelyMappedExecutableFileRange(file, target, ownerFde.AddressRange))
+        if (ownerEvidence.InitialLocation != target
+            || ownerEvidence.AddressRange == 0
+            || target > ulong.MaxValue - ownerEvidence.AddressRange
+            || !IsUniquelyMappedExecutableFileRange(file, target, ownerEvidence.AddressRange))
         {
             return false;
         }
@@ -821,7 +805,7 @@ public sealed class Aarch64FunctionAnalyzer
         transfer = new Aarch64ExternalTailTransfer(
             sourceAddress,
             target,
-            ownerFde.AddressRange,
+            ownerEvidence.AddressRange,
             Aarch64ExternalTailTransferOwnerKind.UnwindFde,
             null);
         return true;

@@ -547,6 +547,14 @@ public sealed class FunctionProtectionTests
         Assert.Equal(0x20UL, fde.AddressRange);
         Assert.DoesNotContain(parsed.File!.FunctionSymbols, function => function.Value == 0x1400);
 
+        var selectedFunction = Assert.Single(
+            parsed.File.FunctionSymbols,
+            function => function.Name == "selected");
+        var architectureAnalysis = new Aarch64FunctionAnalyzer().Analyze(parsed.File, selectedFunction);
+        Assert.False(architectureAnalysis.IsComplete);
+        Assert.Contains(architectureAnalysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.AddressUnmapped);
+
         var options = new FunctionProtectionOptions(
             new[] { FunctionSelector.ByName("selected") },
             new[] { ProtectionPass.ControlFlowFlattening });
