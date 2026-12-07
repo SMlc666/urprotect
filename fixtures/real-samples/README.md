@@ -271,8 +271,9 @@ diagnostics from the function result, so those two hosted rows remain
 `Unknown` / `ProducerOutcomeUnavailable` pending a sound per-function
 association.
 
-Exact-head hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
-(head `72d2469`) independently passes all 100 project rows and layers. Of the
+Hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is bound to code/evidence head `72d2469`; its artifact independently passed all
+100 project rows and layers. Of the
 13 ADRP rows, `postgresql` and `wget` pass the full end-to-end contract;
 `alpine-dropbear` and `alpine-fsarchiver` produce candidates but fail the
 independent Protected Image stage; the other nine remain at their downstream
@@ -280,10 +281,11 @@ blockers above. Across all 34 selected functions, this run records 4 validated
 positives and 30 rows with end-to-end status `rejected`. Two of those rows
 (`bind9` and `iproute2`) remain `Unknown` / `ProducerOutcomeUnavailable`, so
 their precise producer classification is unresolved. These are PR-tier
-results; nightly and release remain open. The download also contained an older unscoped artifact
-tree with the 13 ADRP-only records; the run-named tree is the exact-head
-evidence. The mismatch came from comparing different artifact trees, not from a
-CLI path that bypasses ADRP retention.
+results; nightly and release remain open. The download also contained an older
+unscoped artifact tree with the 13 ADRP-only records; the run-named tree is the
+matching evidence for code/evidence head `72d2469`. The mismatch came from
+comparing different artifact trees, not from a CLI path that bypasses ADRP
+retention.
 
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,

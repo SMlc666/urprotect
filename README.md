@@ -468,8 +468,9 @@ function-level, so the matrix projection retains those two rows as `Unknown` /
 `ProducerOutcomeUnavailable`; the other seven have precise function-level
 diagnostics.
 
-Exact-head hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
-(head `72d2469`) independently passes all 100 project rows and layers. The
+Hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is bound to code/evidence head `72d2469`; its artifact independently passed
+all 100 project rows and layers. The
 `postgresql` and `wget` rows pass full end-to-end validation; `alpine-dropbear`
 and `alpine-fsarchiver` generate candidates but fail independent Protected
 Image validation. Across all 34 selected functions, the hosted artifact records
@@ -479,8 +480,8 @@ those rows (`bind9` and `iproute2`) remain `Unknown` /
 unresolved. These are PR-tier results;
 nightly and release remain open. The downloaded artifact also contained an
 older unscoped tree with the 13 ADRP-only records. The run-named artifact is the
-exact-head result, so the apparent CLI/workflow divergence was caused by
-comparing different artifact trees.
+matching evidence for code/evidence head `72d2469`, so the apparent
+CLI/workflow divergence was caused by comparing different artifact trees.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
