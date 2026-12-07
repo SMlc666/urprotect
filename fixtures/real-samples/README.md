@@ -219,6 +219,36 @@ retains the candidate-stage and function-level terminal rejection:
 }
 ```
 
+The `Unknown` fallback applies only when the producer report or its diagnostic
+is absent, malformed, unsafe, or outside the reviewed sanitizer grammar. In a
+local exact-selector replay of the seven rows formerly retained as
+`ProducerOutcomeUnavailable`, fresh registry-locked producer reports yielded:
+
+- `aria2` `dynsym:27`, `cpio` `dynsym:141`, `gnu-tar` `dynsym:240`, and `git`
+  `dynsym:262`: `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
+  producer offsets 4,740; 92,644; 262,292; and 2,599,656. The sanitized
+  diagnostics retain the exact `BLR X3` or `BLR X2` target-provenance summary.
+- `htop` `dynsym:616`: `PassUnsupported` / `AddressUnmapped` at offset 69,008;
+  the selected `main` branch target is outside its symbol range.
+- `iproute2` `dynsym:716`: `PassUnsupported` /
+  `ProtectionUnsupportedInstruction` at offset 60,868.
+- `lua` `dynsym:107`: `PassUnsupported` /
+  `ProtectionUnsupportedInstruction` at offset 40,256. The raw ELF name
+  `lua_pushfstring` is reconciled with the reviewed versioned selector
+  `lua_pushfstring@@LUA_5.4` by exact table/index/address/size identity.
+
+The exact-head PR run [#47725806746](https://github.com/SMlc666/urprotect/actions/runs/47725806746),
+head `a8b6b1c`, was green, and its downloaded artifact passed independent
+checking for all 100 projects and layers. It retains the seven classifications
+above with `ProducerOutcomeUnavailable` at zero. Across the 34 selected
+functions, 2 are validated positives and 32 remain terminal rejections. Within
+those rejections, the unsupported call/indirect-branch/PC-relative instruction
+family has 13 rows, `AddressUnmapped` has 5, and BLR target-provenance failures
+have 6. The earlier run [#47721606257](https://github.com/SMlc666/urprotect/actions/runs/47721606257)
+is bound to head `05745fb` and independently replays to the same counts. These
+are PR-tier results only; nightly and release remain open, and none of the
+seven rows is a validated positive.
+
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the

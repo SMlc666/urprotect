@@ -280,8 +280,173 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome(function),
         )
 
-    def test_unclassified_candidate_failures_are_terminal_unknowns_for_every_aborting_row(self) -> None:
+    def test_indirect_target_diagnostic_projection_keeps_specific_code_offset_and_summary(self) -> None:
+        register_states = (
+            "x1=Unknown:0:0:0,x9=InvalidOwner:0:0:0,x10=Constant:0:0:0,x11=Constant:0:0:0",
+            "x1=Constant:0:0:0,x20=Constant:0:0:0",
+            "x3=StackAddress:0:0:-248,x8=StackAddress:0:0:-288,x9=InvalidOwner:0:0:0,"
+            "x10=ElfAddress:0:3A1000:0,x11=Constant:0:0:0,x12=Constant:0:0:0,"
+            "x13=StackAddress:0:0:-64,x29=StackAddress:0:0:-208,x31=StackAddress:0:0:-288",
+            "x1=Constant:0:0:0,x20=Constant:0:0:0",
+        )
+        target_registers = ("X3", "X3", "X2", "X3")
+        offsets = (4740, 92644, 2599656, 262292)
+        for target, registers, offset in zip(target_registers, register_states, offsets, strict=True):
+            with self.subTest(target=target, offset=offset):
+                producer_message = (
+                    f"BLR {target} target provenance is missing or conflicts across control-flow paths, "
+                    "register writes, stack slots, or AAPCS call clobbers; "
+                    f"incoming registers: {registers}; guards: ."
+                )
+                self.assertGreater(len(producer_message), 0)
+                outcome = E2E._normalized_producer_outcome({
+                    "outcome": "CandidateNeedsValidation",
+                    "diagnostics": [{
+                        "severity": "Error",
+                        "code": "IndirectTargetUnresolved",
+                        "message": producer_message,
+                        "offset": offset,
+                    }],
+                })
+
+                self.assertEqual({
+                    "classification": "CandidateNeedsValidation",
+                    "diagnostic": {
+                        "code": "IndirectTargetUnresolved",
+                        "message": (
+                            f"BLR {target} target provenance is missing or conflicts across control-flow paths, "
+                            "register writes, stack slots, or AAPCS call clobbers"
+                        ),
+                        "offset": offset,
+                    },
+                }, outcome)
+                self.assertNotIn("=", outcome["diagnostic"]["message"])
+                self.assertNotIn("/", outcome["diagnostic"]["message"])
+
+    def test_malformed_or_unsafe_producer_diagnostics_remain_generic_unknown(self) -> None:
+        unsafe_message = "raw producer path /tmp/private/target with digest " + ("a" * 64)
+        malformed_functions = (
+            None,
+            {"outcome": "PassUnsupported", "diagnostics": []},
+            {"outcome": "UnknownClassification", "diagnostics": [{
+                "severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "unsafe"
+            }]},
+            {"outcome": "PassUnsupported", "diagnostics": [{
+                "severity": "Error", "code": "Unsafe/Code", "message": "unsafe"
+            }]},
+            {"outcome": "PassUnsupported", "diagnostics": [{
+                "severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": unsafe_message
+            }]},
+            {"outcome": "PassUnsupported", "diagnostics": [{
+                "severity": "Error", "code": "ProtectionUnsupportedInstruction",
+                "message": "A safe-looking diagnostic.", "offset": True,
+            }]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "First diagnostic."},
+                {"severity": "Error", "code": "AddressUnmapped", "message": "Second diagnostic."},
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                None,
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                {"severity": "Warning"},
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                {"severity": ["Warning"], "code": "AddressUnmapped", "message": "Malformed severity."},
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [{
+                "severity": "Error", "code": "IndirectTargetUnresolved",
+                "message": "BLR X3 target provenance is missing; incoming registers: /unsafe",
+            }]},
+        )
+        expected = {
+            "classification": "Unknown",
+            "diagnostic": {
+                "code": "ProducerOutcomeUnavailable",
+                "message": "No sanitized producer classification was retained.",
+            },
+        }
+
+        for case_index, function in enumerate(malformed_functions):
+            with self.subTest(case_index=case_index):
+                outcome = E2E._normalized_producer_outcome(function)
+                self.assertEqual(expected, outcome)
+                serialized = json.dumps(outcome)
+                self.assertNotIn("/tmp", serialized)
+                self.assertNotIn("a" * 64, serialized)
+
+    def test_producer_report_reader_rejects_malformed_oversized_and_symlinked_files(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-producer-report-") as directory:
+            root = Path(directory)
+            malformed = root / "malformed.json"
+            malformed.write_text("{broken", encoding="utf-8")
+            duplicate_keys = root / "duplicate-keys.json"
+            duplicate_keys.write_text(
+                '{"success": false, "functions": [], "functions": '
+                '[{"outcome": "PassUnsupported", "diagnostics": []}]}',
+                encoding="utf-8",
+            )
+            duplicate_nested_keys = root / "duplicate-nested-keys.json"
+            duplicate_nested_keys.write_text(
+                '{"functions": [{"outcome": "PassUnsupported", '
+                '"outcome": "ValidatedWithinScope", "diagnostics": []}]}',
+                encoding="utf-8",
+            )
+            oversized = root / "oversized.json"
+            oversized.write_bytes(b" " * (E2E.MAX_PRODUCER_REPORT_BYTES + 1))
+            target = root / "target.json"
+            target.write_text(json.dumps({"functions": [{"outcome": "PassUnsupported"}]}), encoding="utf-8")
+            symlink = root / "symlink.json"
+            symlink.symlink_to(target)
+
+            self.assertEqual({}, E2E._load_producer_report(malformed))
+            self.assertEqual({}, E2E._load_producer_report(duplicate_keys))
+            self.assertEqual({}, E2E._load_producer_report(duplicate_nested_keys))
+            duplicate_report = E2E._load_producer_report(duplicate_keys)
+            duplicate_functions = duplicate_report.get("functions")
+            duplicate_function = (
+                duplicate_functions[0]
+                if isinstance(duplicate_functions, list) and len(duplicate_functions) == 1
+                else None
+            )
+            self.assertEqual(
+                E2E.UNKNOWN_PRODUCER_OUTCOME,
+                E2E._normalized_producer_outcome(duplicate_function),
+            )
+            self.assertEqual({}, E2E._load_producer_report(oversized))
+            self.assertEqual({}, E2E._load_producer_report(symlink))
+            self.assertEqual({}, E2E._load_producer_report(root / "missing.json"))
+
+    def test_classified_candidate_failures_are_retained_for_every_previously_aborting_row(self) -> None:
         project_ids = ("git", "gnu-tar", "htop", "aria2", "cpio", "iproute2")
+        producer_outcomes = {
+            "aria2": ("CandidateNeedsValidation", "IndirectTargetUnresolved", 4740,
+                      "BLR X3 target provenance is missing or conflicts across control-flow paths, "
+                      "register writes, stack slots, or AAPCS call clobbers; incoming registers: "
+                      "x1=Unknown:0:0:0,x9=InvalidOwner:0:0:0,x10=Constant:0:0:0,x11=Constant:0:0:0; guards: ."),
+            "cpio": ("CandidateNeedsValidation", "IndirectTargetUnresolved", 92644,
+                     "BLR X3 target provenance is missing or conflicts across control-flow paths, "
+                     "register writes, stack slots, or AAPCS call clobbers; incoming registers: "
+                     "x1=Constant:0:0:0,x20=Constant:0:0:0; guards: ."),
+            "git": ("CandidateNeedsValidation", "IndirectTargetUnresolved", 2599656,
+                    "BLR X2 target provenance is missing or conflicts across control-flow paths, "
+                    "register writes, stack slots, or AAPCS call clobbers; incoming registers: "
+                    "x3=StackAddress:0:0:-248,x8=StackAddress:0:0:-288,x9=InvalidOwner:0:0:0,"
+                    "x10=ElfAddress:0:3A1000:0,x11=Constant:0:0:0,x12=Constant:0:0:0,"
+                    "x13=StackAddress:0:0:-64,x29=StackAddress:0:0:-208,x31=StackAddress:0:0:-288; guards: ."),
+            "gnu-tar": ("CandidateNeedsValidation", "IndirectTargetUnresolved", 262292,
+                        "BLR X3 target provenance is missing or conflicts across control-flow paths, "
+                        "register writes, stack slots, or AAPCS call clobbers; incoming registers: "
+                        "x1=Constant:0:0:0,x20=Constant:0:0:0; guards: ."),
+            "htop": ("PassUnsupported", "AddressUnmapped", 69008,
+                     "Function 'main' has a branch target outside its symbol range."),
+            "iproute2": ("PassUnsupported", "ProtectionUnsupportedInstruction", 60868,
+                         "The selected function contains a call, indirect branch, or PC-relative "
+                         "instruction outside the initial rewrite subset."),
+        }
         manifest_path = ROOT / "fixtures/real-samples/manifest.json"
         policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -291,9 +456,30 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             repo_root = root / "repo"
             repo_root.mkdir()
 
-            def fail_without_product_report(_argv, *, stdout_path, stderr_path, **_kwargs):
+            def write_producer_report(argv, *, stdout_path, stderr_path, **_kwargs):
                 stdout_path.write_bytes(b"")
                 stderr_path.write_bytes(b"")
+                classification, code, offset, message = producer_outcomes[project_id]
+                producer_report = {
+                    "success": False,
+                    "functions": [{
+                        "table": identity["table"],
+                        "tableIndex": identity["index"],
+                        "name": identity["name"],
+                        "address": int(identity["address"], 16),
+                        "size": identity["size"],
+                        "transformed": False,
+                        "outcome": classification,
+                        "diagnostics": [{
+                            "severity": "Error",
+                            "code": code,
+                            "message": message,
+                            "offset": offset,
+                        }],
+                    }],
+                }
+                report_path = Path(argv[argv.index("--json") + 1])
+                report_path.write_text(json.dumps(producer_report), encoding="utf-8")
                 return 4
 
             for project_id in project_ids:
@@ -353,7 +539,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     )
                     with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                         E2E, "elf_function", return_value=(identity, b"locked function bytes")
-                    ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
+                    ), patch.object(E2E, "_bounded_process", side_effect=write_producer_report):
                         result = E2E.run_row(arguments)
 
                     written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
@@ -366,17 +552,23 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     self.assertEqual("not-run", function["validationStatus"])
                     self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
                     self.assertEqual(function["firstFailure"]["diagnostic"], written["endToEnd"]["firstFailure"]["diagnostic"])
-                    self.assertEqual({
-                        "classification": "Unknown",
-                        "diagnostic": {
-                            "code": "ProducerOutcomeUnavailable",
-                            "message": "No sanitized producer classification was retained.",
-                        },
-                    }, written["endToEnd"]["producerOutcome"])
+                    classification, code, offset, message = producer_outcomes[project_id]
+                    self.assertEqual(classification, written["endToEnd"]["producerOutcome"]["classification"])
+                    self.assertEqual(code, written["endToEnd"]["producerOutcome"]["diagnostic"]["code"])
+                    self.assertEqual(offset, written["endToEnd"]["producerOutcome"]["diagnostic"]["offset"])
+                    self.assertEqual(
+                        message.split(";", 1)[0],
+                        written["endToEnd"]["producerOutcome"]["diagnostic"]["message"],
+                    )
+                    self.assertNotIn(
+                        "incoming registers",
+                        written["endToEnd"]["producerOutcome"]["diagnostic"]["message"],
+                    )
+                    self.assertEqual(identity, function["identity"])
                     self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
                     self.assertTrue((protection_root / "checksums.json").is_file())
 
-    def test_lua_versioned_selector_reaches_a_terminal_row_report(self) -> None:
+    def test_lua_versioned_selector_preserves_raw_producer_outcome_and_policy_identity(self) -> None:
         project_id = "lua"
         manifest_path = ROOT / "fixtures/real-samples/manifest.json"
         policy_path = ROOT / "fixtures/real-samples/protection-policy.json"
@@ -427,9 +619,32 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     return source_sha256
                 return original_file_sha256(path, **kwargs)
 
-            def fail_without_product_report(_argv, *, stdout_path, stderr_path, **_kwargs):
+            def write_lua_producer_report(argv, *, stdout_path, stderr_path, **_kwargs):
                 stdout_path.write_bytes(b"")
                 stderr_path.write_bytes(b"")
+                producer_report = {
+                    "success": False,
+                    "functions": [{
+                        "table": "dynsym",
+                        "tableIndex": 107,
+                        "name": "lua_pushfstring",
+                        "address": int(identity["address"], 16),
+                        "size": identity["size"],
+                        "transformed": False,
+                        "outcome": "PassUnsupported",
+                        "diagnostics": [{
+                            "severity": "Error",
+                            "code": "ProtectionUnsupportedInstruction",
+                            "message": (
+                                "The selected function contains a call, indirect branch, or PC-relative "
+                                "instruction outside the initial rewrite subset."
+                            ),
+                            "offset": 40256,
+                        }],
+                    }],
+                }
+                report_path = Path(argv[argv.index("--json") + 1])
+                report_path.write_text(json.dumps(producer_report), encoding="utf-8")
                 return 4
 
             arguments = argparse.Namespace(
@@ -449,7 +664,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             )
             with patch.object(E2E, "file_sha256", side_effect=file_sha256), patch.object(
                 E2E, "elf_function", return_value=(raw_identity, b"locked Lua function bytes")
-            ), patch.object(E2E, "_bounded_process", side_effect=fail_without_product_report):
+            ), patch.object(E2E, "_bounded_process", side_effect=write_lua_producer_report):
                 result = E2E.run_row(arguments)
 
             written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
@@ -460,7 +675,12 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertEqual(identity, function["identity"])
             self.assertTrue(function["attempted"])
             self.assertEqual("candidate-generation", function["firstFailure"]["stage"])
-            self.assertEqual("Unknown", written["endToEnd"]["producerOutcome"]["classification"])
+            self.assertEqual("PassUnsupported", written["endToEnd"]["producerOutcome"]["classification"])
+            self.assertEqual(
+                "ProtectionUnsupportedInstruction",
+                written["endToEnd"]["producerOutcome"]["diagnostic"]["code"],
+            )
+            self.assertEqual(40256, written["endToEnd"]["producerOutcome"]["diagnostic"]["offset"])
             self.assertEqual(loader_sha256, written["endToEnd"]["runtimeIdentity"]["loaderSha256"])
             self.assertTrue((protection_root / "checksums.json").is_file())
 
