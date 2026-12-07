@@ -449,8 +449,21 @@ candidate file was published, the Bionic lock remains unqualified, and no
 transformed function is accepted. In the same artifact, `less` moved to a
 specific unsupported-instruction rejection; `htop` and `mpv` reached behavior
 validation and failed there; `php` remains Unknown because its locked CLI report
-has two top-level semantic-plan errors without a unique per-function cause. A
-fresh hosted run is needed to verify the updated outcome projection and gate.
+has two top-level semantic-plan errors without a unique per-function cause. The
+next exact-head run must verify the signal-aware htop/mpv child records and the
+full evidence gate.
+
+PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
+at code/evidence head `e07d7ec` reproduced the htop and mpv child-checker
+failure. Their baselines exited 0; each transformed target ended by signal 11.
+The child runner stopped before retaining the behavior comparison because it
+assumed every target had an integer exit status, and the checker also rejected
+the retained signal outcome. The branch now writes a hash-bound signal-aware
+behavior record and verifies it against the retained baseline, handoff, and
+target-loader records. Local replay of a projection from the hosted status and
+stream digests passes the child checker with failure at `behavioral-oracle`;
+this is not post-fix hosted evidence. Both rows remain terminal behavior
+rejections, with no new validated positive, pending a fresh hosted run.
 
 The earlier elimination-slice-1 run [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
 (head `c42db40`) recorded passing end-to-end and selected-function validation

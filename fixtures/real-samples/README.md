@@ -321,13 +321,28 @@ and fail-closed mapping checks unchanged.
 
 These local CLI results are below the 600,000 ms runtime ceiling, but CLI time
 is not a sanitized row-evidence measurement, and candidate generation or
-publication alone is not an independent end-to-end positive. The hosted
-run-named artifact above remains the evidence of record: it still reports five
+publication alone is not an independent end-to-end positive. The Elimination
+Slice 3 run-named artifact [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+remains the evidence of record for those five rows: it reports five
 `AddressUnmapped` rows, four validated positives, and 30 selected-function
 rejections. Fresh exact-head CI must reconcile the newly surfaced terminal
 outcomes, close the child and aggregate checksum roots, and verify all row and
 tier budgets before hosted counts change. Nightly and release remain open; the
 Bionic lock remains unqualified.
+
+PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
+at head `e07d7ec` retained htop and mpv baseline exit status 0 and transformed
+target signal 11. Their child evidence lacked `behavior-comparison.json` and
+`behavioral-oracle.json`: the runner attempted to cast the signal outcome's
+null exit status to an integer and stopped before writing those outcome
+records; cleanup closed `SHA256SUMS` over the incomplete tree.
+The checker also rejected signal outcomes even when the native handoff and
+target-loader records agreed. The branch now retains an explicit exit-or-signal
+comparison and checks it against those records and their stream digests. A
+local replay reconstructed the missing comparison from retained status and
+digest fields and passed the child checker with `firstFailureStage` set to
+`behavioral-oracle`. The historical artifact remains incomplete; htop and mpv
+remain rejected, and fresh exact-head hosted evidence is still required.
 
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
