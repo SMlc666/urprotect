@@ -119,6 +119,25 @@ public sealed class UnwindMetadataParserTests
     }
 
     [Fact]
+    public void ParsesEachFdeAgainstItsExactReferencedCie()
+    {
+        var parsed = ElfParser.Parse(UnwindFixture.GccShapedElfWithTwoFdes());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var result = UnwindMetadataParser.Parse(Assert.IsType<ElfFile>(parsed.File));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Collection(
+            result.Model!.Fdes,
+            first => Assert.Equal(0x1400UL, first.InitialLocation),
+            second => Assert.Equal(0x1420UL, second.InitialLocation));
+        Assert.Collection(
+            result.Model.Header!.Entries,
+            first => Assert.Equal(0x1314UL, first.FdeAddress),
+            second => Assert.Equal(0x133CUL, second.FdeAddress));
+    }
+
+    [Fact]
     public void ReportsSectionlessImagesAsUnavailable()
     {
         var parsed = ElfParser.Parse(ElfFixture.MinimalPie());
@@ -138,6 +157,12 @@ public sealed class UnwindMetadataParserTests
         public const int EhFrameOffset = 0x300;
 
         public static byte[] GccShapedElf()
+            => CreateGccShapedElf(includeSecondCieAndFde: false);
+
+        public static byte[] GccShapedElfWithTwoFdes()
+            => CreateGccShapedElf(includeSecondCieAndFde: true);
+
+        private static byte[] CreateGccShapedElf(bool includeSecondCieAndFde)
         {
             var bytes = ElfFixture.MinimalPie();
             Array.Resize(ref bytes, 0x800);
@@ -168,6 +193,32 @@ public sealed class UnwindMetadataParserTests
                 0x0C, 0x1F, 0x10,        // def_cfa x31, 16
                 0x00, 0x00, 0x00, 0x00,  // terminator
             };
+            if (includeSecondCieAndFde)
+            {
+                var secondCieAndFde = new byte[]
+                {
+                    0x10, 0x00, 0x00, 0x00, // CIE length
+                    0x00, 0x00, 0x00, 0x00, // CIE id
+                    0x01,                     // version
+                    (byte)'z', (byte)'R', 0x00,
+                    0x01,                     // code alignment
+                    0x78,                     // data alignment -8
+                    0x1E,                     // return register x30
+                    0x01, 0x1B,              // z augmentation: sdata4|pcrel
+                    0x0C, 0x1F, 0x00,        // def_cfa x31, 0
+                    0x10, 0x00, 0x00, 0x00, // FDE length
+                    0x18, 0x00, 0x00, 0x00, // CIE pointer
+                    0xDC, 0x00, 0x00, 0x00, // pc = 0x1420, pcrel from 0x1344
+                    0x20, 0x00, 0x00, 0x00, // range
+                    0x00,                     // empty FDE augmentation
+                    0x0C, 0x1F, 0x10,        // def_cfa x31, 16
+                };
+                var originalWithoutTerminator = frame[..^sizeof(uint)];
+                frame = originalWithoutTerminator
+                    .Concat(secondCieAndFde)
+                    .Concat(new byte[sizeof(uint)])
+                    .ToArray();
+            }
             frame.CopyTo(bytes, EhFrameOffset);
 
             var header = new byte[]
@@ -178,6 +229,13 @@ public sealed class UnwindMetadataParserTests
                 0x40, 0x01, 0x00, 0x00,  // initial location = 0x1400 (datarel)
                 0x54, 0x00, 0x00, 0x00,  // FDE = 0x1314 (datarel)
             };
+            if (includeSecondCieAndFde)
+            {
+                Array.Resize(ref header, 28);
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(8), 2);
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(20), 0x160);
+                BinaryPrimitives.WriteUInt32LittleEndian(header.AsSpan(24), 0x7C);
+            }
             header.CopyTo(bytes, EhFrameHeaderOffset);
 
             const int sectionNameOffset = 0x500;

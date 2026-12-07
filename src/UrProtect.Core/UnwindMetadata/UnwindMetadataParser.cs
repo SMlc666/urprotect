@@ -262,9 +262,22 @@ public static class UnwindMetadataParser
             }
         }
 
+        var ciesByOffset = new Dictionary<ulong, UnwindCie>(cies.Count);
+        foreach (var cie in cies)
+        {
+            if (!ciesByOffset.TryAdd(cie.EntryOffset.Value, cie))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "Multiple .eh_frame CIE records share the same section offset.",
+                    cie.EntryOffset.Value);
+                return;
+            }
+        }
+
         foreach (var pending in pendingFdes)
         {
-            ParseFde(section, pending, cies, fdes, diagnostics);
+            ParseFde(section, pending, ciesByOffset, fdes, diagnostics);
         }
     }
 
@@ -385,7 +398,7 @@ public static class UnwindMetadataParser
     private static void ParseFde(
         SectionHeader section,
         PendingFde pending,
-        IReadOnlyList<UnwindCie> cies,
+        Dictionary<ulong, UnwindCie> ciesByOffset,
         List<UnwindFde> fdes,
         DiagnosticBag diagnostics)
     {
@@ -402,8 +415,7 @@ public static class UnwindMetadataParser
         }
 
         var cieOffset = ciePointerFieldOffset - pending.CieIdentifier;
-        var cie = cies.FirstOrDefault(item => item.EntryOffset.Value == cieOffset);
-        if (cie is null)
+        if (!ciesByOffset.TryGetValue(cieOffset, out var cie))
         {
             diagnostics.Error(
                 DiagnosticCode.UnwindMetadataMalformed,
