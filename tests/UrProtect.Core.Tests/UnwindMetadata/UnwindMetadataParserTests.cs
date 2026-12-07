@@ -102,6 +102,23 @@ public sealed class UnwindMetadataParserTests
     }
 
     [Fact]
+    public void RejectsAHeaderEntryWhoseInitialLocationDoesNotMatchItsFde()
+    {
+        var bytes = UnwindFixture.GccShapedElf();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            bytes.AsSpan(UnwindFixture.EhFrameHeaderOffset + 12),
+            0x144);
+
+        var parsed = ElfParser.Parse(bytes);
+        var result = UnwindMetadataParser.Parse(Assert.IsType<ElfFile>(parsed.File));
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains(
+            result.Diagnostics,
+            diagnostic => diagnostic.Code == DiagnosticCode.UnwindMetadataMalformed);
+    }
+
+    [Fact]
     public void ReportsSectionlessImagesAsUnavailable()
     {
         var parsed = ElfParser.Parse(ElfFixture.MinimalPie());
