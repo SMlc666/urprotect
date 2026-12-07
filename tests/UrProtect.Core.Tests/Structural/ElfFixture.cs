@@ -97,6 +97,148 @@ internal static partial class ElfFixture
         return bytes;
     }
 
+    public static byte[] GnuHashWithUnhashedTrailingDynamicFunctionPie()
+    {
+        const int sectionHeadersOffset = 0x700;
+        const int dynamicHashOffset = 0x300;
+        const int dynamicSymbolsOffset = 0x340;
+        const int dynamicStringsOffset = 0x390;
+        const int codeOffset = 0x600;
+        const ulong codeAddress = 0x1600;
+        var bytes = MinimalPie();
+        Array.Resize(ref bytes, 0x800);
+
+        WriteUInt64(bytes, 24, codeAddress);
+        WriteUInt64(bytes, 40, sectionHeadersOffset);
+        WriteUInt16(bytes, 58, ElfConstants.SectionHeaderSize64);
+        WriteUInt16(bytes, 60, 4);
+        WriteUInt16(bytes, 62, 0);
+
+        WriteProgramHeader(
+            bytes,
+            FirstProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR,
+            0,
+            0,
+            0x700,
+            0x700,
+            0x1000);
+        WriteProgramHeader(
+            bytes,
+            SecondProgramHeaderOffset,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR | ElfConstants.PfX,
+            codeOffset,
+            codeAddress,
+            8,
+            8,
+            0x1000);
+        WriteProgramHeader(
+            bytes,
+            DynamicProgramHeaderOffset,
+            ElfConstants.PtDynamic,
+            ElfConstants.PfR,
+            DynamicTableOffset,
+            DynamicTableOffset,
+            6 * 2 * sizeof(ulong),
+            6 * 2 * sizeof(ulong),
+            sizeof(ulong));
+        const string interpreter = "/lib/ld-linux-aarch64.so.1\0";
+        WriteProgramHeader(
+            bytes,
+            InterpreterProgramHeaderOffset,
+            ElfConstants.PtInterp,
+            ElfConstants.PfR,
+            0x450,
+            0x450,
+            (ulong)Encoding.ASCII.GetByteCount(interpreter),
+            (ulong)Encoding.ASCII.GetByteCount(interpreter),
+            1);
+        Encoding.ASCII.GetBytes(interpreter).CopyTo(bytes.AsSpan(0x450));
+
+        WriteDynamicEntry(bytes, DynamicTableOffset, ElfConstants.DtGnuHash, dynamicHashOffset);
+        WriteDynamicEntry(bytes, DynamicTableOffset + 16, ElfConstants.DtSymTab, dynamicSymbolsOffset);
+        WriteDynamicEntry(bytes, DynamicTableOffset + 32, ElfConstants.DtSymEnt, ElfConstants.SymbolEntrySize64);
+        WriteDynamicEntry(bytes, DynamicTableOffset + 48, ElfConstants.DtStrTab, dynamicStringsOffset);
+        WriteDynamicEntry(bytes, DynamicTableOffset + 64, ElfConstants.DtStrSz, 17);
+        WriteDynamicEntry(bytes, DynamicTableOffset + 80, ElfConstants.DtNull, 0);
+
+        // The GNU hash chain covers dynsym[1] only. dynsym[2] remains a valid
+        // trailing function entry and is recoverable from the bound SHT_DYNSYM.
+        WriteUInt32(bytes, dynamicHashOffset, 1);
+        WriteUInt32(bytes, dynamicHashOffset + 4, 1);
+        WriteUInt32(bytes, dynamicHashOffset + 8, 1);
+        WriteUInt32(bytes, dynamicHashOffset + 12, 0);
+        WriteUInt64(bytes, dynamicHashOffset + 16, 0);
+        WriteUInt32(bytes, dynamicHashOffset + 24, 1);
+        WriteUInt32(bytes, dynamicHashOffset + 28, 1);
+
+        WriteDynamicFunctionSymbol(bytes, dynamicSymbolsOffset + ElfConstants.SymbolEntrySize64, 1, codeAddress);
+        WriteDynamicFunctionSymbol(bytes, dynamicSymbolsOffset + (2 * ElfConstants.SymbolEntrySize64), 8, codeAddress + 4);
+        Encoding.ASCII.GetBytes("\0hashed\0trailing\0").CopyTo(bytes.AsSpan(dynamicStringsOffset));
+        WriteUInt32(bytes, codeOffset, 0xD503201F);
+        WriteUInt32(bytes, codeOffset + sizeof(uint), 0xD503201F);
+
+        WriteSectionHeader(
+            bytes,
+            sectionHeadersOffset + ElfConstants.SectionHeaderSize64,
+            ElfConstants.ShtStrTab,
+            0,
+            dynamicStringsOffset,
+            dynamicStringsOffset,
+            17,
+            0,
+            0,
+            1,
+            0);
+        WriteSectionHeader(
+            bytes,
+            sectionHeadersOffset + (2 * ElfConstants.SectionHeaderSize64),
+            ElfConstants.ShtDynSym,
+            0,
+            dynamicSymbolsOffset,
+            dynamicSymbolsOffset,
+            3 * ElfConstants.SymbolEntrySize64,
+            1,
+            1,
+            8,
+            ElfConstants.SymbolEntrySize64);
+        WriteSectionHeader(
+            bytes,
+            sectionHeadersOffset + (3 * ElfConstants.SectionHeaderSize64),
+            1,
+            6,
+            codeAddress,
+            codeOffset,
+            8,
+            0,
+            0,
+            4,
+            0);
+        return bytes;
+
+        static void WriteDynamicFunctionSymbol(byte[] destination, int offset, uint name, ulong value)
+        {
+            WriteUInt32(destination, offset, name);
+            destination[offset + 4] = (byte)((1 << 4) | ElfConstants.SttFunc);
+            WriteUInt16(destination, offset + 6, 3);
+            WriteUInt64(destination, offset + 8, value);
+            WriteUInt64(destination, offset + 16, sizeof(uint));
+        }
+    }
+
+    public static byte[] GnuHashWithTwoHashedFunctionsSectionlessPie()
+    {
+        var bytes = GnuHashWithUnhashedTrailingDynamicFunctionPie();
+        WriteUInt64(bytes, 40, 0);
+        WriteUInt16(bytes, 60, 0);
+        WriteUInt16(bytes, 62, 0);
+        WriteUInt32(bytes, 0x300 + 28, 0);
+        WriteUInt32(bytes, 0x300 + 32, 1);
+        return bytes;
+    }
+
     public static byte[] TlsPie()
     {
         var bytes = MinimalPie();

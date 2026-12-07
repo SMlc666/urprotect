@@ -26,6 +26,52 @@ public sealed class ElfParserTests
     }
 
     [Fact]
+    public void IncludesTrailingDynamicFunctionBoundByDynsymSectionWhenGnuHashOmitsIt()
+    {
+        var result = ElfParser.Parse(ElfFixture.GnuHashWithUnhashedTrailingDynamicFunctionPie());
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.File);
+        Assert.Equal(3, result.File!.DynamicSymbols.Count);
+        var trailing = Assert.Single(result.File.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Dynamic && function.TableIndex == 2);
+        Assert.Equal("trailing", trailing.Name);
+        Assert.Equal(0x1604UL, trailing.Value);
+    }
+
+    [Fact]
+    public void DoesNotExtendGnuHashCountFromAnUnboundDynsymSection()
+    {
+        var bytes = ElfFixture.GnuHashWithUnhashedTrailingDynamicFunctionPie();
+        const int dynamicSymbolSectionHeaderOffset = 0x700 + (2 * ElfConstants.SectionHeaderSize64);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(dynamicSymbolSectionHeaderOffset + 24),
+            0x358);
+
+        var result = ElfParser.Parse(bytes);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.File);
+        Assert.Equal(2, result.File!.DynamicSymbols.Count);
+        Assert.DoesNotContain(result.File.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Dynamic && function.TableIndex == 2);
+    }
+
+    [Fact]
+    public void WalksGnuHashChainsAfterTheBucketArrayWithoutSectionHeaders()
+    {
+        var result = ElfParser.Parse(ElfFixture.GnuHashWithTwoHashedFunctionsSectionlessPie());
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.File);
+        Assert.Equal(3, result.File!.DynamicSymbols.Count);
+        Assert.Contains(result.File.FunctionSymbols, function =>
+            function.Table == ElfSymbolTableKind.Dynamic
+            && function.TableIndex == 2
+            && function.Name == "trailing");
+    }
+
+    [Fact]
     public void AcceptsSectionlessPieUsingProgramHeaders()
     {
         var result = ElfParser.Parse(ElfFixture.MinimalPie());

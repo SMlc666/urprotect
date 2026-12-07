@@ -217,7 +217,13 @@ public static class ElfParser
             return new ElfParseResult(null, diagnostics.ToArray());
         }
 
-        var dynamicSymbols = ParseDynamicSymbols(reader, loadMap, dynamicEntries, diagnostics, workBudget);
+        var dynamicSymbols = ParseDynamicSymbols(
+            reader,
+            loadMap,
+            dynamicEntries,
+            sectionHeaders,
+            diagnostics,
+            workBudget);
         if (workBudget?.IsExceeded == true)
         {
             return new ElfParseResult(null, diagnostics.ToArray());
@@ -1125,6 +1131,7 @@ public static class ElfParser
         BoundedReader reader,
         LoadMap loadMap,
         IReadOnlyList<DynamicEntry> dynamicEntries,
+        IReadOnlyList<SectionHeader> sectionHeaders,
         DiagnosticBag diagnostics,
         ElfParserWorkBudget? workBudget)
     {
@@ -1152,6 +1159,7 @@ public static class ElfParser
                 reader,
                 loadMap,
                 dynamicEntries,
+                sectionHeaders,
                 diagnostics,
                 workBudget,
                 out var symbolCount))
@@ -1370,6 +1378,7 @@ public static class ElfParser
         BoundedReader reader,
         LoadMap loadMap,
         IReadOnlyList<DynamicEntry> dynamicEntries,
+        IReadOnlyList<SectionHeader> sectionHeaders,
         DiagnosticBag diagnostics,
         ElfParserWorkBudget? workBudget,
         out ulong symbolCount)
@@ -1443,15 +1452,12 @@ public static class ElfParser
             return false;
         }
 
-        // The bounded provider profile walks GNU hash chains after the bucket array.
-        // Keep the ordinary no-profile parser path unchanged in this scoped remediation.
         var chainTableAddress = bucketAddress;
-        if (workBudget is not null
-            && !TryAdd(bucketAddress, bucketBytes, out chainTableAddress))
+        if (!TryAdd(bucketAddress, bucketBytes, out chainTableAddress))
         {
             diagnostics.Error(
                 DiagnosticCode.SymbolTableMalformed,
-                "The bounded GNU hash chain table address overflows.",
+                "The GNU hash chain table address overflows.",
                 gnuHashAddress);
             symbolCount = default;
             return false;
@@ -1548,6 +1554,29 @@ public static class ElfParser
         }
 
         symbolCount = foundSymbol ? maxSymbol + 1 : symbolOffset;
+        if (TryGetBoundDynamicSymbolSectionCount(
+                reader,
+                loadMap,
+                dynamicEntries,
+                sectionHeaders,
+                diagnostics,
+                workBudget,
+                out var sectionSymbolCount))
+        {
+            if (sectionSymbolCount < symbolCount)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SymbolTableMalformed,
+                    "The GNU hash count exceeds the bound dynamic symbol section.",
+                    gnuHashAddress);
+                return false;
+            }
+
+            // GNU hash does not cover every dynamic symbol: valid global
+            // entries may trail the last hashed chain. A fully bound SHT_DYNSYM
+            // section supplies the complete table count for exact selectors.
+            symbolCount = sectionSymbolCount;
+        }
         if (workBudget is not null
             && symbolCount > (ulong)workBudget.Limits.MaximumDynamicSymbols)
         {
@@ -1559,6 +1588,76 @@ public static class ElfParser
         }
 
         return true;
+    }
+
+    private static bool TryGetBoundDynamicSymbolSectionCount(
+        BoundedReader reader,
+        LoadMap loadMap,
+        IReadOnlyList<DynamicEntry> dynamicEntries,
+        IReadOnlyList<SectionHeader> sectionHeaders,
+        DiagnosticBag diagnostics,
+        ElfParserWorkBudget? workBudget,
+        out ulong symbolCount)
+    {
+        symbolCount = 0;
+        var dynamicSymbolSections = sectionHeaders
+            .Where(section => section.Type == ElfConstants.ShtDynSym)
+            .ToArray();
+        if (dynamicSymbolSections.Length != 1
+            || !TryGetDynamicValue(dynamicEntries, ElfConstants.DtSymTab, out var dynamicSymbolAddress)
+            || !TryGetDynamicValue(dynamicEntries, ElfConstants.DtStrTab, out var dynamicStringAddress)
+            || !TryGetDynamicValue(dynamicEntries, ElfConstants.DtStrSz, out var dynamicStringSize))
+        {
+            return false;
+        }
+
+        var dynamicSymbolSection = dynamicSymbolSections[0];
+        if (dynamicSymbolSection.EntrySize != ElfConstants.SymbolEntrySize64
+            || dynamicSymbolSection.Size == 0
+            || dynamicSymbolSection.Size % dynamicSymbolSection.EntrySize != 0
+            || dynamicSymbolSection.Address != dynamicSymbolAddress
+            || dynamicSymbolSection.Link >= (uint)sectionHeaders.Count
+            || (TryGetDynamicValue(dynamicEntries, ElfConstants.DtSymEnt, out var declaredEntrySize)
+                && declaredEntrySize != dynamicSymbolSection.EntrySize))
+        {
+            return false;
+        }
+
+        var dynamicStringSection = sectionHeaders[checked((int)dynamicSymbolSection.Link)];
+        if (dynamicStringSection.Type != ElfConstants.ShtStrTab
+            || dynamicStringSection.Address != dynamicStringAddress
+            || dynamicStringSection.Size != dynamicStringSize
+            || !TryResolveVirtualRange(
+                reader,
+                loadMap,
+                dynamicSymbolSection.Address,
+                dynamicSymbolSection.Size,
+                out var dynamicSymbolFileOffset)
+            || dynamicSymbolFileOffset != dynamicSymbolSection.Offset
+            || !TryResolveVirtualRange(
+                reader,
+                loadMap,
+                dynamicStringSection.Address,
+                dynamicStringSection.Size,
+                out var dynamicStringFileOffset)
+            || dynamicStringFileOffset != dynamicStringSection.Offset)
+        {
+            return false;
+        }
+
+        symbolCount = dynamicSymbolSection.Size / dynamicSymbolSection.EntrySize;
+        if (workBudget is not null
+            && symbolCount > (ulong)workBudget.Limits.MaximumDynamicSymbols)
+        {
+            workBudget.Fail(
+                $"bound dynamic symbol count {symbolCount} exceeds limit {workBudget.Limits.MaximumDynamicSymbols}",
+                diagnostics,
+                dynamicSymbolAddress);
+            symbolCount = 0;
+            return false;
+        }
+
+        return symbolCount > 0;
     }
 
 }
