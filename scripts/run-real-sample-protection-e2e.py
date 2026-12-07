@@ -60,6 +60,7 @@ BLR_TARGET_PROVENANCE = re.compile(
     r"(?:0|[0-9A-F]{1,16}):-?[0-9]{1,20}){0,31}); guards: \."
 )
 MAX_PRODUCER_REPORT_BYTES = 16 * 1024 * 1024
+MAX_PRODUCER_DIAGNOSTIC_CHARS = 4096
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -124,13 +125,55 @@ def _load_producer_report(path: Path) -> dict[str, Any]:
             encoded = stream.read(MAX_PRODUCER_REPORT_BYTES + 1)
         if len(encoded) > MAX_PRODUCER_REPORT_BYTES:
             return {}
-        value = json.loads(encoded.decode("utf-8"))
+        value = json.loads(
+            encoded.decode("utf-8"),
+            object_pairs_hook=_unique_json_object,
+        )
     except (OSError, RowError, UnicodeError, json.JSONDecodeError):
         return {}
     finally:
         if descriptor >= 0:
             os.close(descriptor)
     return value if isinstance(value, dict) else {}
+
+
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    value: dict[str, Any] = {}
+    for key, item in pairs:
+        if key in value:
+            raise RowError("candidate producer report contains a duplicate JSON key")
+        value[key] = item
+    return value
+
+
+def _producer_diagnostic_is_well_formed(diagnostic: Any) -> bool:
+    if not isinstance(diagnostic, dict) or set(diagnostic) not in (
+        {"severity", "code", "message"},
+        {"severity", "code", "message", "offset"},
+    ):
+        return False
+    severity = diagnostic.get("severity")
+    if not isinstance(severity, str) or severity not in {"Info", "Warning", "Error"}:
+        return False
+    code = diagnostic.get("code")
+    message = diagnostic.get("message")
+    if (
+        not isinstance(code, str)
+        or not DIAGNOSTIC_CODE.fullmatch(code)
+        or not isinstance(message, str)
+        or len(message) > MAX_PRODUCER_DIAGNOSTIC_CHARS
+    ):
+        return False
+    if "offset" in diagnostic:
+        offset = diagnostic.get("offset")
+        if (
+            not isinstance(offset, int)
+            or isinstance(offset, bool)
+            or offset < 0
+            or offset > 0xFFFFFFFFFFFFFFFF
+        ):
+            return False
+    return True
 
 
 def regular_file(
@@ -754,6 +797,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
         not isinstance(classification, str)
         or classification not in PRODUCER_CLASSIFICATIONS
         or not isinstance(diagnostics, list)
+        or not all(_producer_diagnostic_is_well_formed(item) for item in diagnostics)
     ):
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     error_diagnostics = [
@@ -769,7 +813,7 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     if SAFE_MESSAGE.fullmatch(message):
         sanitized_message = message
-    elif code == "IndirectTargetUnresolved" and len(message) <= 4096:
+    elif code == "IndirectTargetUnresolved":
         match = BLR_TARGET_PROVENANCE.fullmatch(message)
         if match is None:
             return UNKNOWN_PRODUCER_OUTCOME.copy()

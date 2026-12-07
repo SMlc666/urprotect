@@ -345,6 +345,18 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "First diagnostic."},
                 {"severity": "Error", "code": "AddressUnmapped", "message": "Second diagnostic."},
             ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                None,
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                {"severity": "Warning"},
+            ]},
+            {"outcome": "PassUnsupported", "diagnostics": [
+                {"severity": "Error", "code": "ProtectionUnsupportedInstruction", "message": "Valid error."},
+                {"severity": ["Warning"], "code": "AddressUnmapped", "message": "Malformed severity."},
+            ]},
             {"outcome": "PassUnsupported", "diagnostics": [{
                 "severity": "Error", "code": "IndirectTargetUnresolved",
                 "message": "BLR X3 target provenance is missing; incoming registers: /unsafe",
@@ -371,6 +383,18 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             root = Path(directory)
             malformed = root / "malformed.json"
             malformed.write_text("{broken", encoding="utf-8")
+            duplicate_keys = root / "duplicate-keys.json"
+            duplicate_keys.write_text(
+                '{"success": false, "functions": [], "functions": '
+                '[{"outcome": "PassUnsupported", "diagnostics": []}]}',
+                encoding="utf-8",
+            )
+            duplicate_nested_keys = root / "duplicate-nested-keys.json"
+            duplicate_nested_keys.write_text(
+                '{"functions": [{"outcome": "PassUnsupported", '
+                '"outcome": "ValidatedWithinScope", "diagnostics": []}]}',
+                encoding="utf-8",
+            )
             oversized = root / "oversized.json"
             oversized.write_bytes(b" " * (E2E.MAX_PRODUCER_REPORT_BYTES + 1))
             target = root / "target.json"
@@ -379,6 +403,19 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             symlink.symlink_to(target)
 
             self.assertEqual({}, E2E._load_producer_report(malformed))
+            self.assertEqual({}, E2E._load_producer_report(duplicate_keys))
+            self.assertEqual({}, E2E._load_producer_report(duplicate_nested_keys))
+            duplicate_report = E2E._load_producer_report(duplicate_keys)
+            duplicate_functions = duplicate_report.get("functions")
+            duplicate_function = (
+                duplicate_functions[0]
+                if isinstance(duplicate_functions, list) and len(duplicate_functions) == 1
+                else None
+            )
+            self.assertEqual(
+                E2E.UNKNOWN_PRODUCER_OUTCOME,
+                E2E._normalized_producer_outcome(duplicate_function),
+            )
             self.assertEqual({}, E2E._load_producer_report(oversized))
             self.assertEqual({}, E2E._load_producer_report(symlink))
             self.assertEqual({}, E2E._load_producer_report(root / "missing.json"))
