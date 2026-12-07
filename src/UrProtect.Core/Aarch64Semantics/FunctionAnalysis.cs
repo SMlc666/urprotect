@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
+using UrProtect.Core.UnwindMetadata;
 
 namespace UrProtect.Core.Aarch64Semantics;
 
@@ -17,6 +18,7 @@ public enum Aarch64ControlFlowEdgeKind
 {
     Fallthrough,
     DirectBranch,
+    ExternalTailTransfer,
     ConditionalBranch,
     Call,
     Return,
@@ -34,6 +36,23 @@ public sealed record Aarch64ControlFlowEdge(
     ulong? TargetAddress,
     Aarch64ControlFlowEdgeKind Kind);
 
+public enum Aarch64ExternalTailTransferOwnerKind
+{
+    FunctionSymbol,
+    UnwindFde,
+}
+
+/// <summary>
+/// A direct terminal branch whose target starts a uniquely bounded executable
+/// function extent, established by either a defined STT_FUNC or a complete FDE.
+/// </summary>
+public sealed record Aarch64ExternalTailTransfer(
+    ulong SourceAddress,
+    ulong TargetAddress,
+    ulong TargetSize,
+    Aarch64ExternalTailTransferOwnerKind OwnerKind,
+    string? OwnerName);
+
 public sealed record Aarch64BasicBlock(
     ulong StartAddress,
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
@@ -46,6 +65,9 @@ public sealed record Aarch64FunctionAnalysis(
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
     IReadOnlyList<Diagnostic> Diagnostics)
 {
+    public IReadOnlyList<Aarch64ExternalTailTransfer> ExternalTailTransfers { get; init; } =
+        Array.Empty<Aarch64ExternalTailTransfer>();
+
     public IReadOnlyList<Aarch64IndirectTargetResolution> IndirectTargetResolutions { get; init; } =
         Array.Empty<Aarch64IndirectTargetResolution>();
 
@@ -322,6 +344,9 @@ public sealed class Aarch64FunctionAnalyzer
         var runtimeIndirectCalls = new Dictionary<ulong, Aarch64RuntimeIndirectCallResolution>();
         var staticFunctionPointerCalls = new Dictionary<ulong, Aarch64StaticFunctionPointerCallResolution>();
         var externalJumpTableConsumers = new Dictionary<ulong, Aarch64ExternalJumpTableConsumerProof>();
+        var externalTailTransfers = new Dictionary<ulong, Aarch64ExternalTailTransfer>();
+        UnwindMetadataParseResult? unwindTargetOwnership = null;
+        var unwindTargetOwnershipParsed = false;
         var establishedProofContext = proofContext is not null
             && proofContext.MatchesEntry(function)
             && proofContext.MatchesSource(file)
@@ -349,6 +374,20 @@ public sealed class Aarch64FunctionAnalyzer
                             byAddress,
                             out var target))
                     {
+                        if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectBranch
+                            && TryResolveExternalTailTransfer(
+                                file,
+                                function,
+                                instruction.Address,
+                                decoded.DirectTarget,
+                                ref unwindTargetOwnershipParsed,
+                                ref unwindTargetOwnership,
+                                out var tailTransfer))
+                        {
+                            externalTailTransfers.Add(instruction.Address, tailTransfer);
+                            break;
+                        }
+
                         diagnostics.Error(
                             DiagnosticCode.AddressUnmapped,
                             $"Function '{function.Name}' has a branch target outside its symbol range.",
@@ -497,6 +536,9 @@ public sealed class Aarch64FunctionAnalyzer
                 functionEnd,
                 isTlsDescCall,
                 isRuntimeIndirectCall,
+                externalTailTransfers.TryGetValue(last.Address, out var externalTailTransfer)
+                    ? externalTailTransfer.TargetAddress
+                    : null,
                 indirectResolution?.TargetAddress,
                 jumpTableResolution?.TargetAddresses,
                 jumpTableResolution?.DefaultTargetAddress);
@@ -597,6 +639,9 @@ public sealed class Aarch64FunctionAnalyzer
                 .OrderBy(reference => reference.PageProducerAddress)
                 .ThenBy(reference => reference.LoadProducerAddress)
                 .ToArray()),
+            ExternalTailTransfers = Array.AsReadOnly(externalTailTransfers.Values
+                .OrderBy(transfer => transfer.SourceAddress)
+                .ToArray()),
         };
     }
 
@@ -684,6 +729,137 @@ public sealed class Aarch64FunctionAnalyzer
         return true;
     }
 
+    private static bool TryResolveExternalTailTransfer(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong sourceAddress,
+        ulong? decodedTarget,
+        ref bool unwindMetadataParsed,
+        ref UnwindMetadataParseResult? unwindMetadata,
+        out Aarch64ExternalTailTransfer transfer)
+    {
+        transfer = default!;
+        if (decodedTarget is not { } target
+            || target % InstructionSize != 0
+            || !selectedFunction.TryGetEnd(out var selectedEnd)
+            || target >= selectedFunction.Value && target < selectedEnd
+            || !IsUniquelyMappedExecutableFileRange(file, target, InstructionSize))
+        {
+            return false;
+        }
+
+        var symbolOwners = file.FunctionSymbols
+            .Where(symbol => symbol.SectionIndex != 0
+                && symbol.Size > 0
+                && symbol.TryGetEnd(out var end)
+                && target >= symbol.Value
+                && target < end)
+            .ToArray();
+        if (symbolOwners.Length > 0)
+        {
+            var distinctExtents = symbolOwners
+                .Select(symbol => (symbol.Value, symbol.Size, symbol.SectionIndex))
+                .Distinct()
+                .ToArray();
+            if (distinctExtents.Length != 1
+                || distinctExtents[0].Value != target
+                || !symbolOwners[0].TryGetEnd(out var symbolEnd)
+                || !IsUniquelyMappedExecutableFileRange(
+                    file,
+                    target,
+                    symbolOwners[0].Size,
+                    symbolOwners[0].SectionIndex))
+            {
+                return false;
+            }
+
+            transfer = new Aarch64ExternalTailTransfer(
+                sourceAddress,
+                target,
+                symbolEnd - target,
+                Aarch64ExternalTailTransferOwnerKind.FunctionSymbol,
+                symbolOwners[0].Name);
+            return true;
+        }
+
+        if (!unwindMetadataParsed)
+        {
+            unwindMetadata = UnwindMetadataParser.Parse(file);
+            unwindMetadataParsed = true;
+        }
+
+        if (unwindMetadata is not { IsSuccess: true, Model: { } model })
+        {
+            return false;
+        }
+
+        var coveringFdes = model.Fdes
+            .Where(fde => fde.AddressRange > 0
+                && fde.InitialLocation <= target
+                && fde.InitialLocation <= ulong.MaxValue - fde.AddressRange
+                && target < fde.InitialLocation + fde.AddressRange)
+            .ToArray();
+        if (coveringFdes.Length != 1)
+        {
+            return false;
+        }
+
+        var ownerFde = coveringFdes[0];
+        if (ownerFde.InitialLocation != target
+            || target > ulong.MaxValue - ownerFde.AddressRange
+            || model.Fdes.Any(other =>
+                other.EntryOffset != ownerFde.EntryOffset
+                && other.AddressRange > 0
+                && other.InitialLocation <= ulong.MaxValue - other.AddressRange
+                && other.InitialLocation < target + ownerFde.AddressRange
+                && target < other.InitialLocation + other.AddressRange)
+            || !IsUniquelyMappedExecutableFileRange(file, target, ownerFde.AddressRange))
+        {
+            return false;
+        }
+
+        transfer = new Aarch64ExternalTailTransfer(
+            sourceAddress,
+            target,
+            ownerFde.AddressRange,
+            Aarch64ExternalTailTransferOwnerKind.UnwindFde,
+            null);
+        return true;
+    }
+
+    private static bool IsUniquelyMappedExecutableFileRange(
+        ElfFile file,
+        ulong address,
+        ulong size,
+        ushort? expectedSectionIndex = null)
+    {
+        if (size == 0
+            || address > ulong.MaxValue - size
+            || file.LoadMap.Segments.Count(segment =>
+                segment.IsExecutable
+                && segment.ContainsVirtualAddress(address, size)) != 1
+            || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out _))
+        {
+            return false;
+        }
+
+        if (file.SectionHeaders.Count == 0)
+        {
+            return true;
+        }
+
+        var matchingSections = file.SectionHeaders
+            .Where((section, index) =>
+                section.Type == ElfConstants.ShtProgbits
+                && (section.Flags & ElfConstants.ShfExecInstr) != 0
+                && address >= section.Address
+                && size <= section.Size
+                && address - section.Address <= section.Size - size
+                && (!expectedSectionIndex.HasValue || index == expectedSectionIndex.Value))
+            .Count();
+        return matchingSections == 1;
+    }
+
     private static void AddFallthroughStart(SortedSet<ulong> starts, ulong address, ulong functionEnd)
     {
         if (TryAdd(address, InstructionSize, out var next) && next < functionEnd)
@@ -697,6 +873,7 @@ public sealed class Aarch64FunctionAnalyzer
         ulong functionEnd,
         bool isTlsDescCall,
         bool isRuntimeIndirectCall,
+        ulong? externalTailTransferTarget,
         VirtualAddress? indirectTarget,
         IReadOnlyList<VirtualAddress>? indirectTargets,
         VirtualAddress? defaultTarget)
@@ -744,7 +921,15 @@ public sealed class Aarch64FunctionAnalyzer
                     new Aarch64ControlFlowEdge(instruction.Address, next < functionEnd ? next : null, Aarch64ControlFlowEdgeKind.Fallthrough),
                 },
             Aarch64ControlFlowKind.DirectBranch =>
-                new[] { new Aarch64ControlFlowEdge(instruction.Address, decoded.DirectTarget, Aarch64ControlFlowEdgeKind.DirectBranch) },
+                new[]
+                {
+                    new Aarch64ControlFlowEdge(
+                        instruction.Address,
+                        externalTailTransferTarget ?? decoded.DirectTarget,
+                        externalTailTransferTarget.HasValue
+                            ? Aarch64ControlFlowEdgeKind.ExternalTailTransfer
+                            : Aarch64ControlFlowEdgeKind.DirectBranch),
+                },
             _ when next < functionEnd =>
                 new[] { new Aarch64ControlFlowEdge(instruction.Address, next, Aarch64ControlFlowEdgeKind.Fallthrough) },
             _ => Array.Empty<Aarch64ControlFlowEdge>(),
