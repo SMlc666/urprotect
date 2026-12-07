@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using UrProtect.Cli.Commands;
 using UrProtect.Core.ArtifactProtocol;
+using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Tests.Cli;
 
@@ -270,6 +271,49 @@ public sealed class CliApplicationTests
         Assert.True(document.RootElement.GetProperty("success").GetBoolean());
         var function = Assert.Single(document.RootElement.GetProperty("functions").EnumerateArray());
         Assert.False(function.TryGetProperty("outcome", out _));
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliRetainsFileBackedAdrpReferencesForCallFreeFunction()
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var outputPath = directory.Path("protected.elf");
+        var input = ElfFixture.AddressReferenceOnlyFunctionPie();
+        File.WriteAllBytes(inputPath, input);
+        var parse = ElfParser.Parse(input);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var tableName = selected.Table == ElfSymbolTableKind.Dynamic ? "dynsym" : "symtab";
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect", inputPath,
+                "--output", outputPath,
+                "--function-id", $"{tableName}:{selected.TableIndex}",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Success, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.True(File.Exists(outputPath));
+        Assert.False(input.AsSpan().SequenceEqual(File.ReadAllBytes(outputPath)));
+        using var document = JsonDocument.Parse(stdout.ToString());
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("success").GetBoolean());
+        Assert.True(root.GetProperty("output").GetProperty("published").GetBoolean());
+        var function = Assert.Single(root.GetProperty("functions").EnumerateArray());
+        Assert.Equal(tableName, function.GetProperty("table").GetString());
+        Assert.Equal(selected.TableIndex, function.GetProperty("tableIndex").GetUInt32());
+        Assert.Equal(selected.Value, function.GetProperty("address").GetUInt64());
+        Assert.True(function.GetProperty("transformed").GetBoolean());
     }
 
     [Fact]
