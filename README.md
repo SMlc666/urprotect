@@ -453,6 +453,36 @@ The other 32 selected functions remain terminal rejections. This is PR-tier
 evidence only; nightly and release remain open. It makes no broader production
 eligibility or support claim.
 
+The local Elimination Slice 3 replay found that all 13 retained
+`ProtectionUnsupportedInstruction` rows first stop at `ADRP`. Bounded address
+reference collection now permits four locked rows to generate transformed
+candidates (`alpine-dropbear`, `alpine-fsarchiver`, `postgresql`, and `wget`).
+The Release CLI path uses the same workflow and analyzer; a CLI regression
+exercises file-backed ADRP/LDR retention through `urprotect protect`. A locked
+input replay confirmed the four candidates and exposed the nine later limits:
+six direct calls without an in-function successor, one conditional branch with
+unresolved NZCV input, and two relocation-owner cases (with `iproute2` also
+reaching unowned `GLOB_DAT` imports). The direct CLI report shows all nine
+blockers. Its two relocation/import diagnostics are top-level rather than
+function-level, so the matrix projection retains those two rows as `Unknown` /
+`ProducerOutcomeUnavailable`; the other seven have precise function-level
+diagnostics.
+
+Hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is bound to code/evidence head `72d2469`; its artifact independently passed
+all 100 project rows and layers. The
+`postgresql` and `wget` rows pass full end-to-end validation; `alpine-dropbear`
+and `alpine-fsarchiver` generate candidates but fail independent Protected
+Image validation. Across all 34 selected functions, the hosted artifact records
+4 validated positives and 30 rows with end-to-end status `rejected`. Two of
+those rows (`bind9` and `iproute2`) remain `Unknown` /
+`ProducerOutcomeUnavailable`, so their precise producer classification remains
+unresolved. These are PR-tier results;
+nightly and release remain open. The downloaded artifact also contained an
+older unscoped tree with the 13 ADRP-only records. The run-named artifact is the
+matching evidence for code/evidence head `72d2469`, so the apparent
+CLI/workflow divergence was caused by comparing different artifact trees.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible

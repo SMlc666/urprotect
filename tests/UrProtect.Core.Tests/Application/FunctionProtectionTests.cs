@@ -145,6 +145,72 @@ public sealed class FunctionProtectionTests
         Assert.All(result.Functions, function => Assert.Null(ProtectionOutcome(function)));
     }
 
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void AddressReferenceOnlyAdrpIsAnalyzedAndFlattensWhenItsPageIsFileBacked()
+    {
+        var source = ElfFixture.AddressReferenceOnlyFunctionPie();
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        Assert.Empty(analysis.RuntimeIndirectCallResolutions);
+        Assert.Collection(
+            analysis.AddressReferences.OrderBy(reference => reference.LoadProducerAddress),
+            pageReference =>
+            {
+                Assert.Equal(0x1200UL, pageReference.PageProducerAddress);
+                Assert.Equal(0x1200UL, pageReference.LoadProducerAddress);
+                Assert.Equal(0UL, pageReference.PageAddress.Value);
+                Assert.Equal(0UL, pageReference.TargetAddress.Value);
+            },
+            loadReference =>
+            {
+                Assert.Equal(0x1200UL, loadReference.PageProducerAddress);
+                Assert.Equal(0x1204UL, loadReference.LoadProducerAddress);
+                Assert.Equal(0UL, loadReference.PageAddress.Value);
+                Assert.Equal(0UL, loadReference.TargetAddress.Value);
+                Assert.Equal(8U, loadReference.AccessSize);
+            });
+
+        var plan = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(plan.IsSuccess, string.Join(Environment.NewLine, plan.Diagnostics));
+        Assert.Contains(plan.Functions, function => function.Transformed && function.Function.Value == 0x1200);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void AddressReferenceOnlyAdrpDoesNotAuthorizeAnUnmappedPage()
+    {
+        var source = ElfFixture.AddressReferenceOnlyFunctionPie(targetAddress: 0x5000);
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        Assert.Empty(analysis.AddressReferences);
+
+        var plan = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(plan.IsSuccess);
+        Assert.Contains(plan.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.ProtectionUnsupportedInstruction);
+    }
+
     [Theory]
     [InlineData(0xB4000040u)]
     [InlineData(0x36000040u)]

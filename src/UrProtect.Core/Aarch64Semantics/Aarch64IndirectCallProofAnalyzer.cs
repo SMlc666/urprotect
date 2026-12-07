@@ -10,7 +10,8 @@ internal sealed record Aarch64IndirectCallProofResult(
 
 /// <summary>
 /// Resolves only selected-function indirect calls whose register, stack, CFG,
-/// HostContext ABI, or ELF relocation provenance is complete and bounded.
+/// HostContext ABI, or ELF relocation provenance is complete and bounded, plus
+/// file-backed ADRP-derived address references used by the rewrite.
 /// </summary>
 internal static class Aarch64IndirectCallProofAnalyzer
 {
@@ -53,7 +54,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
             .Select((instruction, index) => (instruction, index))
             .Where(pair => IsIndirectCall(pair.instruction.Decode.Instruction))
             .ToArray();
-        if (callIndices.Length == 0)
+        var hasPageRelativeAddressProducer = instructions.Any(instruction =>
+            instruction.Decode.Instruction is { } decoded
+            && decoded.Properties.HasFlag(Aarch64InstructionProperties.PcRelative)
+            && decoded.Mnemonic.Equals("adrp", StringComparison.OrdinalIgnoreCase));
+        if (callIndices.Length == 0 && !hasPageRelativeAddressProducer)
         {
             return new Aarch64IndirectCallProofResult(
                 resolutions,
@@ -173,11 +178,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 : runtimeFailure ?? "The BLR target has no complete HostContext callback or dynamic relocation owner proof.";
         }
 
+        IEnumerable<Aarch64AddressReferenceResolution> resolvedAddressReferences = converged
+            ? addressReferences.Values
+            : Array.Empty<Aarch64AddressReferenceResolution>();
         return new Aarch64IndirectCallProofResult(
             resolutions,
             staticFunctionPointerResolutions,
             failures,
-            addressReferences.Values
+            resolvedAddressReferences
                 .OrderBy(reference => reference.PageProducerAddress)
                 .ThenBy(reference => reference.LoadProducerAddress)
                 .ToArray());

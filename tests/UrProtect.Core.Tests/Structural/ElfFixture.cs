@@ -441,6 +441,27 @@ internal static partial class ElfFixture
         return bytes;
     }
 
+    public static byte[] AddressReferenceOnlyFunctionPie(ulong targetAddress = 0)
+    {
+        var bytes = ExactIndirectBranchFunctionPie();
+        const int codeOffset = 0x200;
+        var encoder = new Aarch64InstructionEncoder();
+        var adrp = encoder.TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            0x1200,
+            targetAddress,
+            DestinationRegister: 0));
+        if (!adrp.IsSuccess)
+        {
+            throw new InvalidOperationException(adrp.Diagnostic);
+        }
+
+        WriteUInt32(bytes.AsSpan(), codeOffset, adrp.Encoding);
+        WriteUInt32(bytes.AsSpan(), codeOffset + sizeof(uint), 0xF9400000); // LDR x0, [x0]
+        WriteUInt32(bytes.AsSpan(), codeOffset + (2 * sizeof(uint)), 0xD65F03C0); // RET
+        return bytes;
+    }
+
     public static byte[] ConditionalRegisterBranchFunctionPie(uint branchEncoding)
     {
         var bytes = ExactIndirectBranchFunctionPie();

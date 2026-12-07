@@ -249,6 +249,44 @@ is bound to head `05745fb` and independently replays to the same counts. These
 are PR-tier results only; nightly and release remain open, and none of the
 seven rows is a validated positive.
 
+The local Elimination Slice 3 replay traced the first unsupported instruction
+in all 13 retained rows to `ADRP`; the plan records each exact selector,
+function-relative offset, and opcode word. A bounded analyzer change now
+collects file-backed ADRP references in call-free functions and retains the
+existing mapped-range and conflict checks. The Release CLI entry path calls the
+same `FunctionProtectionWorkflow.Execute` and `ProtectionWorkflow.ExecuteFinal`
+path; a CLI regression now pins a file-backed ADRP/LDR fixture through
+`urprotect protect`. A locked-input replay through that command rechecked all
+13 archive/member digests and selector identities. It generated candidates for
+`alpine-dropbear`, `alpine-fsarchiver`, `postgresql`, and `wget`. The other nine
+reach later limits: `gawk`, `graphviz`, `irssi`, `nmap`, `tig`, and `lua` stop at
+a direct `BL` without an in-function fallthrough successor; `redis` stops at a
+conditional branch with NZCV state not produced in its block; `bind9` and
+`iproute2` reach `R_AARCH64_RELATIVE` type 1027 without a typed semantic owner,
+and `iproute2` also reaches `GLOB_DAT` data imports without a validated
+object-data owner. The CLI returns the seven instruction/CFG diagnostics on
+their function results and the Bind9/iproute2 relocation/import diagnostics at
+the report top level. The matrix projection currently reads producer
+diagnostics from the function result, so those two hosted rows remain
+`Unknown` / `ProducerOutcomeUnavailable` pending a sound per-function
+association.
+
+Hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is bound to code/evidence head `72d2469`; its artifact independently passed all
+100 project rows and layers. Of the
+13 ADRP rows, `postgresql` and `wget` pass the full end-to-end contract;
+`alpine-dropbear` and `alpine-fsarchiver` produce candidates but fail the
+independent Protected Image stage; the other nine remain at their downstream
+blockers above. Across all 34 selected functions, this run records 4 validated
+positives and 30 rows with end-to-end status `rejected`. Two of those rows
+(`bind9` and `iproute2`) remain `Unknown` / `ProducerOutcomeUnavailable`, so
+their precise producer classification is unresolved. These are PR-tier
+results; nightly and release remain open. The download also contained an older
+unscoped artifact tree with the 13 ADRP-only records; the run-named tree is the
+matching evidence for code/evidence head `72d2469`. The mismatch came from
+comparing different artifact trees, not from a CLI path that bypasses ADRP
+retention.
+
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
