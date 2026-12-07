@@ -390,9 +390,9 @@ trace-hook, and thread-pool helpers but no application entry point or core
 compression/decompression function.
 
 Slice 4c wires the one Bionic row, `nodejs`, with the frozen selector
-`dynsym:20826` reviewed as `main`. Its retained terminal end-to-end outcome is
-`PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no candidate was
-generated and no function was transformed. The Bionic tranche gate rejects
+`dynsym:20826` reviewed as `main`. The hosted PR-tier report retained terminal
+`PassUnsupported` / `AddressUnmapped` at offset 37,810,052; that run generated
+no candidate and transformed no function. The Bionic tranche gate rejects
 environment-unavailable runtime-closure, baseline or outer-wrapper layer, and
 row-measurement evidence. The exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 passed the Bionic report as part of all 100 project reports, with zero omitted
@@ -482,6 +482,19 @@ nightly and release remain open. The downloaded artifact also contained an
 older unscoped tree with the 13 ADRP-only records. The run-named artifact is the
 matching evidence for code/evidence head `72d2469`, so the apparent
 CLI/workflow divergence was caused by comparing different artifact trees.
+
+The local Elimination Slice 4 replay traced the five `AddressUnmapped` rows to
+direct tail branches whose targets have exact executable ownership: three
+unique `STT_FUNC` extents and two unique `.eh_frame` extents. The producer now
+emits those branches only after proving the target mapping and extent. The
+locked Release CLI transforms and publishes `htop` and `mpv`; `less` reaches a
+separate unsupported-instruction blocker, while `nodejs` and `php` produce a
+function candidate but still fail closed during unwind-header or relocation
+validation. All five local CLI runtimes are below the row runtime ceiling, but
+these runs do not establish independent end-to-end positives or sanitized
+evidence measurements. The hosted run above remains the evidence of record
+until a fresh exact-head CI run rechecks the reports and checksum roots; the
+five historical `AddressUnmapped` rows are not recounted from local CLI output.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

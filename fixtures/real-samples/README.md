@@ -287,6 +287,31 @@ matching evidence for code/evidence head `72d2469`. The mismatch came from
 comparing different artifact trees, not from a CLI path that bypasses ADRP
 retention.
 
+The local Elimination Slice 4 replay of the five `AddressUnmapped` rows found
+direct `B` tail transfers to separately owned executable extents. The source
+instruction words and targets were recomputed from the locked AArch64 bytes;
+target ownership is either an exact `STT_FUNC` extent or a unique,
+nonoverlapping `.eh_frame` FDE. The producer keeps both selected-symbol sizes
+and fail-closed mapping checks unchanged.
+
+| Project / selector | Branch file offset → target | Target owner | Local Release CLI outcome |
+| --- | --- | --- | --- |
+| `less` `dynsym:94` `error` | `0x1c570` → `0x1b930` | FDE `0x1b930..0x1b9ec`; no function symbol | 2,826 ms; advances to `ProtectionUnsupportedInstruction` at `0x1c35c`, no output |
+| `htop` `dynsym:616` `main` | `0x10d90` → `0x14ed0` | `CommandLine_run`, 2,316 bytes | 2,760 ms; transforms and publishes |
+| `mpv` `dynsym:1382` `main` | `0x665c0` → `0xe60d4` | `mpv_main`, 332 bytes | 3,522 ms; transforms and publishes |
+| `nodejs` `dynsym:20826` `main` | `0x240ef84` → `0x1914560` | `_ZN4node5StartEiPPc`, 684 bytes | 76,748 ms; candidate created, publication rejected because 24 zero bytes follow the declared `.eh_frame_hdr` table |
+| `php` `dynsym:2339` `sapi_startup` | `0x28aba0` → `0x28ea70` | FDE `0x28ea70..0x28ea90`; no function symbol | 3,145 ms; candidate created, publication rejected for two unowned `R_AARCH64_RELATIVE` relocation slots (type 1027) |
+
+These local CLI results are below the 600,000 ms runtime ceiling, but CLI time
+is not a sanitized row-evidence measurement, and candidate generation or
+publication alone is not an independent end-to-end positive. The hosted
+run-named artifact above remains the evidence of record: it still reports five
+`AddressUnmapped` rows, four validated positives, and 30 selected-function
+rejections. Fresh exact-head CI must reconcile the newly surfaced terminal
+outcomes, close the child and aggregate checksum roots, and verify all row and
+tier budgets before hosted counts change. Nightly and release remain open; the
+Bionic lock remains unqualified.
+
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
