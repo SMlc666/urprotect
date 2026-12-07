@@ -1024,10 +1024,33 @@ PY
 fi
 
 if [[ -z "$failure_stage" ]]; then
-  target_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["targetStatus"])' "$handoff_path")"
-  source_hash="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceSha256"])' "$rehydration_path")"
-  native_hash="$(sha256_file "$native_path")"
-  python3 - "$artifact_root" "$unit" "$baseline_status" "$target_status" "$source_hash" "$native_hash" <<'PY'
+  signal_outcome_observed='no-signal'
+  if [[ -n "$real_sample_input" ]]; then
+    signal_outcome_observed="$(python3 - "$artifact_root/baseline-isolation.json" "$handoff_path" <<'PY_SIGNAL_OUTCOME'
+import json
+import sys
+for path in sys.argv[1:]:
+    value = json.load(open(path, encoding="utf-8"))
+    signal = value.get("targetSignal")
+    if type(signal) is int and signal > 0:
+        print("signal-observed")
+        break
+else:
+    print("no-signal")
+PY_SIGNAL_OUTCOME
+)"
+  fi
+  if [[ "$signal_outcome_observed" == 'signal-observed' ]]; then
+    python3 "$repo_root/scripts/rehydration_behavior_evidence.py" --root "$artifact_root" --unit "$unit"
+    if [[ "$(cat "$artifact_root/behavior-check.status")" != '0' ]]; then
+      failure_stage='behavioral-oracle'
+      failure_reason='baseline and rehydrated Native Image process outcomes differ'
+    fi
+  else
+    target_status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["targetStatus"])' "$handoff_path")"
+    source_hash="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["sourceSha256"])' "$rehydration_path")"
+    native_hash="$(sha256_file "$native_path")"
+    python3 - "$artifact_root" "$unit" "$baseline_status" "$target_status" "$source_hash" "$native_hash" <<'PY'
 import hashlib
 import json
 import pathlib
@@ -1077,9 +1100,10 @@ record = {
 (root / "behavioral-oracle.json").write_text(json.dumps(record, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 (root / "behavior-check.status").write_text("0\n" if passed else "1\n", encoding="utf-8")
 PY
-  if [[ "$(cat "$artifact_root/behavior-check.status")" != '0' ]]; then
-    failure_stage='behavioral-oracle'
-    failure_reason='frozen baseline and rehydrated Native Image behavior differ'
+    if [[ "$(cat "$artifact_root/behavior-check.status")" != '0' ]]; then
+      failure_stage='behavioral-oracle'
+      failure_reason='frozen baseline and rehydrated Native Image behavior differ'
+    fi
   fi
 fi
 

@@ -8,6 +8,7 @@ import hashlib
 import json
 import os
 import re
+import signal
 import stat
 import sys
 import types
@@ -1569,8 +1570,15 @@ def check_handoff(
         ):
             fail("strict native handoff setup or execveat failed")
         target_status = record.get("targetStatus")
-        if not isinstance(target_status, int) or not 0 <= target_status <= 255 or record.get("targetSignal") is not None:
-            fail("native handoff target status is malformed")
+        target_signal = record.get("targetSignal")
+        target_exit_observed = (
+            type(target_status) is int and 0 <= target_status <= 255 and target_signal is None
+        )
+        target_signal_observed = (
+            target_status is None and type(target_signal) is int and 1 <= target_signal < signal.NSIG
+        )
+        if not (target_exit_observed or target_signal_observed):
+            fail("native handoff target outcome is malformed")
         if sanitized_streams:
             validate_sanitized_real_sample_payloads(root)
             for field in ("stdoutBytes", "stderrBytes"):
@@ -1672,6 +1680,16 @@ def check_behavior(
     sanitized_streams: bool = False,
 ) -> dict[str, Any]:
     oracle = read_json(require_file(root, "behavioral-oracle.json"))
+    if oracle.get("schemaVersion") == 2:
+        return check_signal_behavior_v2(
+            root,
+            record,
+            target_loader,
+            oracle,
+            source_hash,
+            native_hash,
+            sanitized_streams=sanitized_streams,
+        )
     if oracle.get("schemaVersion") != 1 or oracle.get("stage") != "behavioral-oracle":
         fail("behavioral oracle record schema or identity is unsupported")
     if oracle.get("status") not in {"passed", "failed", "not-run"}:
@@ -1894,6 +1912,154 @@ def check_behavior(
         fail("behavioral oracle was not run after target loader success")
     if native_hash is not None and oracle.get("nativeImageSha256") not in {None, native_hash}:
         fail("behavior oracle failure binds a different Native Image")
+    return oracle
+
+
+def check_signal_behavior_v2(
+    root: Path,
+    rehydration: dict[str, Any],
+    target_loader: dict[str, Any],
+    oracle: dict[str, Any],
+    source_hash: str | None,
+    native_hash: str | None,
+    *,
+    sanitized_streams: bool,
+) -> dict[str, Any]:
+    """Recompute a schema-v2 process comparison that retains exit vs signal."""
+    if (
+        oracle.get("stage") != "behavioral-oracle"
+        or oracle.get("oracleId") != "fixture.process-outcome-oracle.v2"
+        or oracle.get("status") not in {"passed", "failed"}
+        or not isinstance(source_hash, str)
+        or not DIGEST.fullmatch(source_hash)
+        or not isinstance(native_hash, str)
+        or not DIGEST.fullmatch(native_hash)
+        or oracle.get("sourceSha256") != source_hash
+        or oracle.get("nativeImageSha256") != native_hash
+        or target_loader.get("nativeImageSha256") != native_hash
+    ):
+        fail("signal-aware behavior oracle identity or image binding is invalid")
+
+    baseline = read_json(require_file(root, "baseline-isolation.json"))
+    if baseline.get("schemaVersion") != 1:
+        fail("baseline-isolation record schema is unsupported")
+    mode_selection = baseline.get("modeSelection")
+    mode_errors = validate_isolation_mode_selection(mode_selection)
+    if mode_errors:
+        fail("baseline-isolation mode selection is invalid: " + "; ".join(mode_errors))
+    if not isinstance(mode_selection, dict) or mode_selection.get("requestedMode") != "auto":
+        fail("baseline-isolation must retain the automatic isolation mode request")
+
+    baseline_status = baseline.get("targetStatus")
+    baseline_signal = baseline.get("targetSignal")
+    baseline_exit_observed = (
+        type(baseline_status) is int and 0 <= baseline_status <= 255 and baseline_signal is None
+    )
+    baseline_signal_observed = (
+        baseline_status is None and type(baseline_signal) is int and 1 <= baseline_signal < signal.NSIG
+    )
+    if not (baseline_exit_observed or baseline_signal_observed):
+        fail("baseline-isolation target outcome is malformed")
+    baseline_outcome = {"exitStatus": baseline_status, "signal": baseline_signal}
+
+    target_status = target_loader.get("targetStatus")
+    target_signal = target_loader.get("targetSignal")
+    target_exit_observed = (
+        type(target_status) is int and 0 <= target_status <= 255 and target_signal is None
+    )
+    target_signal_observed = (
+        target_status is None and type(target_signal) is int and 1 <= target_signal < signal.NSIG
+    )
+    if not (target_exit_observed or target_signal_observed):
+        fail("target loader process outcome is malformed")
+    target_outcome = {"exitStatus": target_status, "signal": target_signal}
+    if baseline_signal is None and target_signal is None:
+        fail("schema-2 behavior comparison requires an observed signal outcome")
+
+    helper_status = baseline.get("helperStatus")
+    if helper_status is not None and (type(helper_status) is not int or not 0 <= helper_status <= 255):
+        fail("baseline-isolation helperStatus is malformed")
+    effective_status = baseline.get("effectiveStatus")
+    expected_effective_status = (
+        baseline_status
+        if type(baseline_status) is int
+        else helper_status
+        if type(helper_status) is int
+        else 125
+    )
+    if type(effective_status) is not int or effective_status != expected_effective_status:
+        fail("baseline-isolation effectiveStatus does not match its target/helper status")
+
+    stream_hashes: dict[str, str] = {}
+    stream_bytes: dict[str, bytes] = {}
+    for side, source_record in (("baseline", baseline), ("target", target_loader)):
+        for stream in ("stdout", "stderr"):
+            field = f"{stream}Sha256"
+            value = source_record.get(field)
+            if not isinstance(value, str) or not DIGEST.fullmatch(value):
+                fail(f"{side} {field} is not a SHA-256 digest")
+            filename = f"{side}.{stream}"
+            path = require_file(root, filename, allow_empty=True, max_bytes=MAX_STREAM_BYTES)
+            if sanitized_streams:
+                stream_digest = value
+            else:
+                stream_bytes[filename] = read_evidence_file(path, MAX_STREAM_BYTES)
+                stream_digest = hashlib.sha256(stream_bytes[filename]).hexdigest()
+                if stream_digest != value:
+                    fail(f"{side} {field} does not bind its retained stream")
+            stream_hashes[f"{side}{stream.title()}Sha256"] = stream_digest
+    if sanitized_streams:
+        validate_sanitized_real_sample_payloads(root)
+
+    comparison_path = require_file(root, "behavior-comparison.json", max_bytes=MAX_RECORD_BYTES)
+    comparison = read_json(comparison_path)
+    expected_comparison = {
+        "schemaVersion": 2,
+        "unitId": rehydration.get("unitId"),
+        "oracleId": "fixture.process-outcome-oracle.v2",
+        "sourceSha256": source_hash,
+        "nativeImageSha256": native_hash,
+        "baselineOutcome": baseline_outcome,
+        "targetOutcome": target_outcome,
+        **stream_hashes,
+        "statusEqual": baseline_outcome == target_outcome,
+        "stdoutEqual": (
+            stream_hashes["baselineStdoutSha256"] == stream_hashes["targetStdoutSha256"]
+            if sanitized_streams
+            else stream_bytes["baseline.stdout"] == stream_bytes["target.stdout"]
+        ),
+        "stderrEqual": (
+            stream_hashes["baselineStderrSha256"] == stream_hashes["targetStderrSha256"]
+            if sanitized_streams
+            else stream_bytes["baseline.stderr"] == stream_bytes["target.stderr"]
+        ),
+    }
+    if comparison != expected_comparison:
+        fail("signal-aware behavior comparison differs from retained process outcomes or streams")
+    comparison_hash = digest(comparison_path)
+    passed = (
+        expected_comparison["statusEqual"]
+        and expected_comparison["stdoutEqual"]
+        and expected_comparison["stderrEqual"]
+        and baseline_outcome == {"exitStatus": 0, "signal": None}
+    )
+    expected_oracle = {
+        "schemaVersion": 2,
+        "stage": "behavioral-oracle",
+        "status": "passed" if passed else "failed",
+        "oracleId": "fixture.process-outcome-oracle.v2",
+        "sourceSha256": source_hash,
+        "nativeImageSha256": native_hash,
+        "comparisonSha256": comparison_hash,
+        "baselineOutcome": baseline_outcome,
+        "targetOutcome": target_outcome,
+        "statusEqual": expected_comparison["statusEqual"],
+        "stdoutEqual": expected_comparison["stdoutEqual"],
+        "stderrEqual": expected_comparison["stderrEqual"],
+        "firstFailureStage": None if passed else "behavioral-oracle",
+    }
+    if oracle != expected_oracle:
+        fail("signal-aware behavior oracle differs from recomputed process comparison")
     return oracle
 
 def check_negative_witness(root: Path, unit: str) -> None:

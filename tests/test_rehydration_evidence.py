@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/ci.yml"
 RUNNER = ROOT / "scripts/run-rehydration-e2e.sh"
 CHECKER = ROOT / "scripts/check-rehydration-evidence.py"
+SIGNAL_BEHAVIOR_EVIDENCE = ROOT / "scripts/rehydration_behavior_evidence.py"
 ISOLATION_DIAGNOSTICS = ROOT / "scripts/rehydration-isolation-diagnostics.py"
 INDIRECT_RUNNER = ROOT / "scripts/run-indirect-control-e2e.sh"
 HANDOFF = ROOT / "native/urprotect-runtime/native_image_handoff.c"
@@ -56,6 +57,13 @@ if ISOLATION_DIAGNOSTICS_SPEC is None or ISOLATION_DIAGNOSTICS_SPEC.loader is No
     raise RuntimeError("could not import isolation diagnostic helper by explicit file path")
 ISOLATION_DIAGNOSTICS_MODULE = importlib.util.module_from_spec(ISOLATION_DIAGNOSTICS_SPEC)
 ISOLATION_DIAGNOSTICS_SPEC.loader.exec_module(ISOLATION_DIAGNOSTICS_MODULE)
+SIGNAL_BEHAVIOR_SPEC = importlib.util.spec_from_file_location(
+    "rehydration_test_signal_behavior", SIGNAL_BEHAVIOR_EVIDENCE
+)
+if SIGNAL_BEHAVIOR_SPEC is None or SIGNAL_BEHAVIOR_SPEC.loader is None:
+    raise RuntimeError("could not import signal-aware behavior evidence helper by explicit file path")
+SIGNAL_BEHAVIOR_MODULE = importlib.util.module_from_spec(SIGNAL_BEHAVIOR_SPEC)
+SIGNAL_BEHAVIOR_SPEC.loader.exec_module(SIGNAL_BEHAVIOR_MODULE)
 
 
 def _sha(data: bytes) -> str:
@@ -456,6 +464,14 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.assertIn("run-host-context-rehydration-e2e.sh", self.runner)
         self.assertIn("host-context-entry", self.runner)
         self.assertIn("execveat", self.runner)
+
+    def test_signal_terminated_target_uses_reconciled_writer_before_exit_status_conversion(self) -> None:
+        signal_probe = self.runner.index("signal_outcome_observed=")
+        signal_writer = self.runner.index("rehydration_behavior_evidence.py")
+        legacy_exit_conversion = self.runner.index('target_status="$(python3 -c')
+        self.assertLess(signal_probe, signal_writer)
+        self.assertLess(signal_writer, legacy_exit_conversion)
+        self.assertIn("targetOutcome", SIGNAL_BEHAVIOR_EVIDENCE.read_text(encoding="utf-8"))
 
     def test_real_sample_exit_cleanup_defines_manifest_closer_before_prerequisite_guard(self) -> None:
         definition = self.runner.index("\nclose_manifest() {")
@@ -2018,6 +2034,268 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
             self.assertEqual(1, len(calls))
             arguments = {keyword.arg: ast.unparse(keyword.value) for keyword in calls[0].keywords}
             self.assertEqual("args.sanitized_real_sample", arguments.get("sanitized_streams"))
+
+    def test_native_handoff_records_target_signal_as_a_bound_process_outcome(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="native-handoff-target-signal-") as directory:
+            root = Path(directory)
+            for name in ("target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            native_hash = "d" * 64
+            rehydration_hash = "e" * 64
+            _write_json(root / "rehydration.json", {
+                "status": "passed",
+                "preHandoffRecordSha256": rehydration_hash,
+            })
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "helperStatus": "passed",
+                "helperExitCode": 0,
+                "nativeImageSha256": native_hash,
+                "rehydrationRecordSha256": rehydration_hash,
+                "loaderId": "kernel.execveat-at-empty-path",
+                "memfdCreateInvoked": True,
+                "memfdCreateErrno": 0,
+                "memfdExecFlagRequested": True,
+                "legacyMemfdFallback": False,
+                "memfdNoexecScope": 0,
+                "memfdCreated": True,
+                "fchmodStatus": "passed",
+                "fsyncStatus": "passed",
+                "sealsSupported": True,
+                "sealsApplied": True,
+                "execveatInvoked": True,
+                "execveatStatus": "passed",
+                "execveatErrno": 0,
+                "execveatFallbackInvoked": False,
+                "execveatFallbackStatus": "not-run",
+                "execveatFallbackErrno": None,
+                "execveatFallbackPath": None,
+                "targetStatus": None,
+                "targetSignal": 11,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+                "stdoutTruncated": False,
+                "stderrTruncated": False,
+                "firstFailureStage": None,
+                "diagnostic": "",
+            }
+            _write_json(root / "handoff.json", handoff)
+
+            checked, checked_hash = REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                root,
+                {"status": "passed", "preHandoffRecordSha256": rehydration_hash},
+                native_hash,
+                "glibc",
+                False,
+            )
+            self.assertEqual(handoff, checked)
+            self.assertEqual(native_hash, checked_hash)
+
+            handoff["targetStatus"] = 139
+            _write_json(root / "handoff.json", handoff)
+            with self.assertRaisesRegex(SystemExit, "target outcome is malformed"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root,
+                    {"status": "passed", "preHandoffRecordSha256": rehydration_hash},
+                    native_hash,
+                    "glibc",
+                    False,
+                )
+            handoff["targetStatus"] = None
+            handoff["targetSignal"] = 255
+            _write_json(root / "handoff.json", handoff)
+            with self.assertRaisesRegex(SystemExit, "target outcome is malformed"):
+                REHYDRATION_PRIVATE_CHECKER.check_handoff(
+                    root,
+                    {"status": "passed", "preHandoffRecordSha256": rehydration_hash},
+                    native_hash,
+                    "glibc",
+                    False,
+                )
+
+    def test_sanitized_signal_behavior_record_reconciles_exact_handoff_outcome(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-sanitized-target-signal-") as directory:
+            root = Path(directory)
+            for name in (
+                "baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr",
+                "negative-command.stdout", "negative-command.stderr",
+            ):
+                (root / name).write_bytes(b"")
+            source_hash = "a" * 64
+            native_hash = "d" * 64
+            baseline_stdout = _sha(b"")
+            baseline_stderr = _sha(b"")
+            target_loader = {
+                "status": "passed",
+                "targetStatus": None,
+                "targetSignal": 11,
+                "stdoutSha256": baseline_stdout,
+                "stderrSha256": baseline_stderr,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+                "nativeImageSha256": native_hash,
+            }
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "helperStatus": None,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "stdoutSha256": baseline_stdout,
+                "stderrSha256": baseline_stderr,
+            })
+            comparison = {
+                "schemaVersion": 2,
+                "unitId": "real-sample.htop",
+                "oracleId": "fixture.process-outcome-oracle.v2",
+                "sourceSha256": source_hash,
+                "nativeImageSha256": native_hash,
+                "baselineOutcome": {"exitStatus": 0, "signal": None},
+                "targetOutcome": {"exitStatus": None, "signal": 11},
+                "baselineStdoutSha256": baseline_stdout,
+                "targetStdoutSha256": baseline_stdout,
+                "baselineStderrSha256": baseline_stderr,
+                "targetStderrSha256": baseline_stderr,
+                "statusEqual": False,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+            }
+            comparison_bytes = (json.dumps(comparison, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            (root / "behavior-comparison.json").write_bytes(comparison_bytes)
+            oracle = {
+                "schemaVersion": 2,
+                "stage": "behavioral-oracle",
+                "status": "failed",
+                "oracleId": "fixture.process-outcome-oracle.v2",
+                "sourceSha256": source_hash,
+                "nativeImageSha256": native_hash,
+                "comparisonSha256": _sha(comparison_bytes),
+                "baselineOutcome": comparison["baselineOutcome"],
+                "targetOutcome": comparison["targetOutcome"],
+                "statusEqual": False,
+                "stdoutEqual": True,
+                "stderrEqual": True,
+                "firstFailureStage": "behavioral-oracle",
+            }
+            _write_json(root / "behavioral-oracle.json", oracle)
+
+            checked = REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                root,
+                {"status": "passed", "unitId": "real-sample.htop"},
+                target_loader,
+                source_hash,
+                native_hash,
+                sanitized_streams=True,
+            )
+            self.assertEqual("failed", checked["status"])
+
+            comparison["targetOutcome"] = {"exitStatus": 139, "signal": None}
+            comparison_bytes = (json.dumps(comparison, sort_keys=True, separators=(",", ":")) + "\n").encode()
+            (root / "behavior-comparison.json").write_bytes(comparison_bytes)
+            oracle["comparisonSha256"] = _sha(comparison_bytes)
+            oracle["targetOutcome"] = comparison["targetOutcome"]
+            _write_json(root / "behavioral-oracle.json", oracle)
+            with self.assertRaisesRegex(SystemExit, "signal-aware behavior comparison differs from retained process outcomes"):
+                REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                    root,
+                    {"status": "passed", "unitId": "real-sample.htop"},
+                    target_loader,
+                    source_hash,
+                    native_hash,
+                    sanitized_streams=True,
+                )
+
+    def test_signal_behavior_producer_retains_a_complete_reconciled_failure(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="rehydration-signal-behavior-producer-") as directory:
+            root = Path(directory) / "real-sample.htop"
+            root.mkdir()
+            baseline_stdout_bytes = b"baseline output from the locked invocation\n"
+            for name in ("baseline.stdout", "baseline.stderr", "target.stdout", "target.stderr"):
+                (root / name).write_bytes(b"")
+            (root / "baseline.stdout").write_bytes(baseline_stdout_bytes)
+            source_hash = "a" * 64
+            native_hash = "d" * 64
+            empty_hash = _sha(b"")
+            handoff = {
+                "schemaVersion": 3,
+                "stage": "native-handoff",
+                "status": "passed",
+                "nativeImageSha256": native_hash,
+                "targetStatus": None,
+                "targetSignal": 11,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+            }
+            handoff_path = root / "handoff.json"
+            _write_json(handoff_path, handoff)
+            _write_json(root / "rehydration.json", {
+                "unitId": "real-sample.htop",
+                "sourceSha256": source_hash,
+            })
+            _write_json(root / "baseline-isolation.json", {
+                "schemaVersion": 1,
+                "targetStatus": 0,
+                "targetSignal": None,
+                "effectiveStatus": 0,
+                "modeSelection": ROOT_MODE_SELECTION,
+                "stdoutSha256": _sha(baseline_stdout_bytes),
+                "stderrSha256": empty_hash,
+            })
+            _write_json(root / "target-loader.json", {
+                "status": "passed",
+                "nativeImageSha256": native_hash,
+                "evidenceSha256": _sha(handoff_path.read_bytes()),
+                "targetStatus": None,
+                "targetSignal": 11,
+                "stdoutSha256": empty_hash,
+                "stderrSha256": empty_hash,
+                "stdoutBytes": 0,
+                "stderrBytes": 0,
+            })
+
+            oracle = SIGNAL_BEHAVIOR_MODULE.retain_signal_behavior(root, "real-sample.htop")
+
+            self.assertEqual("failed", oracle["status"])
+            self.assertEqual({"exitStatus": None, "signal": 11}, oracle["targetOutcome"])
+            self.assertEqual("behavioral-oracle", oracle["firstFailureStage"])
+            self.assertFalse(oracle["stdoutEqual"])
+            self.assertEqual("1\n", (root / "behavior-check.status").read_text(encoding="utf-8"))
+            self.assertEqual("", (root / "target.stdout").read_text(encoding="utf-8"))
+            self.assertNotIn(baseline_stdout_bytes.decode().strip(), (root / "behavior-comparison.json").read_text(encoding="utf-8"))
+
+            target_loader = json.loads((root / "target-loader.json").read_text(encoding="utf-8"))
+            rehydration = json.loads((root / "rehydration.json").read_text(encoding="utf-8"))
+            raw_checked = REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                root, rehydration, target_loader, source_hash, native_hash, sanitized_streams=False,
+            )
+            self.assertEqual("failed", raw_checked["status"])
+
+            baseline_record = json.loads((root / "baseline-isolation.json").read_text(encoding="utf-8"))
+            baseline_record["targetSignal"] = 11
+            _write_json(root / "baseline-isolation.json", baseline_record)
+            with self.assertRaisesRegex(SystemExit, "baseline-isolation target outcome is malformed"):
+                REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                    root, rehydration, target_loader, source_hash, native_hash, sanitized_streams=False,
+                )
+            baseline_record["targetSignal"] = None
+            _write_json(root / "baseline-isolation.json", baseline_record)
+
+            target_loader["targetStatus"] = 0
+            target_loader["targetSignal"] = None
+            with self.assertRaisesRegex(SystemExit, "requires an observed signal outcome"):
+                REHYDRATION_PRIVATE_CHECKER.check_behavior(
+                    root, rehydration, target_loader, source_hash, native_hash, sanitized_streams=False,
+                )
+            target_loader["targetStatus"] = None
+            target_loader["targetSignal"] = 11
+
+            target_loader["targetSignal"] = 10
+            _write_json(root / "target-loader.json", target_loader)
+            with self.assertRaisesRegex(ValueError, "target-loader outcome differs from the native handoff"):
+                SIGNAL_BEHAVIOR_MODULE.retain_signal_behavior(root, "real-sample.htop")
 
     def test_sanitized_behavior_rejects_baseline_claims_unbound_to_isolation_record(self) -> None:
         with tempfile.TemporaryDirectory(prefix="rehydration-baseline-isolation-binding-") as directory:
