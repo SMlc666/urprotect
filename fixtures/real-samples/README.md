@@ -253,18 +253,35 @@ The local Elimination Slice 3 replay traced the first unsupported instruction
 in all 13 retained rows to `ADRP`; the plan records each exact selector,
 function-relative offset, and opcode word. A bounded analyzer change now
 collects file-backed ADRP references in call-free functions and retains the
-existing mapped-range and conflict checks. On the locked members, local
-`ProtectionWorkflow.ExecuteFinal` generated transformed candidates for
+existing mapped-range and conflict checks. The Release CLI entry path calls the
+same `FunctionProtectionWorkflow.Execute` and `ProtectionWorkflow.ExecuteFinal`
+path; a CLI regression now pins a file-backed ADRP/LDR fixture through
+`urprotect protect`. A locked-input replay through that command rechecked all
+13 archive/member digests and selector identities. It generated candidates for
 `alpine-dropbear`, `alpine-fsarchiver`, `postgresql`, and `wget`. The other nine
-rows expose later limits: six selected functions end in a `BL` without an
-in-symbol fallthrough, `redis` has a conditional branch whose NZCV input is not
-produced in its block, and `bind9`/`iproute2` reach unmodeled
-`R_AARCH64_RELATIVE` owners; `iproute2` also reaches object-data `GLOB_DAT`
-imports without a validated object-data owner. These results are local
-candidate-generation evidence only. The x86_64 host cannot run the CI-only
-native AArch64 matrix, so hosted evidence still records 13 terminal rejections
-until a fresh exact-head run and independent replay complete. None of the four
-local candidates is counted as a validated positive.
+reach later limits: `gawk`, `graphviz`, `irssi`, `nmap`, `tig`, and `lua` stop at
+a direct `BL` without an in-function fallthrough successor; `redis` stops at a
+conditional branch with NZCV state not produced in its block; `bind9` and
+`iproute2` reach `R_AARCH64_RELATIVE` type 1027 without a typed semantic owner,
+and `iproute2` also reaches `GLOB_DAT` data imports without a validated
+object-data owner. The CLI returns the seven instruction/CFG diagnostics on
+their function results and the Bind9/iproute2 relocation/import diagnostics at
+the report top level. The matrix projection currently reads producer
+diagnostics from the function result, so those two hosted rows remain
+`Unknown` / `ProducerOutcomeUnavailable` pending a sound per-function
+association.
+
+Exact-head hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+(head `72d2469`) independently passes all 100 project rows and layers. Of the
+13 ADRP rows, `postgresql` and `wget` pass the full end-to-end contract;
+`alpine-dropbear` and `alpine-fsarchiver` produce candidates but fail the
+independent Protected Image stage; the other nine remain at their downstream
+blockers above. Across all 34 selected functions, this run records 4 validated
+positives and 30 terminal rejections. These are PR-tier results; nightly and
+release remain open. The download also contained an older unscoped artifact
+tree with the 13 ADRP-only records; the run-named tree is the exact-head
+evidence. The mismatch came from comparing different artifact trees, not from a
+CLI path that bypasses ADRP retention.
 
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
