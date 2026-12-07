@@ -75,9 +75,9 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
         }
         diagnostic = (
             {
-                "code": "AddressUnmapped",
-                "message": "Function 'main' has a branch target outside its symbol range.",
-                "offset": 37810052,
+                "code": "UnwindMetadataMalformed",
+                "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                "offset": 19702912,
             }
             if runtime == "bionic"
             else {
@@ -125,7 +125,10 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
                 "loaderSha256": None,
             },
             "firstFailure": {"stage": "candidate", "diagnostic": diagnostic, "replay": replay},
-            "producerOutcome": {"classification": "PassUnsupported", "diagnostic": diagnostic},
+            "producerOutcome": {
+                "classification": "InvalidInput" if runtime == "bionic" else "PassUnsupported",
+                "diagnostic": diagnostic,
+            },
             "stages": [
                 {"name": "original-input", "status": "passed", "sourceSha256": source_sha256},
                 {"name": "candidate", "status": "failed"},

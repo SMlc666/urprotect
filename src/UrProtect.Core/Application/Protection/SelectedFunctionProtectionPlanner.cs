@@ -105,12 +105,13 @@ internal sealed class SelectedFunctionProtectionPlanner
         var orderedPasses = ProtectionPassOrdering.Normalize(passes);
         var hasFlattening = orderedPasses.Contains(ProtectionPass.ControlFlowFlattening);
         var hasPermutation = orderedPasses.Contains(ProtectionPass.RegisterPermutation);
+        var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(parsed.File);
         foreach (var function in selection.Functions)
         {
             var functionProofContext = proofContext is not null && proofContext.MatchesEntry(function)
                 ? proofContext
                 : null;
-            var analyzer = new Aarch64FunctionAnalyzer(decoder);
+            var analyzer = new Aarch64FunctionAnalyzer(decoder, unwindFdeOwnerEvidenceProvider);
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);

@@ -233,7 +233,8 @@ public sealed partial class FunctionProtectionService
         }
 
         if (!analysis.Instructions.Any(instruction =>
-                instruction.Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.Return))
+                instruction.Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.Return)
+            && analysis.ExternalTailTransfers.Count == 0)
         {
             diagnostic = new Diagnostic(
                 DiagnosticSeverity.Error,
@@ -879,6 +880,49 @@ public sealed partial class FunctionProtectionService
                         return false;
                     }
 
+                    continue;
+                }
+
+                var externalTailTransfer = Source.ExternalTailTransfers
+                    .SingleOrDefault(transfer => transfer.SourceAddress == last.Address);
+                if (externalTailTransfer is not null)
+                {
+                    if (last.Decode.Instruction is not
+                        {
+                            ControlFlow: Aarch64ControlFlowKind.DirectBranch,
+                            DirectTarget: { } sourceTarget
+                        }
+                        || sourceTarget != externalTailTransfer.TargetAddress)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.IndirectTargetUnresolved,
+                            "The terminal branch no longer matches its uniquely owned external target.",
+                            last.FileOffset);
+                        return false;
+                    }
+
+                    if (Permutation && !EmitRegisterSwap(emitter, scratchRegister, diagnostics))
+                    {
+                        return false;
+                    }
+
+                    InstructionOutputOffsets[last.Address] = emitter.PositionAddress - OutputAddress;
+                    var tailBranch = encoder.TryEncode(new Aarch64InstructionEncodeRequest(
+                        last.Encoding,
+                        last.Address,
+                        emitter.PositionAddress,
+                        Aarch64InstructionEncodingFamily.Branch26,
+                        externalTailTransfer.TargetAddress));
+                    if (!tailBranch.IsSuccess)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.ProtectionBranchOutOfRange,
+                            tailBranch.Diagnostic,
+                            last.FileOffset);
+                        return false;
+                    }
+
+                    emitter.EmitWord(tailBranch.Encoding);
                     continue;
                 }
 

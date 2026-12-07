@@ -27,6 +27,36 @@ public sealed class FunctionProtectionTests
     private static string? ProtectionOutcome(FunctionProtectionFunctionResult result) =>
         result.Outcome?.ToString();
 
+    private static void AssertExternalTailTarget(
+        ProtectionPlan plan,
+        ulong targetAddress)
+    {
+        var region = Assert.Single(plan.Regions);
+        var decoder = new AsmStoneAdapter();
+        var preservesExternalTarget = false;
+        for (var offset = 0; offset <= region.CodeBytes.Length - sizeof(uint); offset += sizeof(uint))
+        {
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                region.CodeBytes.AsSpan(offset, sizeof(uint)));
+            var decoded = decoder.Decode(encoding, checked((ulong)offset));
+            if (decoded.IsSuccess
+                && decoded.Instruction is
+                {
+                    ControlFlow: Aarch64ControlFlowKind.DirectBranch,
+                    DirectTarget: { } branchTarget,
+                }
+                && branchTarget == targetAddress)
+            {
+                preservesExternalTarget = true;
+                break;
+            }
+        }
+
+        Assert.True(
+            preservesExternalTarget,
+            $"The emitted code does not contain a direct branch to external target 0x{targetAddress:X}.");
+    }
+
     private static ElfFunctionSymbol HostContextEntryFunction(ElfFile file, ulong? size = null) =>
         Assert.Single(file.FunctionSymbols, function =>
             function.IsDynamic
@@ -469,6 +499,87 @@ public sealed class FunctionProtectionTests
             source,
             new FunctionProtectionOptions(
                 new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.AddressUnmapped
+            && diagnostic.Message.Contains("branch target outside its symbol range", StringComparison.Ordinal));
+        Assert.Equal("PassUnsupported", ProtectionOutcome(Assert.Single(result.Functions)));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DirectTailBranchToUniqueFunctionEntryIsFlattenedAsATerminalTransfer()
+    {
+        var source = ElfFixture.DirectTailTransferToSymbolPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tail_selected") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planResult = new FunctionProtectionService().Plan(source, options);
+        Assert.True(planResult.IsSuccess, string.Join(Environment.NewLine, planResult.Diagnostics));
+        AssertExternalTailTarget(Assert.IsType<ProtectionPlan>(planResult.Plan), 0x1240);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            options);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        Assert.Contains(result.Functions, function => function.Function.Name == "tail_selected" && function.Transformed);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DirectTailBranchToUniqueFdeOwnedRangeIsFlattenedAsATerminalTransfer()
+    {
+        var source = ElfFixture.DirectTailTransferToFdeOwnedRangePie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var unwind = UrProtect.Core.UnwindMetadata.UnwindMetadataParser.Parse(parsed.File!);
+        Assert.True(unwind.IsSuccess, string.Join(Environment.NewLine, unwind.Diagnostics));
+        var fde = Assert.Single(unwind.Model!.Fdes, candidate => candidate.InitialLocation == 0x1400);
+        Assert.Equal(0x20UL, fde.AddressRange);
+        Assert.DoesNotContain(parsed.File!.FunctionSymbols, function => function.Value == 0x1400);
+
+        var selectedFunction = Assert.Single(
+            parsed.File.FunctionSymbols,
+            function => function.Name == "selected");
+        var architectureAnalysis = new Aarch64FunctionAnalyzer().Analyze(parsed.File, selectedFunction);
+        Assert.False(architectureAnalysis.IsComplete);
+        Assert.Contains(architectureAnalysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.AddressUnmapped);
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("selected") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planResult = new FunctionProtectionService().Plan(source, options);
+        Assert.True(planResult.IsSuccess, string.Join(Environment.NewLine, planResult.Diagnostics));
+        AssertExternalTailTarget(Assert.IsType<ProtectionPlan>(planResult.Plan), 0x1400);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            options);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        Assert.Contains(result.Functions, function => function.Function.Name == "selected" && function.Transformed);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DirectTailBranchWithConflictingFunctionExtentsRemainsUnsupported()
+    {
+        var source = ElfFixture.DirectTailTransferToAmbiguousSymbolPie();
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByName("tail_selected") },
                 new[] { ProtectionPass.ControlFlowFlattening }));
 
         Assert.False(result.IsSuccess);

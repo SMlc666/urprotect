@@ -262,9 +262,22 @@ public static class UnwindMetadataParser
             }
         }
 
+        var ciesByOffset = new Dictionary<ulong, UnwindCie>(cies.Count);
+        foreach (var cie in cies)
+        {
+            if (!ciesByOffset.TryAdd(cie.EntryOffset.Value, cie))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "Multiple .eh_frame CIE records share the same section offset.",
+                    cie.EntryOffset.Value);
+                return;
+            }
+        }
+
         foreach (var pending in pendingFdes)
         {
-            ParseFde(section, pending, cies, fdes, diagnostics);
+            ParseFde(section, pending, ciesByOffset, fdes, diagnostics);
         }
     }
 
@@ -385,7 +398,7 @@ public static class UnwindMetadataParser
     private static void ParseFde(
         SectionHeader section,
         PendingFde pending,
-        IReadOnlyList<UnwindCie> cies,
+        Dictionary<ulong, UnwindCie> ciesByOffset,
         List<UnwindFde> fdes,
         DiagnosticBag diagnostics)
     {
@@ -402,8 +415,7 @@ public static class UnwindMetadataParser
         }
 
         var cieOffset = ciePointerFieldOffset - pending.CieIdentifier;
-        var cie = cies.FirstOrDefault(item => item.EntryOffset.Value == cieOffset);
-        if (cie is null)
+        if (!ciesByOffset.TryGetValue(cieOffset, out var cie))
         {
             diagnostics.Error(
                 DiagnosticCode.UnwindMetadataMalformed,
@@ -817,6 +829,40 @@ public static class UnwindMetadataParser
             return false;
         }
 
+        var fdesByAddress = new Dictionary<ulong, UnwindFde>(fdes.Count);
+        foreach (var parsedFde in fdes)
+        {
+            if (parsedFde.EntryOffset.Value < ehFrame.Offset)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "A parsed .eh_frame FDE begins before its declared section.",
+                    parsedFde.EntryOffset.Value);
+                return false;
+            }
+
+            var relativeOffset = parsedFde.EntryOffset.Value - ehFrame.Offset;
+            if (relativeOffset >= ehFrame.Size
+                || relativeOffset > ulong.MaxValue - ehFrame.Address)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "A parsed .eh_frame FDE cannot be mapped to a unique section address.",
+                    parsedFde.EntryOffset.Value);
+                return false;
+            }
+
+            var address = ehFrame.Address + relativeOffset;
+            if (!fdesByAddress.TryAdd(address, parsedFde))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "Multiple parsed .eh_frame FDE records map to the same section address.",
+                    parsedFde.EntryOffset.Value);
+                return false;
+            }
+        }
+
         var entries = new List<UnwindHeaderTableEntry>(checked((int)fdeCount));
         for (var index = 0; index < (int)fdeCount; index++)
         {
@@ -857,14 +903,20 @@ public static class UnwindMetadataParser
                 return false;
             }
 
-            var mappedFde = fdes.FirstOrDefault(item =>
-                item.EntryOffset.Value <= ulong.MaxValue - ehFrame.Address
-                && checked(ehFrame.Address + (item.EntryOffset.Value - ehFrame.Offset)) == fde);
-            if (mappedFde is null)
+            if (!fdesByAddress.TryGetValue(fde, out var mappedFde))
             {
                 diagnostics.Error(
                     DiagnosticCode.UnwindMetadataMalformed,
                     "The .eh_frame_hdr table contains an FDE address outside the parsed .eh_frame records.",
+                    checked(headerSection.Offset + (ulong)reader.Position));
+                return false;
+            }
+
+            if (mappedFde.InitialLocation != initial)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.UnwindMetadataMalformed,
+                    "The .eh_frame_hdr initial location does not match its referenced FDE.",
                     checked(headerSection.Offset + (ulong)reader.Position));
                 return false;
             }

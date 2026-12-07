@@ -390,9 +390,9 @@ trace-hook, and thread-pool helpers but no application entry point or core
 compression/decompression function.
 
 Slice 4c wires the one Bionic row, `nodejs`, with the frozen selector
-`dynsym:20826` reviewed as `main`. Its retained terminal end-to-end outcome is
-`PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no candidate was
-generated and no function was transformed. The Bionic tranche gate rejects
+`dynsym:20826` reviewed as `main`. The hosted PR-tier report retained terminal
+`PassUnsupported` / `AddressUnmapped` at offset 37,810,052; that run generated
+no candidate and transformed no function. The Bionic tranche gate rejects
 environment-unavailable runtime-closure, baseline or outer-wrapper layer, and
 row-measurement evidence. The exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 passed the Bionic report as part of all 100 project reports, with zero omitted
@@ -436,6 +436,36 @@ outer-wrapper both recorded `accepted-and-runs`. The exact runtime interval was
 absence; all row and tier costs were within their ratified budgets. This is
 PR-tier evidence only: nightly and release remain pending, and the Bionic lock
 remains `not-established`/unqualified.
+
+PR #57's hosted run [#47808199893](https://github.com/SMlc666/urprotect/actions/runs/47808199893)
+at code/evidence head `93034ff` failed the real-sample gate on the changed
+Bionic producer outcome. The retained artifact still says
+`Unknown` / `ProducerOutcomeUnavailable`; an exact locked CLI replay reports a
+single `UnwindMetadataMalformed` error because the `.eh_frame_hdr` contains
+bytes outside its declared FDE table (offset 19,702,912), with output
+publication failing closed. The runner now preserves that unique structured
+error as `InvalidInput`; ambiguous or unsafe diagnostics remain Unknown. No
+candidate file was published, the Bionic lock remains unqualified, and no
+transformed function is accepted. In the same artifact, `less` moved to a
+specific unsupported-instruction rejection; `htop` and `mpv` reached behavior
+validation and failed there; `php` remains Unknown because its locked CLI report
+has two top-level semantic-plan errors without a unique per-function cause. The
+later exact-head run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` now provides the post-fix PR-tier evidence for
+these five rows; the recorded outcomes appear in the Slice 4 status below.
+
+PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
+at code/evidence head `e07d7ec` reproduced the htop and mpv child-checker
+failure. Their baselines exited 0; each transformed target ended by signal 11.
+The child runner stopped before retaining the behavior comparison because it
+assumed every target had an integer exit status, and the checker also rejected
+the retained signal outcome. The branch now writes a hash-bound signal-aware
+behavior record and verifies it against the retained baseline, handoff, and
+target-loader records. Local replay of a projection from the hosted status and
+stream digests passes the child checker with failure at `behavioral-oracle`;
+this artifact is historical and incomplete. The later exact-head run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+retains the signal-aware outcomes; see the current Slice 4 row summary below.
 
 The earlier elimination-slice-1 run [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
 (head `c42db40`) recorded passing end-to-end and selected-function validation
@@ -482,6 +512,28 @@ nightly and release remain open. The downloaded artifact also contained an
 older unscoped tree with the 13 ADRP-only records. The run-named artifact is the
 matching evidence for code/evidence head `72d2469`, so the apparent
 CLI/workflow divergence was caused by comparing different artifact trees.
+
+The local Elimination Slice 4 replay traced the five `AddressUnmapped` rows to
+direct tail branches whose targets have exact executable ownership: three
+unique `STT_FUNC` extents and two unique `.eh_frame` extents. The producer now
+emits those branches only after proving the target mapping and extent. The
+locked Release CLI transforms and publishes `htop` and `mpv`; `less` reaches a
+separate unsupported-instruction blocker, while `nodejs` and `php` produce a
+function candidate but still fail closed during unwind-header or relocation
+validation. All five local CLI runtimes are below the row runtime ceiling, but
+these runs do not establish independent end-to-end positives or sanitized
+evidence measurements. Exact-head PR run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` passed and is the evidence of record for these
+five rows. It records `htop` and `mpv` rejected at
+`baseline-target-behavior` (baseline exit 0, target signal 11), `less` as
+`PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548,
+`nodejs` as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912,
+and `php` as `Unknown` / `ProducerOutcomeUnavailable`. Totals remain four
+validated positives and 30 terminal rejections. The Slice 3 artifact
+[#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is historical for these five rows. This is PR-tier evidence only; nightly and
+release remain open, and the Bionic lock remains unqualified.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

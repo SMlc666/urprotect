@@ -182,11 +182,30 @@ is selected automatically or via an all-functions selector. A row with no
 selectable function still receives an explicit measured report.
 
 The Slice 4c Bionic tranche tracks one selected project, `nodejs`, with the
-frozen exact selector `dynsym:20826` reviewed as `main`. Its retained terminal
-outcome is `PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no
-candidate is generated and no function is claimed as transformed. The Bionic
-tranche gate rejects `environment-unavailable` runtime-closure, baseline or
-outer-wrapper layer, and row-measurement evidence.
+frozen exact selector `dynsym:20826` reviewed as `main`. In the earlier
+Slice 4c run #47617021851, its terminal outcome was `PassUnsupported` /
+`AddressUnmapped` at offset 37,810,052, with no candidate or transformed
+function. The Bionic tranche gate rejects `environment-unavailable`
+runtime-closure, baseline or outer-wrapper layer, and row-measurement evidence.
+
+In PR #57 run [#47808199893](https://github.com/SMlc666/urprotect/actions/runs/47808199893),
+the retained artifact still records `Unknown` / `ProducerOutcomeUnavailable`
+for the Node candidate stage, which is why the hosted gate failed. The exact
+locked CLI replay reports the selected function transformed internally but
+publication failed closed at `SemanticPlan`: its unique Error diagnostic is
+`UnwindMetadataMalformed`, “The .eh_frame_hdr contains bytes outside its
+declared FDE table.” at offset 19,702,912. The runner now projects only that
+unique, well-formed top-level diagnostic as `InvalidInput`; ambiguous or unsafe
+diagnostics remain Unknown. No candidate file was published and the Bionic lock
+remains unqualified; no transformed-function acceptance is claimed. In that
+same artifact, `less` has a specific `ProtectionUnsupportedInstruction`
+outcome, `htop` and `mpv` fail independent behavior validation after candidate,
+Protected Image, and rehydrated-image stages pass, and `php` remains Unknown
+because its CLI report has two top-level `SemanticPlanMalformed` errors without
+a unique per-function cause. Exact-head run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` now verifies the updated Node outcome and
+evidence gate; the current five-row results appear below.
 
 The 19 musl measured-ineligible rows have these inventory findings: `busybox`
 exposes only utmp-family compatibility routines; `alpine-7zip`,
@@ -286,6 +305,52 @@ unscoped artifact tree with the 13 ADRP-only records; the run-named tree is the
 matching evidence for code/evidence head `72d2469`. The mismatch came from
 comparing different artifact trees, not from a CLI path that bypasses ADRP
 retention.
+
+The local Elimination Slice 4 replay of the five `AddressUnmapped` rows found
+direct `B` tail transfers to separately owned executable extents. The source
+instruction words and targets were recomputed from the locked AArch64 bytes;
+target ownership is either an exact `STT_FUNC` extent or a unique,
+nonoverlapping `.eh_frame` FDE. The producer keeps both selected-symbol sizes
+and fail-closed mapping checks unchanged.
+
+| Project / selector | Branch file offset → target | Target owner | Local Release CLI outcome |
+| --- | --- | --- | --- |
+| `less` `dynsym:94` `error` | `0x1c570` → `0x1b930` | FDE `0x1b930..0x1b9ec`; no function symbol | 2,826 ms; advances to `ProtectionUnsupportedInstruction` at `0x1c35c`, no output |
+| `htop` `dynsym:616` `main` | `0x10d90` → `0x14ed0` | `CommandLine_run`, 2,316 bytes | 2,760 ms; transforms and publishes |
+| `mpv` `dynsym:1382` `main` | `0x665c0` → `0xe60d4` | `mpv_main`, 332 bytes | 3,522 ms; transforms and publishes |
+| `nodejs` `dynsym:20826` `main` | `0x240ef84` → `0x1914560` | `_ZN4node5StartEiPPc`, 684 bytes | 76,748 ms; candidate created, publication rejected because 24 zero bytes follow the declared `.eh_frame_hdr` table |
+| `php` `dynsym:2339` `sapi_startup` | `0x28aba0` → `0x28ea70` | FDE `0x28ea70..0x28ea90`; no function symbol | 3,145 ms; candidate created, publication rejected for two unowned `R_AARCH64_RELATIVE` relocation slots (type 1027) |
+
+These local CLI results are below the 600,000 ms runtime ceiling, but CLI time
+is not a sanitized row-evidence measurement, and candidate generation or
+publication alone is not an independent end-to-end positive. Exact-head PR run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` passed and is the evidence of record for these
+five rows. It records `htop` and `mpv` rejected at
+`baseline-target-behavior` (baseline exit 0, target signal 11), `less` as
+`PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548,
+`nodejs` as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912,
+and `php` as `Unknown` / `ProducerOutcomeUnavailable`. Across all selected
+functions, totals remain four validated positives and 30 terminal rejections.
+The Slice 3 artifact [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165),
+which recorded five `AddressUnmapped` outcomes, is historical for these five
+rows. This is PR-tier evidence only; nightly and release remain open, and the
+Bionic lock remains unqualified.
+
+PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
+at head `e07d7ec` retained htop and mpv baseline exit status 0 and transformed
+target signal 11. Their child evidence lacked `behavior-comparison.json` and
+`behavioral-oracle.json`: the runner attempted to cast the signal outcome's
+null exit status to an integer and stopped before writing those outcome
+records; cleanup closed `SHA256SUMS` over the incomplete tree.
+The checker also rejected signal outcomes even when the native handoff and
+target-loader records agreed. The branch now retains an explicit exit-or-signal
+comparison and checks it against those records and their stream digests. A
+local replay reconstructed the missing comparison from retained status and
+digest fields and passed the child checker with `firstFailureStage` set to
+`behavioral-oracle`. That artifact remains historically incomplete; the later
+exact-head run above retains the signal-aware records. htop and mpv remain
+rejected at `baseline-target-behavior`.
 
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
