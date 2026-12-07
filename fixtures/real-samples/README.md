@@ -219,6 +219,29 @@ retains the candidate-stage and function-level terminal rejection:
 }
 ```
 
+The `Unknown` fallback applies only when the producer report or its diagnostic
+is absent, malformed, unsafe, or outside the reviewed sanitizer grammar. In a
+local exact-selector replay of the seven rows formerly retained as
+`ProducerOutcomeUnavailable`, fresh registry-locked producer reports yielded:
+
+- `aria2` `dynsym:27`, `cpio` `dynsym:141`, `gnu-tar` `dynsym:240`, and `git`
+  `dynsym:262`: `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
+  producer offsets 4,740; 92,644; 262,292; and 2,599,656. The sanitized
+  diagnostics retain the exact `BLR X3` or `BLR X2` target-provenance summary.
+- `htop` `dynsym:616`: `PassUnsupported` / `AddressUnmapped` at offset 69,008;
+  the selected `main` branch target is outside its symbol range.
+- `iproute2` `dynsym:716`: `PassUnsupported` /
+  `ProtectionUnsupportedInstruction` at offset 60,868.
+- `lua` `dynsym:107`: `PassUnsupported` /
+  `ProtectionUnsupportedInstruction` at offset 40,256. The raw ELF name
+  `lua_pushfstring` is reconciled with the reviewed versioned selector
+  `lua_pushfstring@@LUA_5.4` by exact table/index/address/size identity.
+
+These are local producer classifications only: all seven candidate commands
+returned a rejection and emitted no candidate. None is a validated positive;
+the older hosted artifact remains unchanged, and a fresh hosted matrix plus
+retained-evidence recheck must verify the uploaded sanitized reports.
+
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
