@@ -453,6 +453,15 @@ The other 32 selected functions remain terminal rejections. This is PR-tier
 evidence only; nightly and release remain open. It makes no broader production
 eligibility or support claim.
 
+The local Elimination Slice 3 replay found that all 13 retained
+`ProtectionUnsupportedInstruction` rows first stop at `ADRP`. Bounded address
+reference collection now permits four locked rows to generate transformed
+candidates (`alpine-dropbear`, `alpine-fsarchiver`, `postgresql`, and `wget`).
+The other nine still encounter separate CFG or relocation-owner limits. These
+local candidates are not validated positives; hosted counts remain at 2
+positives and 32 terminal rejections until native AArch64 CI verifies the new
+head and its retained artifact.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible

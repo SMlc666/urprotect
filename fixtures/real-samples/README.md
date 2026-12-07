@@ -249,6 +249,23 @@ is bound to head `05745fb` and independently replays to the same counts. These
 are PR-tier results only; nightly and release remain open, and none of the
 seven rows is a validated positive.
 
+The local Elimination Slice 3 replay traced the first unsupported instruction
+in all 13 retained rows to `ADRP`; the plan records each exact selector,
+function-relative offset, and opcode word. A bounded analyzer change now
+collects file-backed ADRP references in call-free functions and retains the
+existing mapped-range and conflict checks. On the locked members, local
+`ProtectionWorkflow.ExecuteFinal` generated transformed candidates for
+`alpine-dropbear`, `alpine-fsarchiver`, `postgresql`, and `wget`. The other nine
+rows expose later limits: six selected functions end in a `BL` without an
+in-symbol fallthrough, `redis` has a conditional branch whose NZCV input is not
+produced in its block, and `bind9`/`iproute2` reach unmodeled
+`R_AARCH64_RELATIVE` owners; `iproute2` also reaches object-data `GLOB_DAT`
+imports without a validated object-data owner. These results are local
+candidate-generation evidence only. The x86_64 host cannot run the CI-only
+native AArch64 matrix, so hosted evidence still records 13 terminal rejections
+until a fresh exact-head run and independent replay complete. None of the four
+local candidates is counted as a validated positive.
+
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
