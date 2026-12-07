@@ -49,6 +49,17 @@ REPLAY_COMMANDS = frozenset({
 DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+BLR_TARGET_PROVENANCE = re.compile(
+    r"(?P<summary>BLR X(?:[0-9]|[12][0-9]|3[01]) target provenance is missing or conflicts across control-flow paths, "
+    r"register writes, stack slots, or AAPCS call clobbers); incoming registers: "
+    r"(?P<registers>x(?:0|[1-9]|[12][0-9]|3[01])="
+    r"(?:Unknown|InvalidOwner|Constant|StackAddress|ElfAddress):[0-9]{1,20}:"
+    r"(?:0|[0-9A-F]{1,16}):-?[0-9]{1,20}"
+    r"(?:,x(?:0|[1-9]|[12][0-9]|3[01])="
+    r"(?:Unknown|InvalidOwner|Constant|StackAddress|ElfAddress):[0-9]{1,20}:"
+    r"(?:0|[0-9A-F]{1,16}):-?[0-9]{1,20}){0,31}); guards: \."
+)
+MAX_PRODUCER_REPORT_BYTES = 16 * 1024 * 1024
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -94,6 +105,32 @@ def load_json(path: Path, label: str) -> Any:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise RowError(f"{label} is missing or malformed") from error
+
+
+def _load_producer_report(path: Path) -> dict[str, Any]:
+    descriptor = -1
+    try:
+        before = regular_file(path, "candidate producer report", maximum=MAX_PRODUCER_REPORT_BYTES)
+        descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | getattr(os, "O_NOFOLLOW", 0))
+        opened = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(opened.st_mode)
+            or (opened.st_dev, opened.st_ino, opened.st_size)
+            != (before.st_dev, before.st_ino, before.st_size)
+        ):
+            return {}
+        with os.fdopen(descriptor, "rb") as stream:
+            descriptor = -1
+            encoded = stream.read(MAX_PRODUCER_REPORT_BYTES + 1)
+        if len(encoded) > MAX_PRODUCER_REPORT_BYTES:
+            return {}
+        value = json.loads(encoded.decode("utf-8"))
+    except (OSError, RowError, UnicodeError, json.JSONDecodeError):
+        return {}
+    finally:
+        if descriptor >= 0:
+            os.close(descriptor)
+    return value if isinstance(value, dict) else {}
 
 
 def regular_file(
@@ -723,19 +760,26 @@ def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
         diagnostic for diagnostic in diagnostics
         if isinstance(diagnostic, dict) and diagnostic.get("severity") == "Error"
     ]
-    if not error_diagnostics:
+    if len(error_diagnostics) != 1:
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     diagnostic = error_diagnostics[0]
     code = diagnostic.get("code")
     message = diagnostic.get("message")
-    if (
-        not isinstance(code, str)
-        or not DIAGNOSTIC_CODE.fullmatch(code)
-        or not isinstance(message, str)
-        or not SAFE_MESSAGE.fullmatch(message)
-    ):
+    if not isinstance(code, str) or not DIAGNOSTIC_CODE.fullmatch(code) or not isinstance(message, str):
         return UNKNOWN_PRODUCER_OUTCOME.copy()
-    normalized_diagnostic: dict[str, Any] = {"code": code, "message": message}
+    if SAFE_MESSAGE.fullmatch(message):
+        sanitized_message = message
+    elif code == "IndirectTargetUnresolved" and len(message) <= 4096:
+        match = BLR_TARGET_PROVENANCE.fullmatch(message)
+        if match is None:
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
+        registers = [int(value) for value in re.findall(r"(?:^|,)x([0-9]{1,2})=", match.group("registers"))]
+        if not registers or registers != sorted(set(registers)):
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
+        sanitized_message = match.group("summary")
+    else:
+        return UNKNOWN_PRODUCER_OUTCOME.copy()
+    normalized_diagnostic: dict[str, Any] = {"code": code, "message": sanitized_message}
     if "offset" in diagnostic:
         offset = diagnostic.get("offset")
         if (
@@ -1076,16 +1120,10 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
         if candidate_path.is_file() and not candidate_path.is_symlink() and candidate_path.stat().st_size > 0:
             candidate_generated = True
             product_sha256 = file_sha256(candidate_path)
-        if product_path.is_file() and not product_path.is_symlink():
-            try:
-                value = load_json(product_path, "candidate producer report")
-                if isinstance(value, dict):
-                    raw_product = value
-            except RowError:
-                raw_product = {}
+        raw_product = _load_producer_report(product_path)
         raw_functions = raw_product.get("functions")
         matching_functions = [
-            item for item in raw_functions if isinstance(item, dict) and _identity_in_report(item, identity)
+            item for item in raw_functions if isinstance(item, dict) and _identity_in_report(item, exact_identity)
         ] if isinstance(raw_functions, list) else []
         if len(matching_functions) == 1:
             phase1_transformed = (
