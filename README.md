@@ -437,6 +437,21 @@ absence; all row and tier costs were within their ratified budgets. This is
 PR-tier evidence only: nightly and release remain pending, and the Bionic lock
 remains `not-established`/unqualified.
 
+PR #57's hosted run [#47808199893](https://github.com/SMlc666/urprotect/actions/runs/47808199893)
+at code/evidence head `93034ff` failed the real-sample gate on the changed
+Bionic producer outcome. The retained artifact still says
+`Unknown` / `ProducerOutcomeUnavailable`; an exact locked CLI replay reports a
+single `UnwindMetadataMalformed` error because the `.eh_frame_hdr` contains
+bytes outside its declared FDE table (offset 19,702,912), with output
+publication failing closed. The runner now preserves that unique structured
+error as `InvalidInput`; ambiguous or unsafe diagnostics remain Unknown. No
+candidate file was published, the Bionic lock remains unqualified, and no
+transformed function is accepted. In the same artifact, `less` moved to a
+specific unsupported-instruction rejection; `htop` and `mpv` reached behavior
+validation and failed there; `php` remains Unknown because its locked CLI report
+has two top-level semantic-plan errors without a unique per-function cause. A
+fresh hosted run is needed to verify the updated outcome projection and gate.
+
 The earlier elimination-slice-1 run [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
 (head `c42db40`) recorded passing end-to-end and selected-function validation
 outcomes for `gnu-bash` `dynsym:260` and `python` `dynsym:785`, including

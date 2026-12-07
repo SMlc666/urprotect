@@ -69,6 +69,9 @@ PRODUCER_CLASSIFICATIONS = frozenset({
     "ValidationFailed",
     "ValidatedWithinScope",
 })
+SEMANTIC_PLAN_DIAGNOSTIC_CLASSIFICATIONS = {
+    "UnwindMetadataMalformed": "InvalidInput",
+}
 UNKNOWN_PRODUCER_OUTCOME = {
     "classification": "Unknown",
     "diagnostic": {
@@ -788,11 +791,69 @@ def _attach_handoff_process_diagnostic(
         first_failure["processDiagnostic"] = projection
 
 
-def _normalized_producer_outcome(function: Any) -> dict[str, Any]:
+def _normalized_semantic_plan_producer_outcome(
+    function: dict[str, Any],
+    producer_report: Any,
+) -> dict[str, Any] | None:
+    if (
+        function.get("selected") is not True
+        or function.get("transformed") is not True
+        or function.get("diagnostics") != []
+        or not isinstance(producer_report, dict)
+        or producer_report.get("success") is not False
+        or producer_report.get("firstFailureStage") != "SemanticPlan"
+        or not isinstance(producer_report.get("output"), dict)
+        or producer_report["output"].get("published") is not False
+    ):
+        return None
+
+    diagnostics = producer_report.get("diagnostics")
+    if (
+        not isinstance(diagnostics, list)
+        or not all(_producer_diagnostic_is_well_formed(item) for item in diagnostics)
+    ):
+        return None
+    error_diagnostics = [
+        diagnostic for diagnostic in diagnostics
+        if diagnostic.get("severity") == "Error"
+    ]
+    if len(error_diagnostics) != 1:
+        return None
+
+    diagnostic = error_diagnostics[0]
+    code = diagnostic.get("code")
+    message = diagnostic.get("message")
+    offset = diagnostic.get("offset")
+    classification = SEMANTIC_PLAN_DIAGNOSTIC_CLASSIFICATIONS.get(code)
+    if (
+        classification not in PRODUCER_CLASSIFICATIONS
+        or not isinstance(message, str)
+        or not SAFE_MESSAGE.fullmatch(message)
+        or not isinstance(offset, int)
+        or isinstance(offset, bool)
+        or offset < 0
+        or offset > 0xFFFFFFFFFFFFFFFF
+    ):
+        return None
+
+    return {
+        "classification": classification,
+        "diagnostic": {"code": code, "message": message, "offset": offset},
+    }
+
+
+def _normalized_producer_outcome(
+    function: Any,
+    producer_report: Any = None,
+) -> dict[str, Any]:
     if not isinstance(function, dict):
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     classification = function.get("outcome")
     diagnostics = function.get("diagnostics")
+    if classification is None and diagnostics == []:
+        semantic_plan_outcome = _normalized_semantic_plan_producer_outcome(function, producer_report)
+        if semantic_plan_outcome is not None:
+            return semantic_plan_outcome
     if (
         not isinstance(classification, str)
         or classification not in PRODUCER_CLASSIFICATIONS
@@ -1187,7 +1248,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             stages.append(_stage("candidate", "passed", candidateSha256=product_sha256))
         else:
             producer_outcome = _normalized_producer_outcome(
-                matching_functions[0] if len(matching_functions) == 1 else None
+                matching_functions[0] if len(matching_functions) == 1 else None,
+                raw_product,
             )
             end_to_end["producerOutcome"] = producer_outcome
             if candidate_rejected:

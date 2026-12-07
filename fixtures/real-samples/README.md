@@ -182,11 +182,28 @@ is selected automatically or via an all-functions selector. A row with no
 selectable function still receives an explicit measured report.
 
 The Slice 4c Bionic tranche tracks one selected project, `nodejs`, with the
-frozen exact selector `dynsym:20826` reviewed as `main`. Its retained terminal
-outcome is `PassUnsupported` / `AddressUnmapped` at offset 37,810,052; no
-candidate is generated and no function is claimed as transformed. The Bionic
-tranche gate rejects `environment-unavailable` runtime-closure, baseline or
-outer-wrapper layer, and row-measurement evidence.
+frozen exact selector `dynsym:20826` reviewed as `main`. In the earlier
+Slice 4c run #47617021851, its terminal outcome was `PassUnsupported` /
+`AddressUnmapped` at offset 37,810,052, with no candidate or transformed
+function. The Bionic tranche gate rejects `environment-unavailable`
+runtime-closure, baseline or outer-wrapper layer, and row-measurement evidence.
+
+In PR #57 run [#47808199893](https://github.com/SMlc666/urprotect/actions/runs/47808199893),
+the retained artifact still records `Unknown` / `ProducerOutcomeUnavailable`
+for the Node candidate stage, which is why the hosted gate failed. The exact
+locked CLI replay reports the selected function transformed internally but
+publication failed closed at `SemanticPlan`: its unique Error diagnostic is
+`UnwindMetadataMalformed`, “The .eh_frame_hdr contains bytes outside its
+declared FDE table.” at offset 19,702,912. The runner now projects only that
+unique, well-formed top-level diagnostic as `InvalidInput`; ambiguous or unsafe
+diagnostics remain Unknown. No candidate file was published and the Bionic lock
+remains unqualified; no transformed-function acceptance is claimed. In that
+same artifact, `less` has a specific `ProtectionUnsupportedInstruction`
+outcome, `htop` and `mpv` fail independent behavior validation after candidate,
+Protected Image, and rehydrated-image stages pass, and `php` remains Unknown
+because its CLI report has two top-level `SemanticPlanMalformed` errors without
+a unique per-function cause. A fresh hosted run must verify the updated Node
+outcome and gate.
 
 The 19 musl measured-ineligible rows have these inventory findings: `busybox`
 exposes only utmp-family compatibility routines; `alpine-7zip`,

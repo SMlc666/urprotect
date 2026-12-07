@@ -280,6 +280,67 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome(function),
         )
 
+    def test_semantic_plan_malformed_unwind_failure_is_projected_from_unique_report_error(self) -> None:
+        function = {
+            "selected": True,
+            "transformed": True,
+            "diagnostics": [],
+        }
+        producer_report = {
+            "success": False,
+            "firstFailureStage": "SemanticPlan",
+            "output": {"published": False},
+            "diagnostics": [
+                {
+                    "severity": "Warning",
+                    "code": "UnwindMetadataUnsupported",
+                    "message": "CFI opcode 0x2D is preserved as opaque data.",
+                    "offset": 19702973,
+                },
+                {
+                    "severity": "Error",
+                    "code": "UnwindMetadataMalformed",
+                    "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                    "offset": 19702912,
+                },
+            ],
+        }
+        expected = {
+            "classification": "InvalidInput",
+            "diagnostic": {
+                "code": "UnwindMetadataMalformed",
+                "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                "offset": 19702912,
+            },
+        }
+
+        self.assertEqual(expected, E2E._normalized_producer_outcome(function, producer_report))
+
+        ambiguous_reports = (
+            {**producer_report, "diagnostics": producer_report["diagnostics"] + [producer_report["diagnostics"][1]]},
+            {**producer_report, "firstFailureStage": "CandidateGeneration"},
+            {**producer_report, "output": {"published": True}},
+            {**producer_report, "diagnostics": [*producer_report["diagnostics"], None]},
+            {
+                **producer_report,
+                "diagnostics": [
+                    {
+                        "severity": "Error",
+                        "code": "UnwindMetadataMalformed",
+                        "message": "Unsafe path /private/input.elf",
+                        "offset": 19702912,
+                    },
+                ],
+            },
+        )
+        for report in ambiguous_reports:
+            with self.subTest(report=report):
+                self.assertEqual(E2E.UNKNOWN_PRODUCER_OUTCOME, E2E._normalized_producer_outcome(function, report))
+        self.assertEqual(
+            E2E.UNKNOWN_PRODUCER_OUTCOME,
+            E2E._normalized_producer_outcome({**function, "transformed": False}, producer_report),
+        )
+
     def test_indirect_target_diagnostic_projection_keeps_specific_code_offset_and_summary(self) -> None:
         register_states = (
             "x1=Unknown:0:0:0,x9=InvalidOwner:0:0:0,x10=Constant:0:0:0,x11=Constant:0:0:0",
@@ -741,15 +802,23 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 product_path = Path(argv[argv.index("--json") + 1])
                 product_path.write_text(json.dumps({
                     "success": False,
+                    "firstFailureStage": "SemanticPlan",
+                    "output": {"published": False},
+                    "diagnostics": [{
+                        "severity": "Error",
+                        "code": "UnwindMetadataMalformed",
+                        "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                        "offset": 19702912,
+                    }],
                     "functions": [{
-                        "identity": NODEJS_IDENTITY,
-                        "outcome": "PassUnsupported",
-                        "diagnostics": [{
-                            "severity": "Error",
-                            "code": "AddressUnmapped",
-                            "message": "Function 'main' has a branch target outside its symbol range.",
-                            "offset": 37810052,
-                        }],
+                        "table": "dynsym",
+                        "tableIndex": 20826,
+                        "name": "main",
+                        "address": 0x240EF80,
+                        "size": 8,
+                        "selected": True,
+                        "transformed": True,
+                        "diagnostics": [],
                     }],
                 }), encoding="utf-8")
                 stdout_path.write_bytes(b"")
@@ -782,11 +851,11 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertEqual("/system/bin/linker64", result["endToEnd"]["runtimeIdentity"]["loaderPath"])
             self.assertEqual(
                 {
-                    "classification": "PassUnsupported",
+                    "classification": "InvalidInput",
                     "diagnostic": {
-                        "code": "AddressUnmapped",
-                        "message": "Function 'main' has a branch target outside its symbol range.",
-                        "offset": 37810052,
+                        "code": "UnwindMetadataMalformed",
+                        "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                        "offset": 19702912,
                     },
                 },
                 result["endToEnd"]["producerOutcome"],

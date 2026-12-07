@@ -150,11 +150,11 @@ UNKNOWN_REAL_SAMPLE_PRODUCER_OUTCOME = {
     },
 }
 NODEJS_BIONIC_CANDIDATE_FAILURE = {
-    "classification": "PassUnsupported",
+    "classification": "InvalidInput",
     "diagnostic": {
-        "code": "AddressUnmapped",
-        "message": "Function 'main' has a branch target outside its symbol range.",
-        "offset": 37810052,
+        "code": "UnwindMetadataMalformed",
+        "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+        "offset": 19702912,
     },
 }
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
