@@ -202,8 +202,10 @@ same artifact, `less` has a specific `ProtectionUnsupportedInstruction`
 outcome, `htop` and `mpv` fail independent behavior validation after candidate,
 Protected Image, and rehydrated-image stages pass, and `php` remains Unknown
 because its CLI report has two top-level `SemanticPlanMalformed` errors without
-a unique per-function cause. A fresh hosted run must verify the updated Node
-outcome and gate.
+a unique per-function cause. Exact-head run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` now verifies the updated Node outcome and
+evidence gate; the current five-row results appear below.
 
 The 19 musl measured-ineligible rows have these inventory findings: `busybox`
 exposes only utmp-family compatibility routines; `alpine-7zip`,
@@ -321,13 +323,18 @@ and fail-closed mapping checks unchanged.
 
 These local CLI results are below the 600,000 ms runtime ceiling, but CLI time
 is not a sanitized row-evidence measurement, and candidate generation or
-publication alone is not an independent end-to-end positive. The Elimination
-Slice 3 run-named artifact [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
-remains the evidence of record for those five rows: it reports five
-`AddressUnmapped` rows, four validated positives, and 30 selected-function
-rejections. Fresh exact-head CI must reconcile the newly surfaced terminal
-outcomes, close the child and aggregate checksum roots, and verify all row and
-tier budgets before hosted counts change. Nightly and release remain open; the
+publication alone is not an independent end-to-end positive. Exact-head PR run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` passed and is the evidence of record for these
+five rows. It records `htop` and `mpv` rejected at
+`baseline-target-behavior` (baseline exit 0, target signal 11), `less` as
+`PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548,
+`nodejs` as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912,
+and `php` as `Unknown` / `ProducerOutcomeUnavailable`. Across all selected
+functions, totals remain four validated positives and 30 terminal rejections.
+The Slice 3 artifact [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165),
+which recorded five `AddressUnmapped` outcomes, is historical for these five
+rows. This is PR-tier evidence only; nightly and release remain open, and the
 Bionic lock remains unqualified.
 
 PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
@@ -341,8 +348,9 @@ target-loader records agreed. The branch now retains an explicit exit-or-signal
 comparison and checks it against those records and their stream digests. A
 local replay reconstructed the missing comparison from retained status and
 digest fields and passed the child checker with `firstFailureStage` set to
-`behavioral-oracle`. The historical artifact remains incomplete; htop and mpv
-remain rejected, and fresh exact-head hosted evidence is still required.
+`behavioral-oracle`. That artifact remains historically incomplete; the later
+exact-head run above retains the signal-aware records. htop and mpv remain
+rejected at `baseline-target-behavior`.
 
 `firstFailureLayer` is derived from retained layer outcomes; a supplied summary
 value cannot override them. Before Protected Image `SHA256SUMS` is closed,

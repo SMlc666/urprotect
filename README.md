@@ -450,8 +450,9 @@ transformed function is accepted. In the same artifact, `less` moved to a
 specific unsupported-instruction rejection; `htop` and `mpv` reached behavior
 validation and failed there; `php` remains Unknown because its locked CLI report
 has two top-level semantic-plan errors without a unique per-function cause. The
-next exact-head run must verify the signal-aware htop/mpv child records and the
-full evidence gate.
+later exact-head run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` now provides the post-fix PR-tier evidence for
+these five rows; the recorded outcomes appear in the Slice 4 status below.
 
 PR #57 run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534)
 at code/evidence head `e07d7ec` reproduced the htop and mpv child-checker
@@ -462,8 +463,9 @@ the retained signal outcome. The branch now writes a hash-bound signal-aware
 behavior record and verifies it against the retained baseline, handoff, and
 target-loader records. Local replay of a projection from the hosted status and
 stream digests passes the child checker with failure at `behavioral-oracle`;
-this is not post-fix hosted evidence. Both rows remain terminal behavior
-rejections, with no new validated positive, pending a fresh hosted run.
+this artifact is historical and incomplete. The later exact-head run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+retains the signal-aware outcomes; see the current Slice 4 row summary below.
 
 The earlier elimination-slice-1 run [#47655012919](https://github.com/SMlc666/urprotect/actions/runs/47655012919)
 (head `c42db40`) recorded passing end-to-end and selected-function validation
@@ -520,9 +522,18 @@ separate unsupported-instruction blocker, while `nodejs` and `php` produce a
 function candidate but still fail closed during unwind-header or relocation
 validation. All five local CLI runtimes are below the row runtime ceiling, but
 these runs do not establish independent end-to-end positives or sanitized
-evidence measurements. The hosted run above remains the evidence of record
-until a fresh exact-head CI run rechecks the reports and checksum roots; the
-five historical `AddressUnmapped` rows are not recounted from local CLI output.
+evidence measurements. Exact-head PR run
+[#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
+at code/evidence head `26c4a46` passed and is the evidence of record for these
+five rows. It records `htop` and `mpv` rejected at
+`baseline-target-behavior` (baseline exit 0, target signal 11), `less` as
+`PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548,
+`nodejs` as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912,
+and `php` as `Unknown` / `ProducerOutcomeUnavailable`. Totals remain four
+validated positives and 30 terminal rejections. The Slice 3 artifact
+[#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
+is historical for these five rows. This is PR-tier evidence only; nightly and
+release remain open, and the Bionic lock remains unqualified.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
