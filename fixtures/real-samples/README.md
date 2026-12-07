@@ -277,8 +277,10 @@ Exact-head hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/act
 `alpine-dropbear` and `alpine-fsarchiver` produce candidates but fail the
 independent Protected Image stage; the other nine remain at their downstream
 blockers above. Across all 34 selected functions, this run records 4 validated
-positives and 30 terminal rejections. These are PR-tier results; nightly and
-release remain open. The download also contained an older unscoped artifact
+positives and 30 rows with end-to-end status `rejected`. Two of those rows
+(`bind9` and `iproute2`) remain `Unknown` / `ProducerOutcomeUnavailable`, so
+their precise producer classification is unresolved. These are PR-tier
+results; nightly and release remain open. The download also contained an older unscoped artifact
 tree with the 13 ADRP-only records; the run-named tree is the exact-head
 evidence. The mismatch came from comparing different artifact trees, not from a
 CLI path that bypasses ADRP retention.
