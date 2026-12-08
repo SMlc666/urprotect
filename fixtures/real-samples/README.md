@@ -55,12 +55,15 @@ metadata, absolute RUNPATH policy, and bounded execution contract. The host-owne
 runner implements locked archive acquisition, data-only extraction,
 `/system/bin/linker64` execution, and path-preserving outer-wrapper
 oracles. The lock metadata and candidate provenance are not runtime evidence.
-The exact-head Slice 4c PR run records positive Bionic baseline and
-outer-wrapper execution for `nodejs`, but this PR-tier observation does not
-qualify the runtime lock: `compatibilityStatus` remains `not-established` and
-the Bionic support claim remains unqualified. Nightly and release evidence are
-still pending. This Bionic observation does not validate the `nodejs` function
-as transformed.
+The earlier exact-head Slice 4c PR run records positive Bionic baseline and
+outer-wrapper execution for the then-locked Node.js 26.4.0-1 binary. That
+PR-tier observation does not qualify the runtime lock:
+`compatibilityStatus` remains `not-established`, `runtimeEvidence` remains
+false, and the Bionic support claim remains unqualified. The refreshed
+26.14.0 baseline and outer-wrapper review statuses are pending hosted evidence;
+the old observations do not carry forward to the new archive. Nightly and
+release evidence are still pending. Neither binary's runtime observation
+validates `nodejs` as transformed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -109,13 +112,13 @@ oracle for all 100 identities: a missing reviewed closure is recorded as
 `environment-unavailable` and fails the gate, never `not-applicable`, an
 expected environment result, or a silent omission.
 `not-applicable` remains reserved for layers such as HostContext whose contract
-does not apply to an ordinary executable. The exact-head Slice 4c PR run
+does not apply to an ordinary executable. The historical exact-head Slice 4c PR run
 [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 records `accepted-and-runs` for Bionic `nodejs` baseline and outer-wrapper
-execution through `/system/bin/linker64`. This is PR-tier runtime evidence
-only; nightly and release remain pending, and the lock remains
-`not-established`/unqualified. The candidate lock itself never establishes
-compatibility.
+execution through `/system/bin/linker64` on the old 26.4.0-1 archive. This is
+PR-tier runtime evidence only for that binary; nightly and release remain
+pending, and the refreshed lock remains `not-established`/unqualified. The
+candidate lock itself never establishes compatibility.
 
 The runner records these layers. Static success is `validated`: it proves
 bounded fingerprinting and UrProtect validation only, and never claims that the
@@ -181,17 +184,23 @@ measured-ineligible with complete inventories and reasons retained. No function
 is selected automatically or via an all-functions selector. A row with no
 selectable function still receives an explicit measured report.
 
-The Slice 4c Bionic tranche tracks one selected project, `nodejs`, with the
-frozen exact selector `dynsym:20826` reviewed as `main`. In the earlier
-Slice 4c run #47617021851, its terminal outcome was `PassUnsupported` /
-`AddressUnmapped` at offset 37,810,052, with no candidate or transformed
-function. The Bionic tranche gate rejects `environment-unavailable`
-runtime-closure, baseline or outer-wrapper layer, and row-measurement evidence.
+The current Slice 4c Bionic lock selects `nodejs_26.14.0_aarch64.deb` and
+reviews `dynsym:6681` → `main` (`0x249a278`, size 8) against ELF SHA-256
+`c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37`. The
+Release CLI static validation passes. The function-protection CLI stops at
+exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no candidate
+was published and no transformed-function acceptance is claimed. Baseline and
+outer-wrapper review statuses are pending hosted evidence for this archive,
+while the `accepted-and-runs` gate requirements remain. The Bionic tranche gate
+rejects `environment-unavailable` runtime-closure, baseline or outer-wrapper
+layer, and row-measurement evidence. The prior `dynsym:20826` identity and
+`AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
+archive and remain historical.
 
 In PR #57 run [#47808199893](https://github.com/SMlc666/urprotect/actions/runs/47808199893),
 the retained artifact still records `Unknown` / `ProducerOutcomeUnavailable`
 for the Node candidate stage, which is why the hosted gate failed. The exact
-locked CLI replay reports the selected function transformed internally but
+locked 26.4.0-1 CLI replay reports the selected function transformed internally but
 publication failed closed at `SemanticPlan`: its unique Error diagnostic is
 `UnwindMetadataMalformed`, “The .eh_frame_hdr contains bytes outside its
 declared FDE table.” at offset 19,702,912. The runner now projects only that
@@ -318,7 +327,7 @@ and fail-closed mapping checks unchanged.
 | `less` `dynsym:94` `error` | `0x1c570` → `0x1b930` | FDE `0x1b930..0x1b9ec`; no function symbol | 2,826 ms; advances to `ProtectionUnsupportedInstruction` at `0x1c35c`, no output |
 | `htop` `dynsym:616` `main` | `0x10d90` → `0x14ed0` | `CommandLine_run`, 2,316 bytes | 2,760 ms; transforms and publishes |
 | `mpv` `dynsym:1382` `main` | `0x665c0` → `0xe60d4` | `mpv_main`, 332 bytes | 3,522 ms; transforms and publishes |
-| `nodejs` `dynsym:20826` `main` | `0x240ef84` → `0x1914560` | `_ZN4node5StartEiPPc`, 684 bytes | 76,748 ms; candidate created, publication rejected because 24 zero bytes follow the declared `.eh_frame_hdr` table |
+| `nodejs` `dynsym:20826` `main` | `0x240ef84` → `0x1914560` | `_ZN4node5StartEiPPc`, 684 bytes | Historical 26.4.0-1 binary; 76,748 ms; candidate created, publication rejected because 24 zero bytes follow the declared `.eh_frame_hdr` table |
 | `php` `dynsym:2339` `sapi_startup` | `0x28aba0` → `0x28ea70` | FDE `0x28ea70..0x28ea90`; no function symbol | 3,145 ms; candidate created, publication rejected for two unowned `R_AARCH64_RELATIVE` relocation slots (type 1027) |
 
 These local CLI results are below the 600,000 ms runtime ceiling, but CLI time
@@ -362,10 +371,19 @@ rows and gdb `xrealloc` beyond their earlier producer diagnostics. Exact
 function/FDE extents and versioned PLT ownership close the reported paths;
 `zip` and `gdb` publish CLI candidates, while `ffmpeg`, `perl`, and `traceroute`
 stop later on unowned relocation/import semantics. These are local producer
-observations, not independent end-to-end positives. Run #47830336270 remains
-the hosted evidence of record until a fresh artifact passes the independent
-gate. The earlier `gnu-bash` `dynsym:2385` `main` outcome is historical; that
-artifact's active selector is `dynsym:260` `test_binop`.
+observations, not independent end-to-end positives. Run #47830336270 is
+historical for these rows. Hosted PR artifact
+[#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618),
+bound to code/evidence head `500a007` before the lock refresh, records six
+validated positives (`gnu-bash`, `python`, `postgresql`, `wget`, `zip`, and
+`gdb`) and 27 terminal rejections among 33 selected rows. `zip` and `gdb` are
+new validated positives, and the no-return CFG blocker is eliminated as a
+category. `ffmpeg`, `perl`, and `traceroute` now fail at candidate publication
+in the `RELATIVE` / `GLOB_DAT` relocation-owner family. The same artifact could
+not acquire the old Node.js 26.4.0-1 archive; its environment-unavailable
+Node.js record is not evidence for the refreshed binary. This is PR-tier
+evidence only. The earlier `gnu-bash` `dynsym:2385` `main` outcome is
+historical; that artifact's active selector is `dynsym:260` `test_binop`.
 
 Terminal rejections remain unresolved engineering debt until converted into
 validated positives or supported by evidence of fundamental theoretical
@@ -398,9 +416,9 @@ nightly and release evidence remain pending, and all three-tier acceptance
 checkboxes remain open. Payload bytes count retained file contents, not the
 compressed artifact size.
 
-The exact-head Slice 4c PR run
+The historical exact-head Slice 4c PR run
 [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
-(head `fd0f08f`) independently passed all 100 project reports and layers,
+(head `fd0f08f`, old 26.4.0-1 archive) independently passed all 100 project reports and layers,
 including the one Bionic `nodejs` report, with zero omitted inputs and zero
 environment-unavailable rows. The Node.js inventory was complete and resolved
 `dynsym:20826` to `main` (`0x240ef80`, size 8). Its closed terminal
