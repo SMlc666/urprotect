@@ -229,11 +229,20 @@ then retained producer exit 4 and `InvalidInput` /
 `UnwindMetadataMalformed` at offset 20,016,920. The generic stage-level
 `CandidateUnavailable` describes the absent candidate; `producerOutcome` carries
 the unique product diagnostic. The gate failure was a stale checker expectation
-for the removed 26.4.0-1 offset, now updated to 20,016,920. A fresh hosted run
-must verify the candidate gate passes. The Bionic tranche gate still rejects
+for the removed 26.4.0-1 offset, now updated to 20,016,920. Exact-head hosted
+run [#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714),
+bound to code/evidence head `bfaf0db`, records `accepted-and-runs` for Node.js
+baseline and outer-wrapper. The selected function remains rejected at candidate
+generation with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920;
+no candidate was published. Across all 34 selected functions, the artifact
+records six validated positives (`gnu-bash`, `python`, `postgresql`, `wget`,
+`zip`, and `gdb`) and 28 terminal rejections, and its independent replay passes
+all 100 project rows and layers. This is PR-tier evidence only;
+nightly and release remain open. The Bionic tranche gate still rejects
 `environment-unavailable` runtime-closure, baseline or outer-wrapper layer,
-and row-measurement evidence. The function-protection candidate remains rejected;
-no transformed-function acceptance is claimed, and Bionic remains unqualified.
+and row-measurement evidence. No transformed-function acceptance is claimed,
+and Bionic remains unqualified (`runtimeEvidence=false`,
+`compatibilityStatus=not-established`).
 The prior `dynsym:20826` identity and
 `AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
 archive and remain historical.
@@ -290,7 +299,14 @@ retains the candidate-stage and function-level terminal rejection:
 
 The `Unknown` fallback applies only when the producer report or its diagnostic
 is absent, malformed, unsafe, or outside the reviewed sanitizer grammar. In a
-local exact-selector replay of the seven rows formerly retained as
+separate checker-execution outcome, bounded supervisor statuses 124 (timeout),
+125 (output limit), and 127 (launch/log failure) are retained as checker status
+`unavailable` with `supervisorStatus` and `IndependentCheckerUnavailable`. The
+stage and end-to-end row use `environment-unavailable`, while the function's
+`validationStatus` remains `not-run`; the checker was neither a completed
+rejection nor a validation success, so the row earns no positive credit.
+
+A local exact-selector replay of the seven rows formerly retained as
 `ProducerOutcomeUnavailable`, fresh registry-locked producer reports yielded:
 
 - `aria2` `dynsym:27`, `cpio` `dynsym:141`, `gnu-tar` `dynsym:240`, and `git`
@@ -414,8 +430,9 @@ function/FDE extents and versioned PLT ownership close the reported paths;
 stop later on unowned relocation/import semantics. These are local producer
 observations, not independent end-to-end positives. Run #47830336270 is
 historical for these rows. Hosted PR artifact
-[#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618),
-bound to code/evidence head `500a007` before the lock refresh, records six
+[#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618)
+is a historical pre-refresh snapshot bound to code/evidence head `500a007`.
+It records six
 validated positives (`gnu-bash`, `python`, `postgresql`, `wget`, `zip`, and
 `gdb`) and 27 terminal rejections among 33 selected rows. `zip` and `gdb` are
 new validated positives, and the no-return CFG blocker is eliminated as a
@@ -423,8 +440,11 @@ category. `ffmpeg`, `perl`, and `traceroute` now fail at candidate publication
 in the `RELATIVE` / `GLOB_DAT` relocation-owner family. The same artifact could
 not acquire the old Node.js 26.4.0-1 archive; its environment-unavailable
 Node.js record is not evidence for the refreshed binary. This is PR-tier
-evidence only. The earlier `gnu-bash` `dynsym:2385` `main` outcome is
-historical; that artifact's active selector is `dynsym:260` `test_binop`.
+evidence only. The refreshed-binary run #48087701714 supersedes its totals with
+six validated positives and 28 terminal rejections across all 34 selected
+functions; its Node.js outcomes are recorded above. The earlier `gnu-bash`
+`dynsym:2385` `main` outcome is historical; that artifact's active selector is
+`dynsym:260` `test_binop`.
 
 Terminal rejections remain unresolved engineering debt until converted into
 validated positives or supported by evidence of fundamental theoretical

@@ -430,16 +430,24 @@ retains producer exit 4 and the exact `InvalidInput` /
 `CandidateUnavailable` wraps the missing candidate; `producerOutcome` separately
 retains the product-specific diagnostic. The gate failure came from its stale
 expected offset for the removed 26.4.0-1 binary; the checker now pins 20,016,920.
-A fresh hosted run must verify the candidate gate passes. Runtime success remains
-PR-tier only; the Bionic lock remains `compatibilityStatus=not-established` /
-unqualified, and `runtimeEvidence` remains false.
+Exact-head hosted run [#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714),
+bound to code/evidence head `bfaf0db`, records `accepted-and-runs` for both
+Node.js baseline and outer-wrapper. The function row retains the same
+`InvalidInput` / `UnwindMetadataMalformed` outcome at offset 20,016,920, with
+no candidate published. Across all 34 selected functions, the artifact records
+six validated positives (`gnu-bash`, `python`, `postgresql`, `wget`, `zip`, and
+`gdb`) and 28 terminal rejections; an independent replay passes all 100 project
+rows and layers. This is PR-tier evidence only; nightly
+and release remain open, the Bionic lock remains
+`compatibilityStatus=not-established` / unqualified, and `runtimeEvidence`
+remains false.
 
 The earlier exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 used the removed Node.js 26.4.0-1 archive and old selector `dynsym:20826`;
 its passing baseline and outer-wrapper observations are historical for that
 binary and do not re-establish the refreshed row. Run
 [#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618)
-also predates this lock refresh: its retained Node.js row failed source
+is a historical pre-refresh snapshot: its retained Node.js row failed source
 acquisition for the removed archive, so its `environment-unavailable` static,
 baseline, and outer-wrapper outcomes are not evidence for 26.14.0. The Bionic
 tranche gate continues to reject environment-unavailable closure, layer, or
@@ -589,8 +597,9 @@ candidates (`zip`, `gdb`); three reach later relocation/import failures
 (`ffmpeg`, `perl`, `traceroute`). These local runs establish no validated
 positive. The earlier run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270)
 is historical for these rows. Hosted PR artifact
-[#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618),
-bound to code/evidence head `500a007` before the Bionic lock refresh, records
+[#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618)
+is a historical pre-refresh snapshot bound to code/evidence head `500a007`.
+It records
 six validated positives (`gnu-bash`, `python`, `postgresql`, `wget`, `zip`,
 and `gdb`) and 27 terminal rejections among the 33 selected rows it could
 execute. It validates `zip` and `gdb` as new positives and eliminates the
@@ -601,7 +610,10 @@ The artifact's Node.js row is blocked at source acquisition by the removed
 outcome. This is PR-tier evidence only; it does not qualify the Bionic lock.
 The historical `gnu-bash`
 `dynsym:2385` `main` selector is not active in that artifact; its current
-selected function is `dynsym:260` `test_binop`.
+selected function is `dynsym:260` `test_binop`. The refreshed-binary run
+#48087701714 supersedes its selected-row totals with six validated positives
+and 28 terminal rejections across all 34 selected functions; see the current
+Bionic evidence above.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

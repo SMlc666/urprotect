@@ -736,6 +736,12 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   their own ordered end-to-end stage. A checker rejection must identify the
   failed checker and retain the same sanitized reason in both that check and
   `firstFailure`; it must not be projected as a failure of source-byte checks.
+  Bounded checker supervisor statuses 124 (timeout), 125 (output limit), and
+  127 (launch/log failure) are execution-unavailable outcomes: retain the exact
+  `supervisorStatus` and `IndependentCheckerUnavailable`, mark the check
+  `unavailable`, the stage/row `environment-unavailable`, and the function
+  `validationStatus=not-run`. They are neither completed checker rejections nor
+  validation successes and cannot earn positive credit.
   The `rehydrate-image --json -` record must use the same publisher projection
   as retained `rehydration.json`, so stdout field-binds the complete retained
   record without emitting expanded unwind bytes.
