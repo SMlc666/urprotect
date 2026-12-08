@@ -224,12 +224,16 @@ reviewed result remains `InvalidInput` / `UnwindMetadataMalformed` at offset
 20,016,920. The runner's ordinary 1 MiB subprocess output cap terminated the
 CLI before it published its JSON report. The candidate path now allows up to
 the producer report's 16 MiB bound while preserving the smaller cap for other
-subprocesses. A fresh hosted run must confirm the expected producer outcome.
-The Bionic tranche gate still rejects
+subprocesses. Run [#48080107831](https://github.com/SMlc666/urprotect/actions/runs/48080107831)
+then retained producer exit 4 and `InvalidInput` /
+`UnwindMetadataMalformed` at offset 20,016,920. The generic stage-level
+`CandidateUnavailable` describes the absent candidate; `producerOutcome` carries
+the unique product diagnostic. The gate failure was a stale checker expectation
+for the removed 26.4.0-1 offset, now updated to 20,016,920. A fresh hosted run
+must verify the candidate gate passes. The Bionic tranche gate still rejects
 `environment-unavailable` runtime-closure, baseline or outer-wrapper layer,
-and row-measurement evidence. The same artifact's function-protection report
-records candidate-stage `CandidateUnavailable` / `Unknown` /
-`ProducerOutcomeUnavailable`, separate from the passing runtime results.
+and row-measurement evidence. The function-protection candidate remains rejected;
+no transformed-function acceptance is claimed, and Bionic remains unqualified.
 The prior `dynsym:20826` identity and
 `AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
 archive and remain historical.

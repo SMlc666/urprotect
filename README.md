@@ -423,10 +423,15 @@ report for classification; the artifact projected `CandidateUnavailable` / `Unkn
 `ProducerOutcomeUnavailable`. The output limit is the producer runner's 1 MiB
 capture bound, not Bionic isolation: the `urprotect protect` CLI prints its
 diagnostics before writing its report, so the runner terminated it first. The
-candidate subprocess now has a 16 MiB bound matching the producer-report limit;
-the next hosted run must confirm the retained `InvalidInput` /
-`UnwindMetadataMalformed` at offset 20,016,920. Runtime success remains PR-tier
-only; the Bionic lock remains `compatibilityStatus=not-established` /
+candidate subprocess now has a 16 MiB bound matching the producer-report limit.
+The later run [#48080107831](https://github.com/SMlc666/urprotect/actions/runs/48080107831)
+retains producer exit 4 and the exact `InvalidInput` /
+`UnwindMetadataMalformed` outcome at offset 20,016,920. Its stage-level
+`CandidateUnavailable` wraps the missing candidate; `producerOutcome` separately
+retains the product-specific diagnostic. The gate failure came from its stale
+expected offset for the removed 26.4.0-1 binary; the checker now pins 20,016,920.
+A fresh hosted run must verify the candidate gate passes. Runtime success remains
+PR-tier only; the Bionic lock remains `compatibilityStatus=not-established` /
 unqualified, and `runtimeEvidence` remains false.
 
 The earlier exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
