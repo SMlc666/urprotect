@@ -2747,22 +2747,22 @@
             "required": true,
             "expectedResult": "validated",
             "reason": "Every one of the locked 100 receives static ELF and UrProtect evidence before any dynamic oracle.",
-            "reviewStatus": "revalidated-locally"
+            "reviewStatus": "validated-hosted"
           },
           "baseline": {
             "applicable": true,
             "required": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. The refreshed Node.js 26.14.0 Bionic package and locked runtime closure must be acquired and executed on the native Bionic oracle; failures remain explicit.",
+            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
             "mode": "runtime-closure",
             "invocation": "declared-artifact-version",
             "expectedStatus": 0,
-            "reviewStatus": "pending-hosted-evidence"
+            "reviewStatus": "pending-hosted-rerun"
           },
           "outerWrapper": {
             "applicable": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The refreshed Node.js 26.14.0 Bionic package and locked runtime closure must pass the path-preserving outer-wrapper oracle on the native Bionic runner.",
+            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
             "mode": "outer-path-preserving",
             "compare": [
               "status",
@@ -2770,7 +2770,7 @@
               "stderr"
             ],
             "expectedStatus": 0,
-            "reviewStatus": "pending-hosted-evidence"
+            "reviewStatus": "pending-hosted-rerun"
           },
           "hostContext": {
             "applicable": false,
@@ -2816,10 +2816,19 @@
         "postLockRefreshEvidence": {
           "version": "26.14.0",
           "sourceSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
-          "static": "revalidated-locally",
-          "baseline": "pending-hosted-evidence",
-          "outerWrapper": "pending-hosted-evidence",
-          "note": "The prior Bionic baseline and outer-wrapper observations used the removed 26.4.0-1 archive and do not establish outcomes for this binary."
+          "static": "validated-hosted",
+          "baseline": "runtime-failure",
+          "outerWrapper": "runtime-failure",
+          "note": "The prior Bionic baseline and outer-wrapper observations used the removed 26.4.0-1 archive and do not establish outcomes for this binary.",
+          "hostedRunId": 48051287790,
+          "runtimeFailureDiagnostic": "CANNOT LINK EXECUTABLE: library \"libicui18n.so.79\" not found",
+          "closureRefresh": {
+            "package": "libicu",
+            "fromVersion": "78.3",
+            "toVersion": "79.1",
+            "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+            "status": "pending-hosted-rerun"
+          }
         }
       },
       {

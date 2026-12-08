@@ -125,34 +125,65 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
 
-    def test_refreshed_binary_review_keeps_bionic_execution_expectations_pending(self) -> None:
+    def test_latest_hosted_run_retains_the_icu_failure_and_pending_recheck(self) -> None:
         project = next(
             item for item in self.manifest["corpus"]["projects"]
             if item["projectId"] == "nodejs"
         )
         review = project["postLockRefreshEvidence"]
         self.assertEqual(review["version"], "26.14.0")
+        self.assertEqual(review["hostedRunId"], 48051287790)
         self.assertEqual(
             review["sourceSha256"],
             "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
         )
-        self.assertEqual(review["static"], "revalidated-locally")
-        self.assertEqual(review["baseline"], "pending-hosted-evidence")
-        self.assertEqual(review["outerWrapper"], "pending-hosted-evidence")
+        self.assertEqual(review["static"], "validated-hosted")
+        self.assertEqual(review["baseline"], "runtime-failure")
+        self.assertEqual(review["outerWrapper"], "runtime-failure")
+        self.assertEqual(
+            review["runtimeFailureDiagnostic"],
+            'CANNOT LINK EXECUTABLE: library "libicui18n.so.79" not found',
+        )
+        self.assertEqual(review["closureRefresh"], {
+            "package": "libicu",
+            "fromVersion": "78.3",
+            "toVersion": "79.1",
+            "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+            "status": "pending-hosted-rerun",
+        })
         policy = project["executionPolicy"]
         self.assertEqual(policy["static"]["expectedResult"], "validated")
         self.assertEqual(policy["baseline"]["expectedResult"], "accepted-and-runs")
         self.assertEqual(policy["outerWrapper"]["expectedResult"], "accepted-and-runs")
-        self.assertEqual(policy["baseline"]["reviewStatus"], "pending-hosted-evidence")
-        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "pending-hosted-evidence")
+        self.assertEqual(policy["baseline"]["reviewStatus"], "pending-hosted-rerun")
+        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "pending-hosted-rerun")
         closures = json.loads(CLOSURES.read_text(encoding="utf-8"))
         for layer in ("baseline", "outerWrapper"):
             self.assertEqual(
                 closures["projects"]["nodejs"][layer]["reviewStatus"],
-                "pending-hosted-evidence",
+                "pending-hosted-rerun",
             )
         self.assertFalse(self.lock["runtimeEvidence"])
         self.assertEqual(self.lock["compatibilityStatus"], "not-established")
+
+    def test_nodejs_26_14_icu_soname_is_provided_by_the_locked_icu_archive(self) -> None:
+        node = next(item for item in self.lock["packages"] if item["name"] == "nodejs")
+        icu = next(item for item in self.lock["packages"] if item["name"] == "libicu")
+        self.assertIn("libicu", node["dependencies"]["Depends"].split(", "))
+        self.assertEqual(icu["version"], "79.1")
+        self.assertEqual(icu["filename"], "pool/main/libi/libicu/libicu_79.1_aarch64.deb")
+        self.assertEqual(icu["localFilename"], "libicu_79.1_aarch64.deb")
+        self.assertEqual(icu["sizeBytes"], 10312036)
+        self.assertEqual(
+            icu["sha256"],
+            "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+        )
+        self.assertEqual(icu["dependencies"]["Depends"], "libc++")
+        self.assertEqual(
+            icu["url"],
+            "https://packages-cf.termux.dev/apt/termux-main/"
+            "pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+        )
 
     def test_runtime_closure_anchors_the_reviewed_lock_digest(self) -> None:
         closures = json.loads(CLOSURES.read_text(encoding="utf-8"))
