@@ -77,6 +77,9 @@ PRODUCER_CLASSIFICATIONS = frozenset({
 SEMANTIC_PLAN_DIAGNOSTIC_CLASSIFICATIONS = {
     "UnwindMetadataMalformed": "InvalidInput",
 }
+GLOBDAT_OWNER_UNRESOLVED_MESSAGE = (
+    "The selected-function GLOB_DAT data reference lacks a matching validated dynamic-symbol import owner."
+)
 UNKNOWN_PRODUCER_OUTCOME = {
     "classification": "Unknown",
     "diagnostic": {
@@ -932,6 +935,31 @@ def _normalized_semantic_plan_producer_outcome(
         diagnostic for diagnostic in diagnostics
         if diagnostic.get("severity") == "Error"
     ]
+    if not error_diagnostics:
+        return None
+
+    if all(
+        diagnostic.get("code") == "IndirectTargetUnresolved"
+        and diagnostic.get("message") == GLOBDAT_OWNER_UNRESOLVED_MESSAGE
+        and isinstance(diagnostic.get("offset"), int)
+        and not isinstance(diagnostic.get("offset"), bool)
+        and 0 <= diagnostic["offset"] <= 0xFFFFFFFFFFFFFFFF
+        for diagnostic in error_diagnostics
+    ):
+        offsets = [diagnostic["offset"] for diagnostic in error_diagnostics]
+        if len(offsets) != len(set(offsets)):
+            return None
+        diagnostic = {
+            "code": "IndirectTargetUnresolved",
+            "message": GLOBDAT_OWNER_UNRESOLVED_MESSAGE,
+        }
+        if len(offsets) == 1:
+            diagnostic["offset"] = offsets[0]
+        return {
+            "classification": "CandidateNeedsValidation",
+            "diagnostic": diagnostic,
+        }
+
     if len(error_diagnostics) != 1:
         return None
 

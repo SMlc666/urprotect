@@ -384,6 +384,64 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome({**function, "transformed": False}, producer_report),
         )
 
+    def test_semantic_plan_projection_requires_one_homogeneous_validated_owner_failure(self) -> None:
+        function = {
+            "selected": True,
+            "transformed": True,
+            "diagnostics": [],
+        }
+        message = "The selected-function GLOB_DAT data reference lacks a matching validated dynamic-symbol import owner."
+        producer_report = {
+            "success": False,
+            "firstFailureStage": "SemanticPlan",
+            "output": {"published": False},
+            "diagnostics": [
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": 786304},
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": 786160},
+            ],
+        }
+
+        self.assertEqual(
+            {
+                "classification": "CandidateNeedsValidation",
+                "diagnostic": {"code": "IndirectTargetUnresolved", "message": message},
+            },
+            E2E._normalized_producer_outcome(function, producer_report),
+        )
+
+        mixed_errors = {
+            **producer_report,
+            "diagnostics": [
+                *producer_report["diagnostics"],
+                {
+                    "severity": "Error",
+                    "code": "SemanticPlanMalformed",
+                    "message": "The selected-function ADRP/LDR chain reaches unsupported relocation owner type 1027.",
+                    "offset": 786312,
+                },
+            ],
+        }
+        duplicate_offsets = {
+            **producer_report,
+            "diagnostics": [
+                producer_report["diagnostics"][0],
+                {**producer_report["diagnostics"][1], "offset": 786304},
+            ],
+        }
+        malformed_offset = {
+            **producer_report,
+            "diagnostics": [
+                *producer_report["diagnostics"],
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": True},
+            ],
+        }
+        for report in (mixed_errors, duplicate_offsets, malformed_offset):
+            with self.subTest(report=report):
+                self.assertEqual(
+                    E2E.UNKNOWN_PRODUCER_OUTCOME,
+                    E2E._normalized_producer_outcome(function, report),
+                )
+
     def test_indirect_target_diagnostic_projection_keeps_specific_code_offset_and_summary(self) -> None:
         register_states = (
             "x1=Unknown:0:0:0,x9=InvalidOwner:0:0:0,x10=Constant:0:0:0,x11=Constant:0:0:0",
