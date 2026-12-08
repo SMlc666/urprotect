@@ -736,6 +736,9 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   their own ordered end-to-end stage. A checker rejection must identify the
   failed checker and retain the same sanitized reason in both that check and
   `firstFailure`; it must not be projected as a failure of source-byte checks.
+  The `rehydrate-image --json -` record must use the same publisher projection
+  as retained `rehydration.json`, so stdout field-binds the complete retained
+  record without emitting expanded unwind bytes.
   Rehydration layout evidence schema 4 preserves the schema-v3 clone-preserving
   fields and summarizes each unwind edit with its output offset, edit kind,
   byte length, and SHA-256. The rehydration, indirect-control, shared-jump-table,
