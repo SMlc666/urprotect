@@ -1,5 +1,7 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
+using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Cli.Commands;
 using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.StructuralElf;
@@ -9,6 +11,7 @@ namespace UrProtect.Core.Tests.Cli;
 public sealed class CliApplicationTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
+    private const string NoReturnFixturePath = "Fixtures/NoReturn/liburp-noreturn.so";
     private static readonly string[] UnknownArgumentArgs = { "validate", "input.elf", "--unknown" };
     private static readonly string[] MissingInputArgs = { "validate", "/tmp/urprotect-does-not-exist.elf" };
     private static readonly string[] ThreadLifetimeOuterArgs =
@@ -271,6 +274,144 @@ public sealed class CliApplicationTests
         Assert.True(document.RootElement.GetProperty("success").GetBoolean());
         var function = Assert.Single(document.RootElement.GetProperty("functions").EnumerateArray());
         Assert.False(function.TryGetProperty("outcome", out _));
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliAcceptsBoundedNoReturnCallWithExactImportOwnership()
+    {
+        var input = ReadNoReturnFixture();
+        var parsed = ElfParser.Parse(input);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_noreturn");
+
+        var result = RunProtect(input, selected);
+
+        Assert.Equal((int)ProductExitCode.Success, result.ExitCode);
+        Assert.Empty(result.Stderr);
+        Assert.True(result.OutputExists);
+        using var document = JsonDocument.Parse(result.Stdout);
+        Assert.True(document.RootElement.GetProperty("success").GetBoolean());
+        Assert.True(document.RootElement.GetProperty("output").GetProperty("published").GetBoolean());
+        var function = Assert.Single(document.RootElement.GetProperty("functions").EnumerateArray());
+        Assert.Equal("selected_noreturn", function.GetProperty("name").GetString());
+        Assert.True(function.GetProperty("transformed").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliAcceptsNoReturnCallOwnedOnlyByAnExactFde()
+    {
+        var input = ReadNoReturnFixture();
+        var parsed = ElfParser.Parse(input);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_fde_noreturn");
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parsed.File, selected);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        var target = Assert.IsType<ulong>(
+            Assert.Single(analysis.Instructions).Decode.Instruction!.DirectTarget);
+        Assert.DoesNotContain(parsed.File.FunctionSymbols, function =>
+            function.SectionIndex != 0
+            && function.Size > 0
+            && target >= function.Value
+            && function.TryGetEnd(out var end)
+            && target < end);
+
+        var result = RunProtect(input, selected);
+
+        Assert.Equal((int)ProductExitCode.Success, result.ExitCode);
+        Assert.Empty(result.Stderr);
+        Assert.True(result.OutputExists);
+        using var document = JsonDocument.Parse(result.Stdout);
+        Assert.True(document.RootElement.GetProperty("success").GetBoolean());
+        Assert.True(document.RootElement.GetProperty("output").GetProperty("published").GetBoolean());
+        var function = Assert.Single(document.RootElement.GetProperty("functions").EnumerateArray());
+        Assert.Equal("selected_fde_noreturn", function.GetProperty("name").GetString());
+        Assert.True(function.GetProperty("transformed").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliDoesNotTreatAnUnapprovedImportAsNonReturning()
+    {
+        var input = ReadNoReturnFixture();
+        var parsed = ElfParser.Parse(input);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_unknown");
+
+        var result = RunProtect(input, selected);
+
+        Assert.Equal((int)ProductExitCode.Validation, result.ExitCode);
+        Assert.False(result.OutputExists);
+        using var document = JsonDocument.Parse(result.Stdout);
+        Assert.False(document.RootElement.GetProperty("success").GetBoolean());
+        Assert.Contains(document.RootElement.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
+            diagnostic.GetProperty("code").GetString() == "ProtectionUnsupportedInstruction");
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliRejectsNoReturnClaimWhenThePltStubDoesNotOwnTheImportSlot()
+    {
+        var input = ReadNoReturnFixture();
+        var parsed = ElfParser.Parse(input);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var terminalExit = Assert.Single(parsed.File!.FunctionSymbols, function => function.Name == "terminal_exit");
+        var terminalAnalysis = new Aarch64FunctionAnalyzer().Analyze(parsed.File, terminalExit);
+        Assert.True(terminalAnalysis.IsComplete, string.Join(Environment.NewLine, terminalAnalysis.Diagnostics));
+        var exitCall = Assert.Single(terminalAnalysis.Instructions, instruction =>
+            instruction.Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.DirectCall);
+        var exitStub = Assert.IsType<ulong>(exitCall.Decode.Instruction!.DirectTarget);
+        Assert.True(parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(exitStub + 3 * sizeof(uint)),
+            sizeof(uint),
+            out var stubBranchOffset));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            input.AsSpan(checked((int)stubBranchOffset.Value)),
+            0xD503201Fu);
+        var selected = Assert.Single(parsed.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_noreturn");
+
+        var result = RunProtect(input, selected);
+
+        Assert.Equal((int)ProductExitCode.Validation, result.ExitCode);
+        Assert.False(result.OutputExists);
+        using var document = JsonDocument.Parse(result.Stdout);
+        Assert.False(document.RootElement.GetProperty("success").GetBoolean());
+        Assert.Contains(document.RootElement.GetProperty("diagnostics").EnumerateArray(), diagnostic =>
+            diagnostic.GetProperty("code").GetString() == "ProtectionUnsupportedInstruction");
+    }
+
+    private static byte[] ReadNoReturnFixture() =>
+        File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, NoReturnFixturePath));
+
+    private static (int ExitCode, bool OutputExists, string Stdout, string Stderr) RunProtect(
+        byte[] input,
+        ElfFunctionSymbol selected)
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var outputPath = directory.Path("protected.elf");
+        File.WriteAllBytes(inputPath, input);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect", inputPath,
+                "--output", outputPath,
+                "--function-id", $"dynsym:{selected.TableIndex}",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        return (exitCode, File.Exists(outputPath), stdout.ToString(), stderr.ToString());
     }
 
     [Fact]

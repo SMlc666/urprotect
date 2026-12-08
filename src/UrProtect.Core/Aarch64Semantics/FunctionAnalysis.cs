@@ -52,6 +52,15 @@ public sealed record Aarch64ExternalTailTransfer(
     Aarch64ExternalTailTransferOwnerKind OwnerKind,
     string? OwnerName);
 
+/// <summary>
+/// One terminal direct call whose target is proven not to return by exact
+/// import/PLT ownership or a complete bounded function/FDE control-flow proof.
+/// </summary>
+public sealed record Aarch64NonReturningCallResolution(
+    ulong SourceAddress,
+    ulong TargetAddress,
+    string Evidence);
+
 public sealed record Aarch64BasicBlock(
     ulong StartAddress,
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
@@ -66,6 +75,9 @@ public sealed record Aarch64FunctionAnalysis(
 {
     public IReadOnlyList<Aarch64ExternalTailTransfer> ExternalTailTransfers { get; init; } =
         Array.Empty<Aarch64ExternalTailTransfer>();
+
+    public IReadOnlyList<Aarch64NonReturningCallResolution> NonReturningCallResolutions { get; init; } =
+        Array.Empty<Aarch64NonReturningCallResolution>();
 
     public IReadOnlyList<Aarch64IndirectTargetResolution> IndirectTargetResolutions { get; init; } =
         Array.Empty<Aarch64IndirectTargetResolution>();

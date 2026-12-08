@@ -106,6 +106,10 @@ internal sealed class SelectedFunctionProtectionPlanner
         var hasFlattening = orderedPasses.Contains(ProtectionPass.ControlFlowFlattening);
         var hasPermutation = orderedPasses.Contains(ProtectionPass.RegisterPermutation);
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(parsed.File);
+        var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
+            parsed.File,
+            decoder,
+            unwindFdeOwnerEvidenceProvider);
         foreach (var function in selection.Functions)
         {
             var functionProofContext = proofContext is not null && proofContext.MatchesEntry(function)
@@ -115,6 +119,31 @@ internal sealed class SelectedFunctionProtectionPlanner
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);
+            if (analysis.IsComplete)
+            {
+                var nonReturningCalls = analysis.Blocks
+                    .Where(block => block.Instructions.Count > 0
+                        && block.Instructions[^1].Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                        && block.Successors.Any(edge =>
+                            edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough
+                            && edge.TargetAddress is null))
+                    .Select(block => block.Instructions[^1])
+                    .Select(instruction => nonReturningCallEvidenceProvider.TryResolveCall(
+                        instruction.Address,
+                        instruction.Decode.Instruction?.DirectTarget,
+                        out var resolution)
+                            ? resolution
+                            : null)
+                    .Where(resolution => resolution is not null)
+                    .Select(resolution => resolution!)
+                    .OrderBy(resolution => resolution.SourceAddress)
+                    .ToArray();
+                analysis = analysis with
+                {
+                    NonReturningCallResolutions = Array.AsReadOnly(nonReturningCalls),
+                };
+            }
+
             if (!analysis.IsComplete)
             {
                 var analysisErrors = analysis.Diagnostics

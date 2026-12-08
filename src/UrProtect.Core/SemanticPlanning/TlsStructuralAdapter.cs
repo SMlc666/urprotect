@@ -403,7 +403,7 @@ public static class TlsStructuralAdapter
             diagnostics.ToArray());
     }
 
-    private static bool IsExactAarch64PltStub(
+    internal static bool IsExactAarch64PltStub(
         ElfFile file,
         ulong stubAddress,
         ulong jumpSlotAddress)

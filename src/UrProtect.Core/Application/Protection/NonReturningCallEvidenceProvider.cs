@@ -1,0 +1,452 @@
+using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.SemanticPlanning;
+using UrProtect.Core.StructuralElf;
+
+namespace UrProtect.Core.Application.Protection;
+
+/// <summary>
+/// Proves terminal call targets from exact dynamic PLT ownership or a complete
+/// bounded CFG whose executable extent is owned by a function symbol or FDE.
+/// Names alone never establish a non-returning call.
+/// </summary>
+internal sealed class NonReturningCallEvidenceProvider
+{
+    private const byte GlobalBinding = 1;
+    private const byte FunctionType = ElfConstants.SttFunc;
+    private const byte DefaultVisibility = 0;
+    private const ushort UndefinedSectionIndex = 0;
+    private const int MaximumProofDepth = 32;
+    private const int MaximumProofFunctions = 64;
+
+    private static readonly (string Name, string Version, string Provider)[] NonReturningImports =
+    [
+        ("exit", "GLIBC_2.17", "libc.so.6"),
+        ("_exit", "GLIBC_2.17", "libc.so.6"),
+        ("abort", "GLIBC_2.17", "libc.so.6"),
+        ("_Unwind_Resume", "GCC_3.0", "libgcc_s.so.1"),
+    ];
+
+    private readonly ElfFile file;
+    private readonly AsmStoneAdapter decoder;
+    private readonly IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider;
+    private readonly Dictionary<ulong, string> provenTargets = new();
+
+    public NonReturningCallEvidenceProvider(
+        ElfFile file,
+        AsmStoneAdapter decoder,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider)
+    {
+        this.file = file ?? throw new ArgumentNullException(nameof(file));
+        this.decoder = decoder ?? throw new ArgumentNullException(nameof(decoder));
+        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
+            ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
+    }
+
+    public bool TryResolveCall(
+        ulong sourceAddress,
+        ulong? targetAddress,
+        out Aarch64NonReturningCallResolution? resolution)
+    {
+        resolution = null;
+        var examinedFunctions = 0;
+        if (targetAddress is not { } target
+            || !TryProveTarget(
+                target,
+                new HashSet<ulong>(),
+                0,
+                ref examinedFunctions,
+                out var evidence))
+        {
+            return false;
+        }
+
+        resolution = new Aarch64NonReturningCallResolution(sourceAddress, target, evidence);
+        return true;
+    }
+
+    private bool TryProveTarget(
+        ulong targetAddress,
+        HashSet<ulong> activeTargets,
+        int depth,
+        ref int examinedFunctions,
+        out string evidence)
+    {
+        evidence = string.Empty;
+        if (TryResolveNonReturningImport(targetAddress, out evidence))
+        {
+            return true;
+        }
+
+        if (provenTargets.TryGetValue(targetAddress, out var cachedEvidence))
+        {
+            evidence = cachedEvidence;
+            return true;
+        }
+
+        if (depth >= MaximumProofDepth
+            || examinedFunctions >= MaximumProofFunctions
+            || !activeTargets.Add(targetAddress))
+        {
+            return false;
+        }
+
+        examinedFunctions++;
+        try
+        {
+            if (!TryResolveFunctionExtent(targetAddress, out var function, out var ownerDescription))
+            {
+                return false;
+            }
+
+            var analysis = new Aarch64FunctionAnalyzer(decoder, unwindFdeOwnerEvidenceProvider)
+                .Analyze(file, function);
+            if (!analysis.IsComplete
+                || !TryProveNoReturnBody(
+                    analysis,
+                    activeTargets,
+                    depth + 1,
+                    ref examinedFunctions,
+                    out var terminalEvidence))
+            {
+                return false;
+            }
+
+            evidence = $"{ownerDescription}; bounded CFG has no return path; {terminalEvidence}";
+            provenTargets[targetAddress] = evidence;
+            return true;
+        }
+        finally
+        {
+            activeTargets.Remove(targetAddress);
+        }
+    }
+
+    private bool TryProveNoReturnBody(
+        Aarch64FunctionAnalysis analysis,
+        HashSet<ulong> activeTargets,
+        int depth,
+        ref int examinedFunctions,
+        out string terminalEvidence)
+    {
+        terminalEvidence = string.Empty;
+        if (!analysis.Function.TryGetEnd(out var functionEnd))
+        {
+            return false;
+        }
+
+        var blocksByStart = analysis.Blocks.ToDictionary(block => block.StartAddress);
+        if (!blocksByStart.ContainsKey(analysis.Function.Value))
+        {
+            return false;
+        }
+
+        var reachable = new HashSet<ulong>();
+        var pending = new Stack<ulong>();
+        pending.Push(analysis.Function.Value);
+        var terminalProofs = new SortedDictionary<ulong, string>();
+        while (pending.Count > 0)
+        {
+            var startAddress = pending.Pop();
+            if (!reachable.Add(startAddress))
+            {
+                continue;
+            }
+
+            if (!blocksByStart.TryGetValue(startAddress, out var block)
+                || block.Instructions.Count == 0)
+            {
+                return false;
+            }
+
+            var last = block.Instructions[^1];
+            var decoded = last.Decode.Instruction;
+            if (decoded is null || decoded.ControlFlow == Aarch64ControlFlowKind.Return)
+            {
+                return false;
+            }
+
+            var callTargetEvidence = string.Empty;
+            var callTargetIsNonReturning = decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && decoded.DirectTarget is { } directCallTarget
+                && TryProveTarget(
+                    directCallTarget,
+                    activeTargets,
+                    depth,
+                    ref examinedFunctions,
+                    out callTargetEvidence);
+            if (callTargetIsNonReturning
+                && decoded.DirectTarget is { } provenCallTarget
+                && !string.IsNullOrWhiteSpace(callTargetEvidence))
+            {
+                terminalProofs[last.Address] = $"BL 0x{last.Address:X} -> 0x{provenCallTarget:X}: {callTargetEvidence}";
+            }
+
+            if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+            {
+                var calls = block.Successors
+                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Call)
+                    .ToArray();
+                var fallthroughs = block.Successors
+                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough)
+                    .ToArray();
+                if (block.Successors.Count != 2
+                    || calls.Length != 1
+                    || calls[0].TargetAddress != decoded.DirectTarget
+                    || fallthroughs.Length != 1)
+                {
+                    return false;
+                }
+
+                if (callTargetIsNonReturning)
+                {
+                    continue;
+                }
+
+                if (fallthroughs[0].TargetAddress is not { } returnAddress
+                    || returnAddress < analysis.Function.Value
+                    || returnAddress >= functionEnd
+                    || !blocksByStart.ContainsKey(returnAddress))
+                {
+                    return false;
+                }
+
+                pending.Push(returnAddress);
+                continue;
+            }
+
+            if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectBranch
+                && analysis.ExternalTailTransfers.Any(transfer => transfer.SourceAddress == last.Address))
+            {
+                var tailEdges = block.Successors
+                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.ExternalTailTransfer)
+                    .ToArray();
+                if (block.Successors.Count != 1
+                    || tailEdges.Length != 1
+                    || tailEdges[0].TargetAddress != decoded.DirectTarget
+                    || decoded.DirectTarget is not { } tailTarget
+                    || !TryProveTarget(
+                        tailTarget,
+                        activeTargets,
+                        depth,
+                        ref examinedFunctions,
+                        out var tailEvidence))
+                {
+                    return false;
+                }
+
+                terminalProofs[last.Address] = $"B 0x{last.Address:X} -> 0x{tailTarget:X}: {tailEvidence}";
+
+                continue;
+            }
+
+            if (block.Successors.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var edge in block.Successors)
+            {
+                if (edge.Kind is Aarch64ControlFlowEdgeKind.Return
+                    or Aarch64ControlFlowEdgeKind.Call
+                    or Aarch64ControlFlowEdgeKind.ExternalTailTransfer
+                    || edge.TargetAddress is not { } successor
+                    || successor < analysis.Function.Value
+                    || successor >= functionEnd
+                    || !blocksByStart.ContainsKey(successor))
+                {
+                    return false;
+                }
+
+                pending.Push(successor);
+            }
+        }
+
+        if (reachable.Count == 0)
+        {
+            return false;
+        }
+
+        terminalEvidence = terminalProofs.Count == 0
+            ? "all reachable CFG edges remain within the exact function/FDE extent"
+            : string.Join("; ", terminalProofs.Values);
+        return true;
+    }
+
+    private bool TryResolveFunctionExtent(
+        ulong targetAddress,
+        out ElfFunctionSymbol function,
+        out string ownerDescription)
+    {
+        function = default;
+        ownerDescription = string.Empty;
+        var coveringSymbols = file.FunctionSymbols
+            .Where(symbol => symbol.SectionIndex != UndefinedSectionIndex
+                && symbol.Size > 0
+                && symbol.TryGetEnd(out var symbolEnd)
+                && targetAddress >= symbol.Value
+                && targetAddress < symbolEnd)
+            .ToArray();
+        if (coveringSymbols.Length > 0)
+        {
+            var distinctExtents = coveringSymbols
+                .Select(symbol => (symbol.Value, symbol.Size, symbol.SectionIndex))
+                .Distinct()
+                .ToArray();
+            if (distinctExtents.Length != 1
+                || distinctExtents[0].Value != targetAddress
+                || !IsUniqueExecutableSectionRange(
+                    file,
+                    targetAddress,
+                    distinctExtents[0].Size,
+                    distinctExtents[0].SectionIndex))
+            {
+                return false;
+            }
+
+            function = coveringSymbols[0];
+            ownerDescription = $"exact STT_FUNC extent 0x{function.Value:X}+0x{function.Size:X}";
+            return true;
+        }
+
+        if (!unwindFdeOwnerEvidenceProvider.TryResolve(targetAddress, out var fdeOwner)
+            || fdeOwner is null
+            || fdeOwner.InitialLocation != targetAddress
+            || fdeOwner.AddressRange == 0
+            || fdeOwner.AddressRange % sizeof(uint) != 0)
+        {
+            return false;
+        }
+
+        function = new ElfFunctionSymbol(
+            "<fde-owned-function>",
+            ElfSymbolTableKind.Static,
+            0,
+            0,
+            0,
+            UndefinedSectionIndex,
+            fdeOwner.InitialLocation,
+            fdeOwner.AddressRange);
+        ownerDescription = $"unique nonoverlapping FDE extent 0x{fdeOwner.InitialLocation:X}+0x{fdeOwner.AddressRange:X}";
+        return true;
+    }
+
+    private bool TryResolveNonReturningImport(ulong targetAddress, out string evidence)
+    {
+        evidence = string.Empty;
+        var candidates = file.RelaRelocations
+            .Where(relocation => relocation.IsPlt
+                && relocation.Type == ElfConstants.RArm64JumpSlot
+                && relocation.Addend == 0
+                && TryGetApprovedImport(relocation.SymbolIndex, out _, out _, out _))
+            .ToArray();
+        var owners = candidates
+            .Where(relocation => IsWritableFileBackedJumpSlot(relocation.Offset)
+                && TlsStructuralAdapter.IsExactAarch64PltStub(file, targetAddress, relocation.Offset))
+            .Select(relocation =>
+            {
+                TryGetApprovedImport(relocation.SymbolIndex, out var name, out var version, out var provider);
+                return (Relocation: relocation, Name: name, Version: version, Provider: provider);
+            })
+            .ToArray();
+        if (owners.Length != 1)
+        {
+            return false;
+        }
+
+        var owner = owners[0];
+        evidence = $"exact R_AARCH64_JUMP_SLOT PLT ownership for {owner.Name}@{owner.Version} from {owner.Provider} at 0x{targetAddress:X}";
+        return true;
+    }
+
+    private bool TryGetApprovedImport(
+        uint symbolIndex,
+        out string name,
+        out string version,
+        out string provider)
+    {
+        name = string.Empty;
+        version = string.Empty;
+        provider = string.Empty;
+        if (symbolIndex >= file.DynamicSymbols.Count
+            || symbolIndex >= file.SymbolVersions.VersionIndices.Count)
+        {
+            return false;
+        }
+
+        var symbol = file.DynamicSymbols[checked((int)symbolIndex)];
+        var binding = (byte)(symbol.Info >> 4);
+        var type = (byte)(symbol.Info & 0x0F);
+        var visibility = (byte)(symbol.Other & 0x03);
+        if (symbol.SectionIndex != UndefinedSectionIndex
+            || symbol.Value != 0
+            || binding != GlobalBinding
+            || type != FunctionType
+            || visibility != DefaultVisibility
+            || !ElfParserUtilities.TryReadString(file.DynamicMetadata.StringTable, symbol.Name, out name)
+            || string.IsNullOrWhiteSpace(name))
+        {
+            return false;
+        }
+
+        var versionIndex = file.SymbolVersions.VersionIndices[checked((int)symbolIndex)];
+        if (versionIndex.IsHidden || versionIndex.Index <= 1)
+        {
+            return false;
+        }
+
+        var versionOwners = file.SymbolVersions.NeededVersions
+            .SelectMany(need => need.Auxiliaries.Select(auxiliary => (Need: need, Auxiliary: auxiliary)))
+            .Where(pair => pair.Auxiliary.Other == versionIndex.Index)
+            .ToArray();
+        if (versionOwners.Length != 1)
+        {
+            return false;
+        }
+
+        var versionOwner = versionOwners[0];
+        if (versionOwner.Need.Version != 1
+            || versionOwner.Need.AuxiliaryCount == 0
+            || versionOwner.Need.AuxiliaryCount != versionOwner.Need.Auxiliaries.Count
+            || string.IsNullOrWhiteSpace(versionOwner.Need.FileName)
+            || string.IsNullOrWhiteSpace(versionOwner.Auxiliary.Name)
+            || file.DynamicMetadata.NeededLibraries.Count(library =>
+                string.Equals(library, versionOwner.Need.FileName, StringComparison.Ordinal)) != 1)
+        {
+            return false;
+        }
+
+        foreach (var contract in NonReturningImports)
+        {
+            if (string.Equals(name, contract.Name, StringComparison.Ordinal)
+                && string.Equals(versionOwner.Auxiliary.Name, contract.Version, StringComparison.Ordinal)
+                && string.Equals(versionOwner.Need.FileName, contract.Provider, StringComparison.Ordinal))
+            {
+                version = contract.Version;
+                provider = contract.Provider;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private bool IsWritableFileBackedJumpSlot(ulong address) =>
+        file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(ulong), out _)
+        && file.LoadMap.Segments.Count(segment =>
+            segment.ContainsVirtualAddress(address, sizeof(ulong))
+            && (segment.Flags & ElfConstants.PfW) != 0) == 1;
+
+    private static bool IsUniqueExecutableSectionRange(
+        ElfFile file,
+        ulong address,
+        ulong size,
+        ushort sectionIndex) =>
+        file.SectionHeaders
+            .Select((section, index) => (section, index))
+            .Count(candidate => candidate.index == sectionIndex
+                && candidate.section.Type == ElfConstants.ShtProgbits
+                && (candidate.section.Flags & ElfConstants.ShfExecInstr) != 0
+                && candidate.section.Address <= address
+                && size <= candidate.section.Size
+                && address - candidate.section.Address <= candidate.section.Size - size) == 1;
+}
