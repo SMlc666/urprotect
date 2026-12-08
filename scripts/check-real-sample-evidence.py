@@ -154,7 +154,7 @@ NODEJS_BIONIC_CANDIDATE_FAILURE = {
     "diagnostic": {
         "code": "UnwindMetadataMalformed",
         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-        "offset": 19702912,
+        "offset": 20016920,
     },
 }
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({

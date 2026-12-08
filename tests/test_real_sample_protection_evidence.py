@@ -663,6 +663,7 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
 
     def test_bionic_candidate_failure_binds_the_reviewed_lock_loader_and_exact_producer_offset(self) -> None:
         record = end_to_end_record("no-candidate")
+        record["firstFailure"]["replay"]["exitStatus"] = 4
         lock_path = ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
         lock_sha256 = hashlib.sha256(lock_path.read_bytes()).hexdigest()
         record.update({
@@ -681,7 +682,7 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
                 "diagnostic": {
                     "code": "UnwindMetadataMalformed",
                     "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                    "offset": 19702912,
+                    "offset": 20016920,
                 },
             },
         })
@@ -694,6 +695,12 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
                 "diagnostic": record["firstFailure"]["diagnostic"],
             },
         }
+
+        self.assertEqual("CandidateUnavailable", record["firstFailure"]["diagnostic"]["code"])
+        self.assertEqual(4, record["firstFailure"]["replay"]["exitStatus"])
+        self.assertEqual("5" * 64, record["firstFailure"]["replay"]["stderrSha256"])
+        self.assertFalse(function["candidateGenerated"])
+        self.assertIsNone(record.get("candidateSha256"))
 
         errors = GATE.check_real_sample_protection_end_to_end(
             record,
@@ -711,9 +718,9 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         record["producerOutcome"] = {
             "classification": "InvalidInput",
             "diagnostic": {
-                "code": "DifferentFailure",
-                "message": "A different sanitized producer failure.",
-                "offset": 7,
+                "code": "UnwindMetadataMalformed",
+                "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
+                "offset": 19702912,
             },
         }
         errors = GATE.check_real_sample_protection_end_to_end(

@@ -832,7 +832,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     }],
                 }), encoding="utf-8")
                 stdout_path.write_bytes(noisy_producer_stdout)
-                stderr_path.write_bytes(b"")
+                stderr_path.write_bytes(b"The .eh_frame_hdr contains bytes outside its declared FDE table.\n")
                 return 4
 
             arguments = argparse.Namespace(
@@ -871,6 +871,14 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 result["endToEnd"]["producerOutcome"],
             )
             self.assertEqual("failed", result["endToEnd"]["stages"][1]["status"])
+            self.assertFalse(result["function"]["candidateGenerated"])
+            self.assertIsNone(result.get("candidateSha256"))
+            self.assertEqual("CandidateUnavailable", result["endToEnd"]["firstFailure"]["diagnostic"]["code"])
+            self.assertEqual(4, result["endToEnd"]["firstFailure"]["replay"]["exitStatus"])
+            self.assertEqual(
+                hashlib.sha256(b"The .eh_frame_hdr contains bytes outside its declared FDE table.\n").hexdigest(),
+                result["endToEnd"]["firstFailure"]["replay"]["stderrSha256"],
+            )
             self.assertTrue(all(stage["status"] == "not-run" for stage in result["endToEnd"]["stages"][2:]))
             self.assertEqual(1, process.call_count)
             self.assertIn("--function-id", process.call_args.args[0])

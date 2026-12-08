@@ -77,7 +77,7 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
             {
                 "code": "UnwindMetadataMalformed",
                 "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                "offset": 19702912,
+                "offset": 20016920,
             }
             if runtime == "bionic"
             else {
