@@ -16,10 +16,13 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 from urllib.parse import urlsplit
 
-LOCK_SCHEMA_VERSION = 1
+LOCK_SCHEMA_VERSION = 2
 RUNTIME = "bionic"
 LOADER = "/system/bin/linker64"
 PACKAGE_REPOSITORY = "https://packages-cf.termux.dev/apt/termux-main"
+PACKAGE_INDEX_URL = "https://mirror.iscas.ac.cn/termux/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz"
+PACKAGE_INDEX_SHA256 = "0ec4e20104bdf9b54ae413c7a609acf4de10c30d3f08a9d183fe2ba1ac77bde3"
+PACKAGE_INDEX_SIZE_BYTES = 737617
 IMAGE_REF = "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4"
 IMAGE_ID = "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
 CANDIDATE_ARTIFACT_SHA256 = "ccd8022aef3671e4d0f33d9756adfbabd12bb057b1735732246887a155562f53"
@@ -55,18 +58,28 @@ RELATION_TERM_RE = re.compile(
 # cross-file lock digest in runtime-closures.json.
 EXPECTED_PACKAGES: dict[str, dict[str, Any]] = {
     "c-ares": {
-        "version": "1.34.8",
+        "version": "1.34.9",
         "architecture": "aarch64",
-        "filename": "pool/main/c/c-ares/c-ares_1.34.8_aarch64.deb",
-        "localFilename": "c-ares_1.34.8_aarch64.deb",
-        "url": PACKAGE_REPOSITORY + "/pool/main/c/c-ares/c-ares_1.34.8_aarch64.deb",
-        "sizeBytes": 194924,
-        "sha256": "7681fc23e822d7988ba8b2adf3468f93ae68f724dda365cff1385096a9fa87e6",
+        "filename": "pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb",
+        "localFilename": "c-ares_1.34.9_aarch64.deb",
+        "url": PACKAGE_REPOSITORY + "/pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb",
+        "sizeBytes": 200208,
+        "sha256": "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c",
         "dependencies": {
             "Breaks": "c-ares-dev",
             "Depends": "resolv-conf",
             "Replaces": "c-ares-dev",
         },
+    },
+    "libc++": {
+        "version": "30",
+        "architecture": "aarch64",
+        "filename": "pool/main/libc/libc++/libc++_30_aarch64.deb",
+        "localFilename": "libc++_30_aarch64.deb",
+        "url": PACKAGE_REPOSITORY + "/pool/main/libc/libc++/libc++_30_aarch64.deb",
+        "sizeBytes": 341604,
+        "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
+        "dependencies": {},
     },
     "libicu": {
         "version": "79.1",
@@ -83,13 +96,13 @@ EXPECTED_PACKAGES: dict[str, dict[str, Any]] = {
         },
     },
     "libsqlite": {
-        "version": "3.53.4",
+        "version": "3.54.1-2",
         "architecture": "aarch64",
-        "filename": "pool/main/libs/libsqlite/libsqlite_3.53.4_aarch64.deb",
-        "localFilename": "libsqlite_3.53.4_aarch64.deb",
-        "url": PACKAGE_REPOSITORY + "/pool/main/libs/libsqlite/libsqlite_3.53.4_aarch64.deb",
-        "sizeBytes": 759764,
-        "sha256": "0e909ce0d50fe123305446cd22e0c5edf535d40344b9b065fbdcdee52f53198d",
+        "filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
+        "localFilename": "libsqlite_3.54.1-2_aarch64.deb",
+        "url": PACKAGE_REPOSITORY + "/pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
+        "sizeBytes": 679588,
+        "sha256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c",
         "dependencies": {
             "Breaks": "libsqlite-dev",
             "Depends": "zlib",
@@ -114,19 +127,66 @@ EXPECTED_PACKAGES: dict[str, dict[str, Any]] = {
         },
     },
     "npm": {
-        "version": "11.20.0",
+        "version": "12.2.3",
         "architecture": "all",
-        "filename": "pool/main/n/npm/npm_11.20.0_all.deb",
-        "localFilename": "npm_11.20.0_all.deb",
-        "url": PACKAGE_REPOSITORY + "/pool/main/n/npm/npm_11.20.0_all.deb",
-        "sizeBytes": 2025572,
-        "sha256": "a2775653a0626749138ccd6e37a7b63239f36a9e3c62a9e6740818ca4b2d088b",
+        "filename": "pool/main/n/npm/npm_12.2.3_all.deb",
+        "localFilename": "npm_12.2.3_all.deb",
+        "url": PACKAGE_REPOSITORY + "/pool/main/n/npm/npm_12.2.3_all.deb",
+        "sizeBytes": 2072908,
+        "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17",
         "dependencies": {
             "Conflicts": "nodejs (<= 25.3.0), nodejs-lts (<= 24.13.0)",
             "Depends": "nodejs | nodejs-lts",
         },
     },
 }
+
+EXPECTED_BASE_PACKAGE_OVERRIDES = [
+    {
+        "package": "libc++",
+        "baseVersion": "29",
+        "lockedVersion": "30",
+        "soname": "libc++_shared.so",
+        "requiredSymbol": "_ZNSt6__ndk113__hash_memoryEPKvm",
+        "evidence": "run-48059085142-linker-diagnostic-and-libc++-30-dynsym-export",
+    }
+]
+
+EXPECTED_LOADER_DEPENDENCY_CLOSURE = {
+    "sourceArtifactSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+    "directNeeded": [
+        {"soname": "libz.so.1", "provider": {"kind": "base-package", "name": "zlib", "version": "1.3.2"}},
+        {"soname": "libcares.so", "provider": {"kind": "locked-package", "name": "c-ares", "version": "1.34.9"}},
+        {"soname": "libsqlite3.so", "provider": {"kind": "locked-package", "name": "libsqlite", "version": "3.54.1-2"}},
+        {"soname": "libffi.so", "provider": {"kind": "base-package", "name": "libffi", "version": "3.8.0"}},
+        {"soname": "libcrypto.so.3", "provider": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"}},
+        {"soname": "libssl.so.3", "provider": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"}},
+        {"soname": "libicui18n.so.79", "provider": {"kind": "locked-package", "name": "libicu", "version": "79.1"}},
+        {"soname": "libicuuc.so.79", "provider": {"kind": "locked-package", "name": "libicu", "version": "79.1"}},
+        {"soname": "libc.so", "provider": {"kind": "base-image", "imageId": IMAGE_ID}},
+        {"soname": "libm.so", "provider": {"kind": "base-image", "imageId": IMAGE_ID}},
+        {"soname": "libdl.so", "provider": {"kind": "base-image", "imageId": IMAGE_ID}},
+        {"soname": "libc++_shared.so", "provider": {"kind": "locked-package", "name": "libc++", "version": "30"}},
+    ],
+    "versionNeeds": [
+        {"file": "libffi.so", "versions": ["LIBFFI_BASE_8.0", "LIBFFI_CLOSURE_8.0"]},
+        {"file": "libcrypto.so.3", "versions": ["OPENSSL_3.0.0", "OPENSSL_3.2.0", "OPENSSL_3.4.0", "OPENSSL_3.5.0"]},
+        {"file": "libssl.so.3", "versions": ["OPENSSL_3.0.0", "OPENSSL_3.2.0"]},
+        {"file": "libc.so", "versions": ["LIBC", "LIBC_N"]},
+        {"file": "libm.so", "versions": ["LIBC"]},
+        {"file": "libdl.so", "versions": ["LIBC"]},
+    ],
+}
+
+_DYNAMIC_SECTION_RE = re.compile(r"^\s*Dynamic section at .+ contains \d+ entries:\s*$")
+_NEEDED_LINE_RE = re.compile(
+    r"^\s*0x[0-9a-fA-F]+\s+\(NEEDED\)\s+Shared library: \[([^\]\x00]+)\]\s*$"
+)
+_VERSION_NEEDS_HEADER_RE = re.compile(
+    r"^Version needs section '\.gnu\.version_r' contains (\d+) entries:\s*$"
+)
+_VERSION_NEED_FILE_RE = re.compile(r"^\s*\S+\s+Version:\s+\d+\s+File:\s+(\S+)\s+Cnt:\s+(\d+)\s*$")
+_VERSION_NEED_NAME_RE = re.compile(r"^\s*\S+\s+Name:\s+(\S+)\s+Flags:.*\s+Version:\s+\d+\s*$")
 
 
 class LockValidationError(ValueError):
@@ -168,6 +228,150 @@ def canonical_inventory_bytes(packages: Sequence[Mapping[str, Any]]) -> bytes:
 
 def inventory_sha256(packages: Sequence[Mapping[str, Any]]) -> str:
     return _sha256(canonical_inventory_bytes(packages))
+
+
+def _parse_dynamic_needed(text: str) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    if not isinstance(text, str) or not text:
+        return [], ["readelf dynamic-section output is empty"]
+    sections = [line for line in text.splitlines() if _DYNAMIC_SECTION_RE.fullmatch(line)]
+    if len(sections) != 1:
+        errors.append("readelf dynamic output must contain exactly one dynamic section")
+    needed: list[str] = []
+    for line in text.splitlines():
+        if "(NEEDED)" not in line:
+            continue
+        match = _NEEDED_LINE_RE.fullmatch(line)
+        if match is None:
+            errors.append("readelf dynamic output contains a malformed DT_NEEDED entry")
+            continue
+        soname = match.group(1)
+        if not soname or "/" in soname or any(character.isspace() for character in soname):
+            errors.append("readelf dynamic output contains an unsafe DT_NEEDED SONAME")
+            continue
+        if soname in needed:
+            errors.append(f"readelf dynamic output duplicates DT_NEEDED SONAME {soname}")
+        else:
+            needed.append(soname)
+    if not needed:
+        errors.append("readelf dynamic output contains no DT_NEEDED entries")
+    return needed, errors
+
+
+def _parse_version_needs(text: str) -> tuple[list[dict[str, Any]], list[str]]:
+    errors: list[str] = []
+    if not isinstance(text, str) or not text:
+        return [], ["readelf version-info output is empty"]
+    headers = [
+        int(match.group(1))
+        for line in text.splitlines()
+        if (match := _VERSION_NEEDS_HEADER_RE.fullmatch(line)) is not None
+    ]
+    if len(headers) != 1:
+        return [], ["readelf version-info output must contain exactly one GNU version-needs section"]
+
+    rows: list[dict[str, Any]] = []
+    current_file: str | None = None
+    current_expected_count = 0
+    current_versions: list[str] = []
+
+    def finish_current() -> None:
+        nonlocal current_file, current_expected_count, current_versions
+        if current_file is None:
+            return
+        if len(current_versions) != current_expected_count:
+            errors.append(
+                f"readelf version-needs entry for {current_file} declares "
+                f"{current_expected_count} names but retains {len(current_versions)}"
+            )
+        if len(set(current_versions)) != len(current_versions):
+            errors.append(f"readelf version-needs entry for {current_file} duplicates a version name")
+        rows.append({"file": current_file, "versions": current_versions})
+        current_file = None
+        current_expected_count = 0
+        current_versions = []
+
+    for line in text.splitlines():
+        file_match = _VERSION_NEED_FILE_RE.fullmatch(line)
+        if file_match is not None:
+            finish_current()
+            current_file = file_match.group(1)
+            current_expected_count = int(file_match.group(2))
+            if not current_file or "/" in current_file or any(character.isspace() for character in current_file):
+                errors.append("readelf version-needs output contains an unsafe library name")
+            continue
+        if "File:" in line:
+            errors.append("readelf version-needs output contains a malformed File entry")
+            continue
+        if "Name:" in line:
+            name_match = _VERSION_NEED_NAME_RE.fullmatch(line)
+            if name_match is None or current_file is None:
+                errors.append("readelf version-needs output contains an unassociated or malformed Name entry")
+                continue
+            current_versions.append(name_match.group(1))
+
+    finish_current()
+    if len(rows) != headers[0]:
+        errors.append(
+            f"readelf version-needs section declares {headers[0]} entries but retains {len(rows)}"
+        )
+    if len({row["file"] for row in rows}) != len(rows):
+        errors.append("readelf version-needs output duplicates a library entry")
+    return rows, errors
+
+
+def validate_elf_dependency_texts(
+    dynamic_text: str,
+    version_needs_text: str,
+    lock_document: Any,
+) -> list[str]:
+    """Check real readelf output against the exact reviewed Node.js closure."""
+    errors: list[str] = []
+    closure = lock_document.get("loaderDependencyClosure") if isinstance(lock_document, Mapping) else None
+    if not isinstance(closure, Mapping):
+        return ["bionic Node.js lock is missing loaderDependencyClosure"]
+    expected_rows = closure.get("directNeeded")
+    if not isinstance(expected_rows, list):
+        return ["loaderDependencyClosure directNeeded must be an array"]
+    provider_by_soname: dict[str, Any] = {}
+    for index, row in enumerate(expected_rows):
+        if not isinstance(row, Mapping) or not isinstance(row.get("soname"), str):
+            errors.append(f"loaderDependencyClosure directNeeded row {index} is malformed")
+            continue
+        soname = row["soname"]
+        if soname in provider_by_soname:
+            errors.append(f"loaderDependencyClosure duplicates SONAME {soname}")
+        provider_by_soname[soname] = row.get("provider")
+
+    actual_needed, parse_errors = _parse_dynamic_needed(dynamic_text)
+    errors.extend(parse_errors)
+    for soname in actual_needed:
+        provider = provider_by_soname.get(soname)
+        if provider is None:
+            errors.append(f"direct dependency SONAME {soname} has no locked provider in the runtime closure")
+    actual_set = set(actual_needed)
+    expected_set = set(provider_by_soname)
+    if actual_set != expected_set:
+        missing = sorted(expected_set - actual_set)
+        unreviewed = sorted(actual_set - expected_set)
+        errors.append(
+            "Node.js ELF DT_NEEDED set differs from the reviewed loader closure "
+            f"(missing={missing}, unreviewed={unreviewed})"
+        )
+
+    actual_version_needs, version_errors = _parse_version_needs(version_needs_text)
+    errors.extend(version_errors)
+    expected_version_needs = closure.get("versionNeeds")
+    if not isinstance(expected_version_needs, list):
+        errors.append("loaderDependencyClosure versionNeeds must be an array")
+    elif actual_version_needs != expected_version_needs:
+        errors.append("Node.js ELF GNU version needs differ from the reviewed loader closure")
+    needed_set = set(actual_needed)
+    for row in actual_version_needs:
+        library = row.get("file") if isinstance(row, Mapping) else None
+        if library not in needed_set:
+            errors.append(f"version needs for {library!r} do not name a direct DT_NEEDED dependency")
+    return errors
 
 
 def _is_clean_https_url(value: Any) -> bool:
@@ -260,7 +464,7 @@ def validate_lock_document(
     if not isinstance(document, Mapping):
         return ["bionic Node.js runtime lock must be a JSON object"]
 
-    _error_if(document.get("schemaVersion") != LOCK_SCHEMA_VERSION, errors, "bionic Node.js runtime lock schemaVersion must be 1")
+    _error_if(document.get("schemaVersion") != LOCK_SCHEMA_VERSION, errors, "bionic Node.js runtime lock schemaVersion must be 2")
     _error_if(document.get("status") != "reviewed-runtime-lock", errors, "bionic Node.js runtime lock status must be reviewed-runtime-lock")
     _error_if(document.get("evidenceClass") != "runtime-lock-metadata-only", errors, "bionic Node.js runtime lock evidenceClass must remain metadata-only")
     _error_if(document.get("runtime") != RUNTIME, errors, "bionic Node.js runtime lock runtime must be bionic")
@@ -324,6 +528,12 @@ def validate_lock_document(
     for field, expected in (("loader", LOADER), ("packageRepository", PACKAGE_REPOSITORY)):
         if document.get(field) != expected:
             errors.append(f"bionic Node.js runtime lock {field} does not match the reviewed value")
+    if document.get("packageIndex") != {
+        "url": PACKAGE_INDEX_URL,
+        "sha256": PACKAGE_INDEX_SHA256,
+        "sizeBytes": PACKAGE_INDEX_SIZE_BYTES,
+    }:
+        errors.append("packageIndex must bind the exact Termux mirror Packages.gz used for refreshed pins")
     if expected_lock_sha256 is not None and expected_lock_sha256 != "":
         if not SHA256_RE.fullmatch(expected_lock_sha256) or expected_lock_sha256 == "0" * 64:
             errors.append("runtime closure bionic Node.js lock digest is malformed")
@@ -393,7 +603,7 @@ def validate_lock_document(
         if len(records) != len(raw_records):
             errors.append("bionic Node.js runtime lock packages must contain only objects")
         if len(records) != len(EXPECTED_PACKAGES):
-            errors.append("bionic Node.js runtime lock must contain exactly the five reviewed archive rows")
+            errors.append("bionic Node.js runtime lock must contain exactly the six reviewed archive rows")
 
     record_by_name: dict[str, Mapping[str, Any]] = {}
     for index, record in enumerate(records):
@@ -439,7 +649,45 @@ def validate_lock_document(
                 errors.extend(relation_errors)
 
     if set(record_by_name) != set(EXPECTED_PACKAGES):
-        errors.append("bionic Node.js runtime lock package names do not match the reviewed five-package set")
+        errors.append("bionic Node.js runtime lock package names do not match the reviewed six-package set")
+
+    base_versions = {
+        str(package.get("name")): str(package.get("version"))
+        for package in inventory_packages
+        if isinstance(package.get("name"), str) and isinstance(package.get("version"), str)
+    }
+    overrides = document.get("basePackageOverrides")
+    if overrides != EXPECTED_BASE_PACKAGE_OVERRIDES:
+        errors.append("basePackageOverrides must retain the exact reviewed libc++ 29 to 30 symbol override")
+    for override in EXPECTED_BASE_PACKAGE_OVERRIDES:
+        package_name = override["package"]
+        if base_versions.get(package_name) != override["baseVersion"]:
+            errors.append(f"basePackageOverrides {package_name} baseVersion does not match the pinned image inventory")
+        archive_record = record_by_name.get(package_name)
+        if archive_record is None or archive_record.get("version") != override["lockedVersion"]:
+            errors.append(f"basePackageOverrides {package_name} lockedVersion does not match its archive row")
+
+    loader_closure = document.get("loaderDependencyClosure")
+    if loader_closure != EXPECTED_LOADER_DEPENDENCY_CLOSURE:
+        errors.append("loaderDependencyClosure must retain the exact Node.js DT_NEEDED and version-needs inventory")
+    for row in EXPECTED_LOADER_DEPENDENCY_CLOSURE["directNeeded"]:
+        provider = row["provider"]
+        if provider["kind"] == "base-package":
+            if base_versions.get(provider["name"]) != provider["version"]:
+                errors.append(
+                    f"loaderDependencyClosure {row['soname']} provider does not match the pinned base package inventory"
+                )
+        elif provider["kind"] == "locked-package":
+            record = record_by_name.get(provider["name"])
+            if record is None or record.get("version") != provider["version"]:
+                errors.append(
+                    f"loaderDependencyClosure {row['soname']} provider does not match a locked package archive"
+                )
+        elif provider["kind"] == "base-image":
+            if not isinstance(image, Mapping) or image.get("id") != provider["imageId"]:
+                errors.append(f"loaderDependencyClosure {row['soname']} provider does not match the pinned base image")
+        else:
+            errors.append(f"loaderDependencyClosure {row['soname']} has an unsupported provider kind")
 
     # Resolve only Depends/Pre-Depends.  Versioned dependency clauses are
     # intentionally a hard boundary because this lock does not embed a Debian

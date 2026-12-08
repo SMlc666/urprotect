@@ -29,7 +29,7 @@
       "resolver": "termux-container-v1",
       "execution": "locked-native-arm64-termux-container",
       "nodejsLock": "bionic-node-runtime-lock.json",
-      "nodejsLockSha256": "c032329bfd35e6f145899b1492a4b40ba01b33f9762901caa0decb434a67b3f3",
+      "nodejsLockSha256": "caa19925c71504f1f70f3dd1c3277b95732c92d12324ff10ebef3a266b2ddad8",
       "packageRepository": "https://packages-cf.termux.dev/apt/termux-main",
       "image": "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4",
       "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
@@ -401,7 +401,7 @@
         "expectedStatus": 0,
         "invocation": "declared-artifact-version",
         "mode": "runtime-closure",
-        "reason": "Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
+        "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
         "reviewStatus": "pending-hosted-rerun"
       },
       "outerWrapper": {
@@ -413,7 +413,7 @@
         "expectedResult": "accepted-and-runs",
         "expectedStatus": 0,
         "mode": "outer-path-preserving",
-        "reason": "Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
+        "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
         "reviewStatus": "pending-hosted-rerun"
       }
     },

@@ -2753,7 +2753,7 @@
             "applicable": true,
             "required": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
+            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
             "mode": "runtime-closure",
             "invocation": "declared-artifact-version",
             "expectedStatus": 0,
@@ -2762,7 +2762,7 @@
           "outerWrapper": {
             "applicable": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. Run 48051287790 observed runtime-failure: the Bionic linker reports libicui18n.so.79 not found while the closure still pinned libicu 78.3. The lock now pins the exact libicu 79.1 archive; a native hosted rerun must establish accepted-and-runs.",
+            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
             "mode": "outer-path-preserving",
             "compare": [
               "status",
@@ -2819,14 +2819,36 @@
           "static": "validated-hosted",
           "baseline": "runtime-failure",
           "outerWrapper": "runtime-failure",
-          "note": "The prior Bionic baseline and outer-wrapper observations used the removed 26.4.0-1 archive and do not establish outcomes for this binary.",
-          "hostedRunId": 48051287790,
-          "runtimeFailureDiagnostic": "CANNOT LINK EXECUTABLE: library \"libicui18n.so.79\" not found",
+          "note": "Run 48051287790 exposed the stale ICU 78.3 pin; after the ICU 79.1 correction, run 48059085142 advanced to a missing C++ runtime symbol. The refreshed pins below address the unavailable c-ares, libsqlite, and npm archives plus the libc++ symbol mismatch; hosted runtime acceptance remains pending.",
+          "hostedRunId": 48059085142,
+          "runtimeFailureDiagnostic": "CANNOT LINK EXECUTABLE: cannot locate symbol \"_ZNSt6__ndk113__hash_memoryEPKvm\"",
           "closureRefresh": {
-            "package": "libicu",
-            "fromVersion": "78.3",
-            "toVersion": "79.1",
-            "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+            "packages": [
+              {
+                "package": "libc++",
+                "fromVersion": "29",
+                "toVersion": "30",
+                "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"
+              },
+              {
+                "package": "c-ares",
+                "fromVersion": "1.34.8",
+                "toVersion": "1.34.9",
+                "sha256": "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"
+              },
+              {
+                "package": "libsqlite",
+                "fromVersion": "3.53.4",
+                "toVersion": "3.54.1-2",
+                "sha256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c"
+              },
+              {
+                "package": "npm",
+                "fromVersion": "11.20.0",
+                "toVersion": "12.2.3",
+                "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17"
+              }
+            ],
             "status": "pending-hosted-rerun"
           }
         }
