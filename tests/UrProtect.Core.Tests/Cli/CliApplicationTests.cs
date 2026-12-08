@@ -635,15 +635,25 @@ public sealed class CliApplicationTests
                 "--provider-soname", "liburprotect-jump-table-provider.so.1",
                 "--provider-build-id", "99ed42afaf9f2a6b87adebeffecb0ad95d4b5f66",
                 "--provider-sha256", Convert.ToHexString(SHA256.HashData(provider)).ToLowerInvariant(),
+                "--json", "-",
             },
             rehydrateStdout,
             rehydrateStderr);
         Assert.True(
             rehydrate == (int)ProductExitCode.Success,
             $"Unexpected rehydration CLI failure ({rehydrate}). stdout: {rehydrateStdout} stderr: {rehydrateStderr}");
+        Assert.Empty(rehydrateStderr.ToString());
         Assert.True(File.Exists(nativeImagePath));
         Assert.True(File.Exists(nativeRolePath));
         Assert.True(File.Exists(recordPath));
+        using (var commandReport = JsonDocument.Parse(rehydrateStdout.ToString()))
+        using (var retainedRecord = JsonDocument.Parse(File.ReadAllText(recordPath)))
+        {
+            var commandRecord = commandReport.RootElement.GetProperty("record");
+            var retained = retainedRecord.RootElement;
+            Assert.Equal(4, retained.GetProperty("layoutEvidence").GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(JsonSerializer.Serialize(retained), JsonSerializer.Serialize(commandRecord));
+        }
 
         using var invalidStdout = new StringWriter();
         using var invalidStderr = new StringWriter();

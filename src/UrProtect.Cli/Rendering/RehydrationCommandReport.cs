@@ -9,7 +9,7 @@ public sealed record RehydrationCommandReport(
     int SchemaVersion,
     string ToolVersion,
     bool Success,
-    RehydrationRecord? Record,
+    JsonElement? Record,
     NativeImageDescriptor? NativeImage,
     IReadOnlyList<ProductDiagnosticReport> Diagnostics)
 {

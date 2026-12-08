@@ -179,6 +179,23 @@ public static class RehydrationPublisher
         return result.Published;
     }
 
+    /// <summary>
+    /// Builds the CLI report's record from the exact serializer projection used
+    /// for the retained rehydration record, including bounded schema-v4 layout
+    /// summaries.
+    /// </summary>
+    public static JsonElement CreateRecordJsonProjection(RehydrationRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        using var document = JsonDocument.Parse(Serialize(record));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("The serialized rehydration record must be a JSON object.");
+        }
+
+        return document.RootElement.Clone();
+    }
+
     private static RehydrationPublicationResult WriteFailureRecord(
         RehydrationRecord record,
         string recordPath,

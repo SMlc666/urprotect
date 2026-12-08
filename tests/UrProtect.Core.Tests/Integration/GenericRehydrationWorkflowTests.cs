@@ -371,6 +371,8 @@ public sealed class GenericRehydrationTests
         var recordBytes = File.ReadAllBytes(directory.Path("rehydration.json"));
         Assert.True(recordBytes.Length < 1024 * 1024);
         using var document = JsonDocument.Parse(recordBytes);
+        var reportProjection = RehydrationPublisher.CreateRecordJsonProjection(expandedResult.Record);
+        Assert.Equal(JsonSerializer.Serialize(document.RootElement), JsonSerializer.Serialize(reportProjection));
         var layout = document.RootElement.GetProperty("layoutEvidence");
         Assert.Equal(4, layout.GetProperty("schemaVersion").GetInt32());
         var edit = Assert.Single(layout.GetProperty("unwindEdits").EnumerateArray());
