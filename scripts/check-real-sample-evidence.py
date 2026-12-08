@@ -133,6 +133,8 @@ PROTECTION_COUNT_FIELDS = (
 PROTECTION_ADDRESS = re.compile(r"^0x[0-9a-fA-F]+$")
 PROTECTION_DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 REAL_SAMPLE_SAFE_DIAGNOSTIC = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
+CHECKER_SUPERVISOR_FAILURE_STATUSES = frozenset({124, 125, 127})
+INDEPENDENT_CHECKER_UNAVAILABLE_CODE = "IndependentCheckerUnavailable"
 REAL_SAMPLE_PRODUCER_CLASSIFICATIONS = frozenset({
     "Unknown",
     "InvalidInput",
@@ -154,7 +156,7 @@ NODEJS_BIONIC_CANDIDATE_FAILURE = {
     "diagnostic": {
         "code": "UnwindMetadataMalformed",
         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-        "offset": 19702912,
+        "offset": 20016920,
     },
 }
 REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
@@ -164,6 +166,7 @@ REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
     "real-sample.baseline-isolation",
     "real-sample.native-image-handoff",
     "real-sample.source-byte-checker",
+    "real-sample.independent-evidence-checker",
 })
 REAL_SAMPLE_E2E_STAGES = (
     "original-input",
@@ -172,6 +175,7 @@ REAL_SAMPLE_E2E_STAGES = (
     "rehydrated-native-image",
     "baseline-target-behavior",
     "byte-dependent-source-checks",
+    "independent-retained-evidence-checks",
 )
 REAL_SAMPLE_E2E_SOURCE_CHECKS = (
     "source-symbol-identity",
@@ -234,6 +238,112 @@ def _protection_failure(value: Any, label: str, expected_stage: str | None = Non
     ):
         errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
     return value, errors
+
+
+def check_independent_evidence_stage(
+    stage: Any,
+    first_failure: Any,
+    label: str = "independent retained-evidence checks",
+) -> list[str]:
+    """Validate checker outcomes and bind any rejection reason to firstFailure."""
+    errors: list[str] = []
+    if not isinstance(stage, dict):
+        return [f"{label} stage must be an object"]
+    if stage.get("name") != "independent-retained-evidence-checks":
+        errors.append(f"{label} stage identity is unsupported")
+    stage_status = stage.get("status")
+    if stage_status not in {"passed", "failed", "environment-unavailable"}:
+        errors.append(f"{label} stage status is unsupported")
+    checks = stage.get("checks")
+    if not isinstance(checks, list) or len(checks) != 2:
+        return errors + [f"{label} must retain both independent checker outcomes"]
+
+    expected_ids = ("protected-image-evidence", "rehydration-evidence")
+    failed_diagnostics: list[dict[str, str]] = []
+    unavailable_checks: list[dict[str, Any]] = []
+    for check, expected_id in zip(checks, expected_ids, strict=True):
+        if not isinstance(check, dict) or check.get("id") != expected_id:
+            errors.append(f"{label} checker order or identity is unsupported")
+            continue
+        check_status = check.get("status")
+        if check_status not in {"passed", "failed", "unavailable"}:
+            errors.append(f"{label} {expected_id} status is unsupported")
+            continue
+        diagnostic = check.get("diagnostic")
+        if check_status == "passed":
+            if set(check) != {"id", "status"}:
+                errors.append(f"{label} passing {expected_id} contains rejection details")
+            continue
+        if check_status == "unavailable":
+            if set(check) != {"id", "status", "supervisorStatus", "diagnostic"}:
+                errors.append(f"{label} unavailable {expected_id} must retain its supervisor status and diagnostic")
+                continue
+            supervisor_status = check.get("supervisorStatus")
+            if (
+                not isinstance(supervisor_status, int)
+                or isinstance(supervisor_status, bool)
+                or supervisor_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES
+            ):
+                errors.append(f"{label} unavailable {expected_id} has an unsupported supervisor status")
+            if (
+                not isinstance(diagnostic, dict)
+                or set(diagnostic) != {"code", "message"}
+                or diagnostic.get("code") != INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+                or not isinstance(diagnostic.get("message"), str)
+                or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(diagnostic.get("message", ""))
+            ):
+                errors.append(f"{label} unavailable {expected_id} diagnostic is malformed")
+            else:
+                unavailable_checks.append(check)
+            continue
+        if set(check) != {"id", "status", "diagnostic"}:
+            errors.append(f"{label} failing {expected_id} must retain a diagnostic")
+            continue
+        if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+            errors.append(f"{label} failing {expected_id} diagnostic is malformed")
+            continue
+        code = diagnostic.get("code")
+        message = diagnostic.get("message")
+        if not isinstance(code, str) or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(code):
+            errors.append(f"{label} failing {expected_id} code is invalid")
+        if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+            errors.append(f"{label} failing {expected_id} message is not sanitized")
+        else:
+            failed_diagnostics.append(diagnostic)
+
+    if stage_status == "failed":
+        if not failed_diagnostics:
+            errors.append(f"{label} failed without a failed checker diagnostic")
+        if (
+            not isinstance(first_failure, dict)
+            or first_failure.get("stage") != "independent-retained-evidence-checks"
+            or first_failure.get("diagnostic") != (failed_diagnostics[0] if failed_diagnostics else None)
+        ):
+            errors.append(f"{label} rejection reason does not match its first failed checker")
+    elif stage_status == "environment-unavailable":
+        if failed_diagnostics:
+            errors.append(f"{label} is unavailable while a checker recorded a completed rejection")
+        if not unavailable_checks:
+            errors.append(f"{label} is unavailable without a bounded checker supervisor failure")
+        first_unavailable = unavailable_checks[0] if unavailable_checks else None
+        if (
+            not isinstance(first_failure, dict)
+            or first_failure.get("stage") != "independent-retained-evidence-checks"
+            or first_failure.get("diagnostic") != (
+                first_unavailable.get("diagnostic") if first_unavailable is not None else None
+            )
+            or not isinstance(first_failure.get("replay"), dict)
+            or first_failure["replay"].get("exitStatus") != (
+                first_unavailable.get("supervisorStatus") if first_unavailable is not None else None
+            )
+        ):
+            errors.append(f"{label} unavailable reason does not match its first bounded checker failure")
+    else:
+        if failed_diagnostics or unavailable_checks:
+            errors.append(f"{label} passed while a checker did not pass")
+        if isinstance(first_failure, dict) and first_failure.get("stage") == "independent-retained-evidence-checks":
+            errors.append(f"{label} passed while firstFailure names the checker stage")
+    return errors
 
 
 def _check_real_sample_replay(value: Any, label: str) -> list[str]:
@@ -409,6 +519,16 @@ def check_real_sample_protection_end_to_end(
                     or function_failure.get("diagnostic") != diagnostic
                 ):
                     errors.append(f"{label} first-failure diagnostic differs from the function outcome")
+
+    independent_checks_stage = stage_values.get("independent-retained-evidence-checks", {})
+    if independent_checks_stage.get("status") in {"passed", "failed", "environment-unavailable"}:
+        errors.extend(check_independent_evidence_stage(
+            independent_checks_stage,
+            failure if isinstance(failure, dict) else None,
+            label,
+        ))
+    elif "checks" in independent_checks_stage:
+        errors.append(f"{label} unrun independent checker stage contains outcomes")
 
     producer_outcome = value.get("producerOutcome")
     requires_producer_outcome = status == "rejected" and first_failure_stage == "candidate"
@@ -981,6 +1101,20 @@ def check_function_protection_report(
         elif validation_status == "passed":
             if first_failure is not None:
                 errors.append(f"{label} passed validation but retains a first failure")
+        elif validation_status == "not-run":
+            _, failure_errors = _protection_failure(
+                first_failure,
+                f"{label}.firstFailure",
+                "independent-validation-unavailable",
+            )
+            errors.extend(failure_errors)
+            if (
+                function.get("rejected") is not False
+                or not isinstance(first_failure, dict)
+                or not isinstance(first_failure.get("diagnostic"), dict)
+                or first_failure["diagnostic"].get("code") != INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+            ):
+                errors.append(f"{label} unvalidated candidate lacks a bounded checker-unavailable outcome")
         else:
             errors.append(f"{label} candidate outcome is non-terminal")
 

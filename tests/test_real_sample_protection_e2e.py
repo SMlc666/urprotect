@@ -22,6 +22,12 @@ SPEC = importlib.util.spec_from_file_location("real_sample_protection_e2e", RUNN
 assert SPEC is not None and SPEC.loader is not None
 E2E = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(E2E)
+GATE_SPEC = importlib.util.spec_from_file_location(
+    "real_sample_evidence_gate", ROOT / "scripts/check-real-sample-evidence.py"
+)
+assert GATE_SPEC is not None and GATE_SPEC.loader is not None
+GATE = importlib.util.module_from_spec(GATE_SPEC)
+GATE_SPEC.loader.exec_module(GATE)
 
 IDENTITY = {
     "table": "dynsym",
@@ -34,12 +40,12 @@ SOURCE_SHA256 = "a" * 64
 CANDIDATE_SHA256 = "b" * 64
 NODEJS_IDENTITY = {
     "table": "dynsym",
-    "index": 20826,
+    "index": 6681,
     "name": "main",
-    "address": "0x240ef80",
+    "address": "0x249a278",
     "size": 8,
 }
-NODEJS_SOURCE_SHA256 = "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6"
+NODEJS_SOURCE_SHA256 = "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37"
 
 
 def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
@@ -51,6 +57,43 @@ def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
 
 
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_checker_supervision_failures_are_bounded_unavailable_outcomes(self) -> None:
+        for supervisor_status in (124, 125, 127):
+            with self.subTest(supervisor_status=supervisor_status):
+                replay = E2E.make_replay_record(
+                    "real-sample.independent-evidence-checker",
+                    ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+                    supervisor_status,
+                    hashlib.sha256(b"").hexdigest(),
+                    hashlib.sha256(b"bounded supervisor failure").hexdigest(),
+                )
+                stage, failure = E2E.project_independent_checker_outcome(
+                    protected_status=supervisor_status,
+                    rehydration_status=0,
+                    protected_diagnostic=None,
+                    rehydration_diagnostic=None,
+                    replay=replay,
+                )
+
+                self.assertEqual("environment-unavailable", stage["status"])
+                self.assertEqual("unavailable", stage["checks"][0]["status"])
+                self.assertEqual(supervisor_status, stage["checks"][0]["supervisorStatus"])
+                self.assertEqual("IndependentCheckerUnavailable", failure["diagnostic"]["code"])
+                self.assertEqual(supervisor_status, failure["replay"]["exitStatus"])
+                self.assertEqual([], GATE.check_independent_evidence_stage(stage, failure))
+
+                function = E2E.build_function_outcome(
+                    IDENTITY,
+                    SOURCE_SHA256,
+                    candidate_sha256=CANDIDATE_SHA256,
+                    phase1_transformed=True,
+                    candidate_generated=True,
+                    candidate_rejected=False,
+                    end_to_end={"status": "environment-unavailable", "firstFailure": failure},
+                )
+                self.assertEqual("not-run", function["validationStatus"])
+                self.assertEqual("independent-validation-unavailable", function["firstFailure"]["stage"])
+
     def test_runtime_loader_digest_follows_absolute_symlink_inside_closure(self) -> None:
         loader_bytes = b"registry-bound runtime loader bytes"
         with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
@@ -295,13 +338,13 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     "severity": "Warning",
                     "code": "UnwindMetadataUnsupported",
                     "message": "CFI opcode 0x2D is preserved as opaque data.",
-                    "offset": 19702973,
+                    "offset": 20016982,
                 },
                 {
                     "severity": "Error",
                     "code": "UnwindMetadataMalformed",
                     "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                    "offset": 19702912,
+                    "offset": 20016920,
                 },
             ],
         }
@@ -310,7 +353,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             "diagnostic": {
                 "code": "UnwindMetadataMalformed",
                 "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                "offset": 19702912,
+                "offset": 20016920,
             },
         }
 
@@ -328,7 +371,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         "severity": "Error",
                         "code": "UnwindMetadataMalformed",
                         "message": "Unsafe path /private/input.elf",
-                        "offset": 19702912,
+                        "offset": 20016920,
                     },
                 ],
             },
@@ -765,13 +808,17 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             protection_root.mkdir(parents=True)
             input_path = root / "node"
             input_path.write_bytes(b"locked Node input placeholder")
+            noisy_producer_stdout = (
+                b"Warning UnwindMetadataUnsupported: preserved opaque CFI at offset 20016982\n" * 30000
+            )
+            self.assertGreater(len(noisy_producer_stdout), E2E.MAX_COMMAND_OUTPUT_BYTES)
             report = {
                 "schemaVersion": 1,
                 "projectId": "nodejs",
                 "tier": "pr",
                 "sourceSha256": NODEJS_SOURCE_SHA256,
                 "selection": {
-                    "resolutions": [{"selector": "dynsym:20826", "matches": [NODEJS_IDENTITY]}],
+                    "resolutions": [{"selector": "dynsym:6681", "matches": [NODEJS_IDENTITY]}],
                 },
             }
             (protection_root / "inventory.json").write_text(
@@ -808,21 +855,21 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         "severity": "Error",
                         "code": "UnwindMetadataMalformed",
                         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                        "offset": 19702912,
+                    "offset": 20016920,
                     }],
                     "functions": [{
                         "table": "dynsym",
-                        "tableIndex": 20826,
+                        "tableIndex": 6681,
                         "name": "main",
-                        "address": 0x240EF80,
+                        "address": 0x249A278,
                         "size": 8,
                         "selected": True,
                         "transformed": True,
                         "diagnostics": [],
                     }],
                 }), encoding="utf-8")
-                stdout_path.write_bytes(b"")
-                stderr_path.write_bytes(b"")
+                stdout_path.write_bytes(noisy_producer_stdout)
+                stderr_path.write_bytes(b"The .eh_frame_hdr contains bytes outside its declared FDE table.\n")
                 return 4
 
             arguments = argparse.Namespace(
@@ -855,16 +902,32 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     "diagnostic": {
                         "code": "UnwindMetadataMalformed",
                         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                        "offset": 19702912,
+                        "offset": 20016920,
                     },
                 },
                 result["endToEnd"]["producerOutcome"],
             )
             self.assertEqual("failed", result["endToEnd"]["stages"][1]["status"])
+            self.assertFalse(result["function"]["candidateGenerated"])
+            self.assertIsNone(result.get("candidateSha256"))
+            self.assertEqual("CandidateUnavailable", result["endToEnd"]["firstFailure"]["diagnostic"]["code"])
+            self.assertEqual(4, result["endToEnd"]["firstFailure"]["replay"]["exitStatus"])
+            self.assertEqual(
+                hashlib.sha256(b"The .eh_frame_hdr contains bytes outside its declared FDE table.\n").hexdigest(),
+                result["endToEnd"]["firstFailure"]["replay"]["stderrSha256"],
+            )
             self.assertTrue(all(stage["status"] == "not-run" for stage in result["endToEnd"]["stages"][2:]))
             self.assertEqual(1, process.call_count)
             self.assertIn("--function-id", process.call_args.args[0])
-            self.assertEqual("dynsym:20826", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
+            self.assertEqual("dynsym:6681", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
+            self.assertEqual(
+                E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+                process.call_args.kwargs["max_output_bytes"],
+            )
+            self.assertEqual(
+                hashlib.sha256(noisy_producer_stdout).hexdigest(),
+                result["endToEnd"]["firstFailure"]["replay"]["stdoutSha256"],
+            )
             written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(result["endToEnd"], written["endToEnd"])
 
@@ -888,7 +951,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
             "nodejs", project_by_id["nodejs"], policy
         )
-        self.assertEqual(("bionic", "dynsym:20826"), (runtime, selector))
+        self.assertEqual(("bionic", "dynsym:6681"), (runtime, selector))
 
         with self.assertRaisesRegex(E2E.RowError, "measured-ineligible"):
             E2E.resolve_selected_row_policy("alpine-7zip", project_by_id["alpine-7zip"], policy)
@@ -1030,6 +1093,54 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_COMMAND_OUTPUT_BYTES)
             self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
 
+    def test_bounded_process_allows_report_sized_candidate_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-producer-output-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdout.buffer.write(b'x' * int(sys.argv[1])); sys.exit(4)",
+                    str(E2E.MAX_COMMAND_OUTPUT_BYTES + 4096),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+                max_output_bytes=E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+            )
+
+            self.assertEqual(4, status)
+            self.assertEqual(E2E.MAX_COMMAND_OUTPUT_BYTES + 4096, stdout_path.stat().st_size)
+            self.assertNotIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
+    def test_bounded_process_still_terminates_above_producer_report_bound(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-producer-output-limit-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdout.buffer.write(b'x' * int(sys.argv[1]))",
+                    str(E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES + 4096),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+                max_output_bytes=E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+            )
+
+            self.assertEqual(125, status)
+            self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES)
+            self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
     def test_bounded_elf_symbol_reader_extracts_exact_aarch64_function_bytes(self) -> None:
         with tempfile.TemporaryDirectory(prefix="real-sample-elf-reader-") as directory:
             original = Path(directory) / "original.elf"
@@ -1136,6 +1247,62 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E.safe_failure_message(safe),
         )
         self.assertEqual("row validation failed (RowError)", E2E.safe_failure_message(unsafe))
+
+    def test_oversized_rehydration_record_rejection_projects_to_its_own_failed_stage(self) -> None:
+        reason = {
+            "code": "EvidenceRecordOverBound",
+            "message": "The retained rehydration record exceeds the independent checker byte bound.",
+        }
+        replay = E2E.make_replay_record(
+            "real-sample.independent-evidence-checker",
+            ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+            1,
+            hashlib.sha256(b"").hexdigest(),
+            hashlib.sha256(b"rejected").hexdigest(),
+        )
+
+        stage, failure = E2E.project_independent_checker_outcome(
+            protected_status=0,
+            rehydration_status=1,
+            protected_diagnostic=None,
+            rehydration_diagnostic=reason,
+            replay=replay,
+        )
+
+        self.assertEqual("independent-retained-evidence-checks", stage["name"])
+        self.assertEqual("failed", stage["status"])
+        self.assertEqual(
+            [
+                {"id": "protected-image-evidence", "status": "passed"},
+                {"id": "rehydration-evidence", "status": "failed", "diagnostic": reason},
+            ],
+            stage["checks"],
+        )
+        self.assertEqual(stage["name"], failure["stage"])
+        self.assertEqual(reason, failure["diagnostic"])
+        self.assertEqual(replay, failure["replay"])
+        self.assertEqual([], GATE.check_independent_evidence_stage(stage, failure))
+        self.assertTrue(GATE.check_independent_evidence_stage(
+            {**stage, "checks": stage["checks"][:-1]}, failure
+        ))
+
+    def test_checker_rejection_reason_is_projected_without_raw_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-checker-diagnostic-") as directory:
+            stderr = Path(directory) / "checker.stderr"
+            stderr.write_text(
+                "rehydration evidence file exceeds its per-file byte bound: rehydration.json\n",
+                encoding="utf-8",
+            )
+            diagnostic = E2E._independent_checker_diagnostic("rehydration-evidence", stderr)
+            self.assertEqual("EvidenceRecordOverBound", diagnostic["code"])
+            self.assertIn("per-file byte bound", diagnostic["message"])
+
+            stderr.write_text("/tmp/private token=" + "a" * 64 + " nested target output\n", encoding="utf-8")
+            unsafe = E2E._independent_checker_diagnostic("rehydration-evidence", stderr)
+            self.assertEqual("IndependentCheckerRejected", unsafe["code"])
+            self.assertNotIn("/tmp", json.dumps(unsafe))
+            self.assertNotIn("token", json.dumps(unsafe))
+            self.assertNotIn("a" * 64, json.dumps(unsafe))
 
     def test_replay_record_rejects_path_leaks(self) -> None:
         with self.assertRaisesRegex(ValueError, "sanitized"):

@@ -101,7 +101,8 @@ tests plus the relevant malformed-input path:
   accepting it through the shared high-byte prefix. Keep a refreshed-checksum
   Native Image opcode-substitution regression.
   The current bounded relative-table row uses a distinct
-  PF_R-only clone under layout schema 3:
+  PF_R-only clone under the schema-v3 clone-preserving contract (also carried
+  by the rehydration schema-v4 projection):
   verify its file-backed placement, ownership ordinal and clone/retarget policy,
   exact per-entry target/base bindings and bytes, the unchanged original table,
   and the selected consumer's decoded reference to the clone. Do not apply the
@@ -149,9 +150,11 @@ tests plus the relevant malformed-input path:
   consistency review is complete while broader task/runtime criteria remain
   open. These runs do not establish branch-protection required-check mapping.
   See the [runtime evidence contract and current inventory](./runtime-compatibility.md#scenario-external-provider-managed-admission-and-scoped-native-evidence).
-  Do not promote musl/Bionic or general provider/table support. Layout evidence
-  remains schema 3 to retain clone ranges, permissions, ownership, rewrite
-  policy, and per-entry target/base bindings. The Protected Image ABI
+  Do not promote musl/Bionic or general provider/table support. The underlying
+  `ElfLayoutEvidence` model remains schema 3. Rehydration records project those
+  clone ranges, permissions, ownership, rewrite policy, and per-entry
+  target/base bindings unchanged in schema 4 while adding compact unwind-edit
+  summaries. The Protected Image ABI
   remains v1. Its independent native glibc checker proves one selected
   `urp_entry` consumer reads a distinct read-only file-backed clone while an
   unselected `urp_observer` keeps its original table bytes/reference chain;
@@ -729,6 +732,27 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   stage records. In sanitized real-sample evidence, baseline status and stream
   hashes in behavior comparisons must match the retained
   `baseline-isolation.json`; equality flags alone are not evidence of equality.
+- Independent Protected Image and rehydration checker results are retained in
+  their own ordered end-to-end stage. A checker rejection must identify the
+  failed checker and retain the same sanitized reason in both that check and
+  `firstFailure`; it must not be projected as a failure of source-byte checks.
+  Bounded checker supervisor statuses 124 (timeout), 125 (output limit), and
+  127 (launch/log failure) are execution-unavailable outcomes: retain the exact
+  `supervisorStatus` and `IndependentCheckerUnavailable`, mark the check
+  `unavailable`, the stage/row `environment-unavailable`, and the function
+  `validationStatus=not-run`. They are neither completed checker rejections nor
+  validation successes and cannot earn positive credit.
+  The `rehydrate-image --json -` record must use the same publisher projection
+  as retained `rehydration.json`, so stdout field-binds the complete retained
+  record without emitting expanded unwind bytes.
+  Rehydration layout evidence schema 4 preserves the schema-v3 clone-preserving
+  fields and summarizes each unwind edit with its output offset, edit kind,
+  byte length, and SHA-256. The rehydration, indirect-control, shared-jump-table,
+  and external-provider checkers accept only schema 3 or 4; for schema 4 each
+  independently checks the compact summary fields, non-overlap, and digest
+  against the exact retained Native Image byte range. Do not duplicate whole
+  rewritten unwind sections in the bounded JSON record or raise its per-file
+  byte limit to accommodate duplicated bytes.
 - A non-Bionic end-to-end success must retain `runtimeIdentity.loaderSha256`,
   measured from the actual loader bytes resolved inside that row's runtime
   closure. Loader symlinks are resolved within the closure root; missing,

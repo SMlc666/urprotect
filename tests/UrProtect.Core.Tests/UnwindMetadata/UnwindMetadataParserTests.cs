@@ -7,6 +7,8 @@ namespace UrProtect.Core.Tests.UnwindMetadata;
 
 public sealed class UnwindMetadataParserTests
 {
+    private const string IndirectPersonalityFixturePath = "Fixtures/Unwind/liburp-cie-personality.so";
+
     [Fact]
     public void ParsesGccShapedCieFdeAndEhFrameHeader()
     {
@@ -43,6 +45,25 @@ public sealed class UnwindMetadataParserTests
         var entry = Assert.Single(header.Entries);
         Assert.Equal(0x1400UL, entry.InitialLocation);
         Assert.Equal(0x1314UL, entry.FdeAddress);
+    }
+
+    [Fact]
+    public void RetainsIndirectPcRelativeCiePersonalityAndParsesItsFde()
+    {
+        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, IndirectPersonalityFixturePath));
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var result = UnwindMetadataParser.Parse(Assert.IsType<ElfFile>(parsed.File));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var model = Assert.IsType<UnwindMetadataModel>(result.Model);
+        var cie = Assert.Single(model.Cies);
+        var fde = Assert.Single(model.Fdes);
+        Assert.Equal("zPR", cie.Augmentation);
+        Assert.Equal(new byte[] { 0x9B, 0xCE, 0xFF, 0xFF, 0xFF, 0x1B }, cie.AugmentationData.ToArray());
+        Assert.Equal(0x1C4UL, fde.InitialLocation);
+        Assert.Equal(8UL, fde.AddressRange);
     }
 
     [Fact]

@@ -7,6 +7,7 @@ using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.Infrastructure;
 using UrProtect.Core.Infrastructure.Native;
+using UrProtect.Core.Infrastructure.Rehydration;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Cli.Parsing;
 using UrProtect.Cli.Rendering;
@@ -396,7 +397,9 @@ public sealed class CliApplication
             1,
             ToolVersion,
             command.IsSuccess,
-            command.Record,
+            command.Record is { } record
+                ? RehydrationPublisher.CreateRecordJsonProjection(record)
+                : null,
             command.IsSuccess ? command.NativeImage : null,
             command.Diagnostics.Select(ProductDiagnosticReport.From).ToArray());
         var reportWritten = WriteRehydrationCommandReport(options, report, stdout, stderr);

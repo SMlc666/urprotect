@@ -237,6 +237,7 @@ public static class UnwindMetadataParser
             if (identifier == 0)
             {
                 ParseCie(
+                    section,
                     checked(section.Offset + (ulong)recordOffset),
                     new FileRange(
                         checked(section.Offset + (ulong)recordOffset),
@@ -339,6 +340,7 @@ public static class UnwindMetadataParser
     }
 
     private static void ParseCie(
+        SectionHeader section,
         ulong absoluteOffset,
         FileRange range,
         ReadOnlyMemory<byte> recordBytes,
@@ -363,20 +365,34 @@ public static class UnwindMetadataParser
             return;
         }
 
+        var contentFileOffset = checked(
+            absoluteOffset + (ulong)(recordBytes.Length - content.Length));
+        var augmentationLengthFileOffset = checked(contentFileOffset + (ulong)reader.Position);
+        if (!TryGetSectionVirtualAddress(
+                section,
+                augmentationLengthFileOffset,
+                out var augmentationLengthAddress))
+        {
+            diagnostics.Error(
+                DiagnosticCode.UnwindMetadataMalformed,
+                "A CIE augmentation field is outside its bounded section address range.",
+                augmentationLengthFileOffset);
+            return;
+        }
+
         var augmentationData = ReadAugmentationData(
             ref reader,
             augmentation,
             diagnostics,
             absoluteOffset,
-            out var fdePointerEncoding);
+            out var fdePointerEncoding,
+            augmentationLengthFieldAddress: augmentationLengthAddress);
         if (diagnostics.HasErrors)
         {
             return;
         }
 
-        var instructionFileOffset = checked(
-            absoluteOffset
-            + (ulong)(recordBytes.Length - content.Length));
+        var instructionFileOffset = contentFileOffset;
         var instructions = ParseInstructions(
             ref reader,
             instructionFileOffset,
@@ -477,7 +493,8 @@ public static class UnwindMetadataParser
         DiagnosticBag diagnostics,
         ulong offset,
         out UnwindEncoding? fdePointerEncoding,
-        bool decodeCieAugmentations = true)
+        bool decodeCieAugmentations = true,
+        ulong? augmentationLengthFieldAddress = null)
     {
         fdePointerEncoding = null;
         if (!augmentation.StartsWith('z'))
@@ -485,6 +502,7 @@ public static class UnwindMetadataParser
             return ReadOnlyMemory<byte>.Empty;
         }
 
+        var lengthFieldPosition = reader.Position;
         if (!reader.TryReadUleb(out var length)
             || length > UnwindMetadataLimits.MaximumAugmentationBytes
             || length > (ulong)reader.Remaining.Length)
@@ -496,9 +514,23 @@ public static class UnwindMetadataParser
             return ReadOnlyMemory<byte>.Empty;
         }
 
+        var augmentationLengthBytes = reader.Position - lengthFieldPosition;
         var data = reader.ReadBytes(checked((int)length));
         if (!decodeCieAugmentations)
         {
+            return data;
+        }
+
+        if (augmentationLengthFieldAddress is not { } lengthFieldAddress
+            || !TryAddAddressOffset(
+                lengthFieldAddress,
+                checked((ulong)augmentationLengthBytes),
+                out var augmentationDataAddress))
+        {
+            diagnostics.Error(
+                DiagnosticCode.UnwindMetadataMalformed,
+                "A CIE augmentation field address overflows its bounded range.",
+                offset);
             return data;
         }
 
@@ -520,9 +552,13 @@ public static class UnwindMetadataParser
                     break;
                 case 'P':
                     if (!augmentationReader.TryReadByte(out var personalityEncoding)
+                        || !TryAddAddressOffset(
+                            augmentationDataAddress,
+                            checked((ulong)augmentationReader.Position),
+                            out var personalityFieldAddress)
                         || !augmentationReader.TryReadEncoded(
-                            new UnwindEncoding(personalityEncoding),
-                            0,
+                            new UnwindEncoding((byte)(personalityEncoding & 0x7F)),
+                            personalityFieldAddress,
                             0,
                             out _))
                     {
@@ -556,6 +592,34 @@ public static class UnwindMetadataParser
         }
 
         return data;
+    }
+
+    private static bool TryGetSectionVirtualAddress(
+        SectionHeader section,
+        ulong fileOffset,
+        out ulong address)
+    {
+        address = 0;
+        if (fileOffset < section.Offset)
+        {
+            return false;
+        }
+
+        var relativeOffset = fileOffset - section.Offset;
+        return relativeOffset <= section.Size
+            && TryAddAddressOffset(section.Address, relativeOffset, out address);
+    }
+
+    private static bool TryAddAddressOffset(ulong address, ulong offset, out ulong result)
+    {
+        result = 0;
+        if (offset > ulong.MaxValue - address)
+        {
+            return false;
+        }
+
+        result = address + offset;
+        return true;
     }
 
     private static List<UnwindInstruction> ParseInstructions(

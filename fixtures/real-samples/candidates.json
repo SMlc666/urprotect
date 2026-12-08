@@ -1342,16 +1342,16 @@
       "upstreamUrl": "https://nodejs.org/",
       "provenance": {
         "sourceKind": "termux-package",
-        "archiveUrl": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-        "version": "26.4.0-1",
-        "archivePath": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-        "archiveSha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-        "archiveSizeBytes": 10349280,
+        "archiveUrl": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+        "version": "26.14.0",
+        "archivePath": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+        "archiveSha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
+        "archiveSizeBytes": 10598752,
         "boundedExtraction": {
           "memberLimit": 100000,
           "expandedBytesLimit": 2147483648,
           "archiveBytesLimit": 67108864,
-          "localArchiveBytes": 10349280,
+          "localArchiveBytes": 10598752,
           "declaredArtifactVerified": true,
           "artifactResolvesWithinArchive": true
         },

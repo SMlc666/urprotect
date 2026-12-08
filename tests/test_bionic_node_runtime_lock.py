@@ -56,15 +56,15 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
     def test_node_source_archive_url_is_synchronized_without_changing_package_identity(self) -> None:
         source_url = (
             "https://mirror.iscas.ac.cn/termux/apt/termux-main/"
-            "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
+            "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
         )
         source_identity = {
             "projectId": "nodejs",
-            "version": "26.4.0-1",
-            "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+            "version": "26.14.0",
+            "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
             "url": source_url,
-            "sizeBytes": 10349280,
-            "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
+            "sizeBytes": 10598752,
+            "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
         }
         candidate_document = json.loads(CANDIDATES.read_text(encoding="utf-8"))
         candidate = next(
@@ -120,10 +120,216 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         document = copy.deepcopy(self.lock)
         document["sourceArchiveLock"]["url"] = (
             "https://packages.termux.dev/apt/termux-main/"
-            "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
+            "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
         )
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
+
+    def test_latest_hosted_run_records_runtime_pass_and_separate_candidate_capture_failure(self) -> None:
+        project = next(
+            item for item in self.manifest["corpus"]["projects"]
+            if item["projectId"] == "nodejs"
+        )
+        review = project["postLockRefreshEvidence"]
+        self.assertEqual(review["version"], "26.14.0")
+        self.assertEqual(review["hostedRunId"], 48070954614)
+        self.assertEqual(
+            review["sourceSha256"],
+            "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+        )
+        self.assertEqual(review["static"], "validated-hosted")
+        self.assertEqual(review["baseline"], "accepted-and-runs")
+        self.assertEqual(review["outerWrapper"], "accepted-and-runs")
+        self.assertIsNone(review["runtimeFailureDiagnostic"])
+        self.assertEqual(
+            review["previousRuntimeFailure"],
+            {
+                "hostedRunId": 48059085142,
+                "diagnostic": 'CANNOT LINK EXECUTABLE: cannot locate symbol "_ZNSt6__ndk113__hash_memoryEPKvm"',
+                "resolvedBy": "libc++ 30 data-only overlay",
+            },
+        )
+        self.assertEqual(review["closureRefresh"], {
+            "packages": [
+                {
+                    "package": "libc++",
+                    "fromVersion": "29",
+                    "toVersion": "30",
+                    "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
+                },
+                {
+                    "package": "c-ares",
+                    "fromVersion": "1.34.8",
+                    "toVersion": "1.34.9",
+                    "sha256": "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c",
+                },
+                {
+                    "package": "libsqlite",
+                    "fromVersion": "3.53.4",
+                    "toVersion": "3.54.1-2",
+                    "sha256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c",
+                },
+                {
+                    "package": "npm",
+                    "fromVersion": "11.20.0",
+                    "toVersion": "12.2.3",
+                    "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17",
+                },
+            ],
+            "status": "accepted-pr-tier-only",
+        })
+        policy = project["executionPolicy"]
+        self.assertEqual(policy["static"]["expectedResult"], "validated")
+        self.assertEqual(policy["baseline"]["expectedResult"], "accepted-and-runs")
+        self.assertEqual(policy["outerWrapper"]["expectedResult"], "accepted-and-runs")
+        self.assertEqual(policy["baseline"]["reviewStatus"], "passed-pr-tier")
+        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "passed-pr-tier")
+        closures = json.loads(CLOSURES.read_text(encoding="utf-8"))
+        for layer in ("baseline", "outerWrapper"):
+            self.assertEqual(
+                closures["projects"]["nodejs"][layer]["reviewStatus"],
+                "passed-pr-tier",
+            )
+        self.assertFalse(self.lock["runtimeEvidence"])
+        self.assertEqual(self.lock["compatibilityStatus"], "not-established")
+
+    def test_nodejs_26_14_icu_soname_is_provided_by_the_locked_icu_archive(self) -> None:
+        node = next(item for item in self.lock["packages"] if item["name"] == "nodejs")
+        icu = next(item for item in self.lock["packages"] if item["name"] == "libicu")
+        self.assertIn("libicu", node["dependencies"]["Depends"].split(", "))
+        self.assertEqual(icu["version"], "79.1")
+        self.assertEqual(icu["filename"], "pool/main/libi/libicu/libicu_79.1_aarch64.deb")
+        self.assertEqual(icu["localFilename"], "libicu_79.1_aarch64.deb")
+        self.assertEqual(icu["sizeBytes"], 10312036)
+        self.assertEqual(
+            icu["sha256"],
+            "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
+        )
+        self.assertEqual(icu["dependencies"]["Depends"], "libc++")
+        self.assertEqual(
+            icu["url"],
+            "https://packages-cf.termux.dev/apt/termux-main/"
+            "pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+        )
+
+    def test_nodejs_loader_closure_records_each_direct_soname_and_version_need(self) -> None:
+        closure = self.lock["loaderDependencyClosure"]
+        self.assertEqual(
+            closure["sourceArtifactSha256"],
+            "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+        )
+        providers = {entry["soname"]: entry["provider"] for entry in closure["directNeeded"]}
+        self.assertEqual(
+            providers,
+            {
+                "libz.so.1": {"kind": "base-package", "name": "zlib", "version": "1.3.2"},
+                "libcares.so": {"kind": "locked-package", "name": "c-ares", "version": "1.34.9"},
+                "libsqlite3.so": {"kind": "locked-package", "name": "libsqlite", "version": "3.54.1-2"},
+                "libffi.so": {"kind": "base-package", "name": "libffi", "version": "3.8.0"},
+                "libcrypto.so.3": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"},
+                "libssl.so.3": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"},
+                "libicui18n.so.79": {"kind": "locked-package", "name": "libicu", "version": "79.1"},
+                "libicuuc.so.79": {"kind": "locked-package", "name": "libicu", "version": "79.1"},
+                "libc.so": {"kind": "base-image", "imageId": self.lock["baseImage"]["id"]},
+                "libm.so": {"kind": "base-image", "imageId": self.lock["baseImage"]["id"]},
+                "libdl.so": {"kind": "base-image", "imageId": self.lock["baseImage"]["id"]},
+                "libc++_shared.so": {"kind": "locked-package", "name": "libc++", "version": "30"},
+            },
+        )
+        self.assertEqual(
+            closure["versionNeeds"],
+            [
+                {"file": "libffi.so", "versions": ["LIBFFI_BASE_8.0", "LIBFFI_CLOSURE_8.0"]},
+                {"file": "libcrypto.so.3", "versions": ["OPENSSL_3.0.0", "OPENSSL_3.2.0", "OPENSSL_3.4.0", "OPENSSL_3.5.0"]},
+                {"file": "libssl.so.3", "versions": ["OPENSSL_3.0.0", "OPENSSL_3.2.0"]},
+                {"file": "libc.so", "versions": ["LIBC", "LIBC_N"]},
+                {"file": "libm.so", "versions": ["LIBC"]},
+                {"file": "libdl.so", "versions": ["LIBC"]},
+            ],
+        )
+
+    def test_refreshed_termux_package_archives_match_the_reviewed_index_records(self) -> None:
+        self.assertEqual(
+            self.lock["packageIndex"],
+            {
+                "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
+                "sha256": "0ec4e20104bdf9b54ae413c7a609acf4de10c30d3f08a9d183fe2ba1ac77bde3",
+                "sizeBytes": 737617,
+            },
+        )
+        rows = {item["name"]: item for item in self.lock["packages"]}
+        expected = {
+            "c-ares": ("1.34.9", 200208, "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"),
+            "libc++": ("30", 341604, "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"),
+            "libsqlite": ("3.54.1-2", 679588, "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c"),
+            "npm": ("12.2.3", 2072908, "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17"),
+        }
+        for name, (version, size_bytes, sha256) in expected.items():
+            with self.subTest(package=name):
+                self.assertEqual(rows[name]["version"], version)
+                self.assertEqual(rows[name]["sizeBytes"], size_bytes)
+                self.assertEqual(rows[name]["sha256"], sha256)
+        self.assertEqual(
+            self.lock["basePackageOverrides"],
+            [{
+                "package": "libc++",
+                "baseVersion": "29",
+                "lockedVersion": "30",
+                "soname": "libc++_shared.so",
+                "requiredSymbol": "_ZNSt6__ndk113__hash_memoryEPKvm",
+                "evidence": "run-48059085142-linker-diagnostic-and-libc++-30-dynsym-export",
+            }],
+        )
+
+    def test_elf_dependency_validator_rejects_a_direct_soname_without_a_closure_provider(self) -> None:
+        dynamic = """Dynamic section at offset 0x100 contains 2 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libghost.so]
+"""
+        version_needs = """Version needs section '.gnu.version_r' contains 0 entries:
+"""
+        errors = self.module.validate_elf_dependency_texts(dynamic, version_needs, self.lock)
+        self.assertTrue(any("libghost.so" in error and "no locked provider" in error for error in errors), errors)
+
+    def test_elf_dependency_validator_accepts_retained_node_version_needs(self) -> None:
+        dynamic = """Dynamic section at offset 0x100 contains 12 entries:
+  Tag        Type                         Name/Value
+ 0x0000000000000001 (NEEDED)             Shared library: [libz.so.1]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcares.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libsqlite3.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libffi.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libcrypto.so.3]
+ 0x0000000000000001 (NEEDED)             Shared library: [libssl.so.3]
+ 0x0000000000000001 (NEEDED)             Shared library: [libicui18n.so.79]
+ 0x0000000000000001 (NEEDED)             Shared library: [libicuuc.so.79]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libm.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libdl.so]
+ 0x0000000000000001 (NEEDED)             Shared library: [libc++_shared.so]
+"""
+        version_needs = """Version needs section '.gnu.version_r' contains 6 entries:
+  000000: Version: 1  File: libffi.so  Cnt: 2
+  0x0060:   Name: LIBFFI_BASE_8.0  Flags: none  Version: 7
+  0x0070:   Name: LIBFFI_CLOSURE_8.0  Flags: none  Version: 8
+  0x0010: Version: 1  File: libcrypto.so.3  Cnt: 4
+  0x0080:   Name: OPENSSL_3.0.0  Flags: none  Version: 4
+  0x0090:   Name: OPENSSL_3.2.0  Flags: none  Version: 11
+  0x00a0:   Name: OPENSSL_3.4.0  Flags: none  Version: 12
+  0x00b0:   Name: OPENSSL_3.5.0  Flags: none  Version: 13
+  0x0020: Version: 1  File: libssl.so.3  Cnt: 2
+  0x00c0:   Name: OPENSSL_3.0.0  Flags: none  Version: 9
+  0x00d0:   Name: OPENSSL_3.2.0  Flags: none  Version: 10
+  0x0030: Version: 1  File: libc.so  Cnt: 2
+  0x00e0:   Name: LIBC  Flags: none  Version: 2
+  0x00f0:   Name: LIBC_N  Flags: none  Version: 6
+  0x0040: Version: 1  File: libm.so  Cnt: 1
+  0x0100:   Name: LIBC  Flags: none  Version: 5
+  0x0050: Version: 1  File: libdl.so  Cnt: 1
+  0x0110:   Name: LIBC  Flags: none  Version: 3
+"""
+        errors = self.module.validate_elf_dependency_texts(dynamic, version_needs, self.lock)
+        self.assertEqual(errors, [])
 
     def test_runtime_closure_anchors_the_reviewed_lock_digest(self) -> None:
         closures = json.loads(CLOSURES.read_text(encoding="utf-8"))

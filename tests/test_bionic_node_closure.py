@@ -37,13 +37,13 @@ class BionicNodeClosureTests(unittest.TestCase):
             inputs["image"],
             "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4",
         )
-        self.assertEqual(inputs["nodeVersion"], "26.4.0-1")
+        self.assertEqual(inputs["nodeVersion"], "26.14.0")
         self.assertEqual(
             inputs["nodeArchiveSha256"],
-            "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
+            "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
         )
-        self.assertEqual(inputs["nodeArchiveSizeBytes"], 10349280)
-        self.assertEqual(inputs["nodeArchivePath"], "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb")
+        self.assertEqual(inputs["nodeArchiveSizeBytes"], 10598752)
+        self.assertEqual(inputs["nodeArchivePath"], "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb")
 
     def candidate_document(self) -> dict[str, Any]:
         inputs = CAPTURE.load_pinned_inputs(
@@ -54,7 +54,7 @@ class BionicNodeClosureTests(unittest.TestCase):
             "version": inputs["nodeVersion"],
             "architecture": "aarch64",
             "filename": inputs["nodeArchivePath"],
-            "localFilename": "nodejs_26.4.0-1_aarch64.deb",
+            "localFilename": "nodejs_26.14.0_aarch64.deb",
             "url": "https://packages-cf.termux.dev/apt/termux-main/"
             + inputs["nodeArchivePath"],
             "sizeBytes": inputs["nodeArchiveSizeBytes"],
@@ -116,13 +116,13 @@ class BionicNodeClosureTests(unittest.TestCase):
             digest = CAPTURE.hashlib.sha256(payload).hexdigest()
             fields = {
                 "Package": "nodejs",
-                "Version": "26.4.0-1",
+                "Version": "26.14.0",
                 "Architecture": "aarch64",
                 "Depends": "libc++",
             }
             index = {
                 **fields,
-                "Filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+                "Filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
                 "Size": str(len(payload)),
                 "SHA256": digest,
             }
@@ -171,12 +171,12 @@ class BionicNodeClosureTests(unittest.TestCase):
             expected_sha256 = real_sha256(payload).hexdigest()
             fields = {
                 "Package": "nodejs",
-                "Version": "26.4.0-1",
+                "Version": "26.14.0",
                 "Architecture": "aarch64",
             }
             index = {
                 **fields,
-                "Filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+                "Filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
                 "Size": str(len(payload)),
                 "SHA256": expected_sha256,
             }

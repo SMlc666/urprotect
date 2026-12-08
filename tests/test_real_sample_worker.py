@@ -697,8 +697,8 @@ if reap_next_project_worker; then exit 88; fi
 
     def test_source_archive_download_uses_bounded_resumable_retries(self):
         definitions = self._worker_definition_source()
-        url = "https://mirror.example.invalid/nodejs_26.4.0-1_aarch64.deb"
-        max_bytes = 10_349_280
+        url = "https://mirror.example.invalid/nodejs_26.14.0_aarch64.deb"
+        max_bytes = 10_598_752
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

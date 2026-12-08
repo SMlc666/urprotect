@@ -2082,7 +2082,9 @@ def _validate_root_integer_schemas(root: Path) -> None:
     layout = rehydration.get("layoutEvidence")
     if not isinstance(layout, dict):
         fail("rehydration record has no layout schema object")
-    require_version(layout, "schemaVersion", 3, "rehydration.layoutEvidence")
+    layout_schema = require_int(layout.get("schemaVersion"), "rehydration.layoutEvidence.schemaVersion")
+    if layout_schema not in {3, 4}:
+        fail("rehydration.layoutEvidence.schemaVersion is unsupported")
     if require_int(layout.get("strategy"), "rehydration.layoutEvidence.strategy") != 3:
         fail("rehydration layout strategy ordinal differs from the fixture contract")
     require_int(layout.get("outputLength"), "rehydration.layoutEvidence.outputLength")
@@ -2934,12 +2936,15 @@ def _build_report_from_snapshot(root: Path) -> dict[str, Any]:
         or rehydration.get("consumerId") != "urprotect.rehydrator.v1"
         or rehydration.get("consumerBuildSha256") != commands["consumerBuildSha256"]
         or not isinstance(layout, dict)
-        or require_int(layout.get("schemaVersion"), "layoutEvidence.schemaVersion") != 3
+        or require_int(layout.get("schemaVersion"), "layoutEvidence.schemaVersion") not in {3, 4}
         or layout.get("outputSha256") != native_sha
         or layout.get("sourceSha256") != source_sha
         or require_int(layout.get("outputLength"), "layout outputLength") != len(native_data)
     ):
         fail("rehydration record/layout does not bind the retained source/Protected/Native Image chain")
+    compact_unwind_errors = _INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(layout, native_data)
+    if compact_unwind_errors:
+        fail(f"rehydration compact unwind evidence is invalid: {compact_unwind_errors[0]}")
     _check_producer_manifest(root, protected_sha)
     provider_path = str((root / "provider-image.so").resolve())
     for record_name, record in (("protected-image.json", protected_role), ("native-image.json", native_role), ("rehydration.json", rehydration)):

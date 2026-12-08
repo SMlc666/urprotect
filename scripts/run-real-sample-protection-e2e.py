@@ -37,6 +37,7 @@ STAGE_NAMES = (
     "rehydrated-native-image",
     "baseline-target-behavior",
     "byte-dependent-source-checks",
+    "independent-retained-evidence-checks",
 )
 REPLAY_COMMANDS = frozenset({
     "urprotect.protect",
@@ -45,6 +46,7 @@ REPLAY_COMMANDS = frozenset({
     "real-sample.baseline-isolation",
     "real-sample.native-image-handoff",
     "real-sample.source-byte-checker",
+    "real-sample.independent-evidence-checker",
 })
 DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
@@ -60,7 +62,10 @@ BLR_TARGET_PROVENANCE = re.compile(
     r"(?:0|[0-9A-F]{1,16}):-?[0-9]{1,20}){0,31}); guards: \."
 )
 MAX_PRODUCER_REPORT_BYTES = 16 * 1024 * 1024
+MAX_PRODUCER_PROCESS_OUTPUT_BYTES = MAX_PRODUCER_REPORT_BYTES
 MAX_PRODUCER_DIAGNOSTIC_CHARS = 4096
+CHECKER_SUPERVISOR_FAILURE_STATUSES = frozenset({124, 125, 127})
+INDEPENDENT_CHECKER_UNAVAILABLE_CODE = "IndependentCheckerUnavailable"
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -545,6 +550,99 @@ def make_replay_record(
     }
 
 
+def project_independent_checker_outcome(
+    *,
+    protected_status: int,
+    rehydration_status: int,
+    protected_diagnostic: dict[str, str] | None,
+    rehydration_diagnostic: dict[str, str] | None,
+    replay: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Project the independent retained-evidence checkers as their own stage."""
+    checks = []
+    check_labels = {
+        "protected-image-evidence": "Protected Image",
+        "rehydration-evidence": "rehydration",
+    }
+    for check_id, status, diagnostic in (
+        ("protected-image-evidence", protected_status, protected_diagnostic),
+        ("rehydration-evidence", rehydration_status, rehydration_diagnostic),
+    ):
+        if status == 0:
+            if diagnostic is not None:
+                raise RowError("a passing independent checker retained a failure diagnostic")
+            checks.append({"id": check_id, "status": "passed"})
+            continue
+        if status in CHECKER_SUPERVISOR_FAILURE_STATUSES:
+            if diagnostic is not None:
+                raise RowError("an unavailable independent checker cannot claim a rejection diagnostic")
+            unavailable_diagnostic = {
+                "code": INDEPENDENT_CHECKER_UNAVAILABLE_CODE,
+                "message": f"The independent {check_labels[check_id]} evidence checker did not complete under the bounded runner.",
+            }
+            checks.append({
+                "id": check_id,
+                "status": "unavailable",
+                "supervisorStatus": status,
+                "diagnostic": unavailable_diagnostic,
+            })
+            continue
+        if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+            raise RowError("a rejected independent checker lacks a sanitized reason")
+        if (
+            not isinstance(diagnostic.get("code"), str)
+            or not DIAGNOSTIC_CODE.fullmatch(diagnostic["code"])
+            or not isinstance(diagnostic.get("message"), str)
+            or not SAFE_MESSAGE.fullmatch(diagnostic["message"])
+        ):
+            raise RowError("an independent checker rejection reason is not sanitized")
+        checks.append({"id": check_id, "status": "failed", "diagnostic": diagnostic})
+
+    failed = next((check for check in checks if check["status"] == "failed"), None)
+    unavailable = next((check for check in checks if check["status"] == "unavailable"), None)
+    stage_status = "failed" if failed is not None else "environment-unavailable" if unavailable is not None else "passed"
+    stage = _stage(
+        "independent-retained-evidence-checks",
+        stage_status,
+        checks=checks,
+    )
+    if failed is None and unavailable is None:
+        return stage, None
+    first_unavailable = failed if failed is not None else unavailable
+    assert first_unavailable is not None
+    return stage, _first_failure(
+        "independent-retained-evidence-checks",
+        first_unavailable["diagnostic"]["code"],
+        first_unavailable["diagnostic"]["message"],
+        replay,
+    )
+
+
+def _independent_checker_diagnostic(checker: str, stderr_path: Path) -> dict[str, str]:
+    """Retain bounded checker reasons through an explicit safe projection."""
+    label = {
+        "protected-image-evidence": "Protected Image",
+        "rehydration-evidence": "rehydration",
+    }.get(checker)
+    if label is None:
+        raise RowError("independent checker identity is unsupported")
+    message = f"The independent {label} evidence checker rejected retained evidence."
+    try:
+        regular_file(stderr_path, "independent checker diagnostic", maximum=MAX_COMMAND_OUTPUT_BYTES, allow_empty=True)
+        stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, RowError):
+        stderr = ""
+    if checker == "rehydration-evidence" and any(
+        line.strip() == "rehydration evidence file exceeds its per-file byte bound: rehydration.json"
+        for line in stderr.splitlines()
+    ):
+        return {
+            "code": "EvidenceRecordOverBound",
+            "message": "The retained rehydration.json exceeds the independent checker per-file byte bound.",
+        }
+    return {"code": "IndependentCheckerRejected", "message": message}
+
+
 def build_function_outcome(
     identity: dict[str, Any],
     source_sha256: str,
@@ -571,6 +669,15 @@ def build_function_outcome(
         validation_status = "not-run"
     elif not candidate_generated:
         failure_stage = "candidate-generation"
+        validation_status = "not-run"
+    elif (
+        end_to_end.get("status") == "environment-unavailable"
+        and isinstance(failure, dict)
+        and failure.get("stage") == "independent-retained-evidence-checks"
+        and isinstance(failure.get("diagnostic"), dict)
+        and failure["diagnostic"].get("code") == INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+    ):
+        failure_stage = "independent-validation-unavailable"
         validation_status = "not-run"
     elif end_to_end.get("status") == "passed" and failure is None and phase1_transformed:
         failure_stage = None
@@ -625,7 +732,15 @@ def _bounded_process(
     stderr_path: Path,
     timeout_seconds: int,
     environment: dict[str, str] | None = None,
+    max_output_bytes: int = MAX_COMMAND_OUTPUT_BYTES,
 ) -> int:
+    if (
+        not isinstance(max_output_bytes, int)
+        or isinstance(max_output_bytes, bool)
+        or max_output_bytes < len(b"\n[output-limit-exceeded]\n")
+        or max_output_bytes > MAX_PRODUCER_PROCESS_OUTPUT_BYTES
+    ):
+        raise ValueError("bounded process output limit is outside the reviewed capture bounds")
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     selector = selectors.DefaultSelector()
     process: subprocess.Popen[bytes] | None = None
@@ -643,15 +758,15 @@ def _bounded_process(
 
     def append_output(name: str, chunk: bytes) -> bool:
         current = buffers[name]
-        if len(current) + len(chunk) <= MAX_COMMAND_OUTPUT_BYTES:
+        if len(current) + len(chunk) <= max_output_bytes:
             current.extend(chunk)
             return False
         marker = b"\n[output-limit-exceeded]\n"
-        payload_limit = max(0, MAX_COMMAND_OUTPUT_BYTES - len(marker))
+        payload_limit = max(0, max_output_bytes - len(marker))
         remaining = max(0, payload_limit - len(current))
         current.extend(chunk[:remaining])
-        if len(current) + len(marker) > MAX_COMMAND_OUTPUT_BYTES:
-            del current[MAX_COMMAND_OUTPUT_BYTES - len(marker) :]
+        if len(current) + len(marker) > max_output_bytes:
+            del current[max_output_bytes - len(marker) :]
         current.extend(marker)
         return True
 
@@ -728,10 +843,10 @@ def _bounded_process(
     return int(process.returncode) % 256
 
 
-def _hash_log(path: Path) -> str:
+def _hash_log(path: Path, *, maximum: int = MAX_COMMAND_OUTPUT_BYTES) -> str:
     if not path.exists():
         return hashlib.sha256(b"").hexdigest()
-    return file_sha256(path, maximum=MAX_COMMAND_OUTPUT_BYTES, allow_empty=True)
+    return file_sha256(path, maximum=maximum, allow_empty=True)
 
 
 def _load_runtime_replay(root: Path, name: str, expected_command: str) -> dict[str, Any] | None:
@@ -1221,6 +1336,11 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             stderr_path=candidate_stderr,
             timeout_seconds=300,
             environment=_tool_environment(),
+            # `protect` writes every warning to stdout before it publishes the
+            # bounded JSON report. Keep the ordinary 1 MiB limit for other
+            # subprocesses, but allow this producer up to the same hard bound
+            # as its report so large ELF warning sets can finish and classify.
+            max_output_bytes=MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
         )
         if candidate_path.is_file() and not candidate_path.is_symlink() and candidate_path.stat().st_size > 0:
             candidate_generated = True
@@ -1262,8 +1382,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 "urprotect.protect",
                 ["urprotect", "protect", "<SOURCE>", "--output", "<CANDIDATE>", "--function-id", selector, "--pass", *policy_row["passes"]],
                 candidate_status,
-                _hash_log(candidate_stdout),
-                _hash_log(candidate_stderr),
+                _hash_log(candidate_stdout, maximum=MAX_PRODUCER_PROCESS_OUTPUT_BYTES),
+                _hash_log(candidate_stderr, maximum=MAX_PRODUCER_PROCESS_OUTPUT_BYTES),
             )
             end_to_end["status"] = "rejected"
             end_to_end["firstFailure"] = _first_failure(
@@ -1511,22 +1631,58 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 stdout_path=work / "rehydration-check.stdout", stderr_path=work / "rehydration-check.stderr",
                 timeout_seconds=60, environment=checker_env,
             )
-            if protected_check_status != 0 or rehydration_check_status != 0:
-                if end_to_end["status"] == "passed":
-                    diagnostic = _first_failure(
-                        "byte-dependent-source-checks", "IndependentCheckerRejected",
-                        "An independent retained-evidence checker rejected the completed chain.",
-                        make_replay_record(
-                            "real-sample.source-byte-checker",
-                            ["real-sample.source-byte-checker", "<EVIDENCE-ROOT>"], 1,
-                            _hash_log(work / "protected-check.stdout"),
-                            _hash_log(work / "protected-check.stderr"),
-                        ),
+            if end_to_end["firstFailure"] is None:
+                protected_diagnostic = (
+                    _independent_checker_diagnostic("protected-image-evidence", work / "protected-check.stderr")
+                    if protected_check_status != 0
+                    and protected_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES
+                    else None
+                )
+                rehydration_diagnostic = (
+                    _independent_checker_diagnostic("rehydration-evidence", work / "rehydration-check.stderr")
+                    if rehydration_check_status != 0
+                    and rehydration_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES
+                    else None
+                )
+                completed_rejection = (
+                    ("protected-image-evidence", protected_check_status, "protected-check")
+                    if protected_check_status != 0
+                    and protected_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES else
+                    ("rehydration-evidence", rehydration_check_status, "rehydration-check")
+                    if rehydration_check_status != 0
+                    and rehydration_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES else None
+                )
+                unavailable_checker = (
+                    ("protected-image-evidence", protected_check_status, "protected-check")
+                    if protected_check_status in CHECKER_SUPERVISOR_FAILURE_STATUSES else
+                    ("rehydration-evidence", rehydration_check_status, "rehydration-check")
+                    if rehydration_check_status in CHECKER_SUPERVISOR_FAILURE_STATUSES else None
+                )
+                replay_checker = completed_rejection or unavailable_checker
+                replay_prefix = replay_checker[2] if replay_checker is not None else "protected-check"
+                replay = make_replay_record(
+                    "real-sample.independent-evidence-checker",
+                    ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+                    0 if replay_checker is None else replay_checker[1],
+                    _hash_log(work / f"{replay_prefix}.stdout"),
+                    _hash_log(work / f"{replay_prefix}.stderr"),
+                )
+                checker_stage, checker_failure = project_independent_checker_outcome(
+                    protected_status=protected_check_status,
+                    rehydration_status=rehydration_check_status,
+                    protected_diagnostic=protected_diagnostic,
+                    rehydration_diagnostic=rehydration_diagnostic,
+                    replay=replay,
+                )
+                stages.append(checker_stage)
+                end_to_end["stages"] = stages
+                if checker_failure is not None:
+                    end_to_end["status"] = (
+                        "environment-unavailable"
+                        if checker_failure["diagnostic"].get("code") == INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+                        else "rejected"
                     )
-                    end_to_end["status"] = "rejected"
-                    end_to_end["firstFailure"] = diagnostic
-                    stages[-1]["status"] = "failed"
-                    end_to_end["stages"] = stages
+                    end_to_end["firstFailure"] = checker_failure
 
     candidate_generated = product_sha256 is not None
     candidate_rejected = candidate_generated and not phase1_transformed

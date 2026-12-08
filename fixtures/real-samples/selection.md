@@ -62,7 +62,7 @@ The `alpine-libarchive` source row now uses the signed index's `libarchive-tools
 | `cmake` | CMake | debian bookworm arm64 package<br>`cmake_3.25.1-1_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/cmake` | `validated` |
 | `ffmpeg` | FFmpeg | debian bookworm arm64 package<br>`ffmpeg_5.1.9-0+deb12u1_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/ffmpeg` | `validated` |
 | `nginx` | nginx | debian bookworm arm64 package<br>`nginx_1.22.1-9+deb12u9_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/sbin/nginx` | `validated` |
-| `nodejs` | Node.js | termux package<br>`nodejs_26.4.0-1_aarch64.deb` | `bionic`<br>`/system/bin/linker64` | `data/data/com.termux/files/usr/bin/node` | `validated` |
+| `nodejs` | Node.js | termux package<br>`nodejs_26.14.0_aarch64.deb` | `bionic`<br>`/system/bin/linker64` | `data/data/com.termux/files/usr/bin/node` | `validated` |
 | `python` | CPython | debian bookworm arm64 package<br>`python3.11-minimal_3.11.2-6+deb12u8_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/python3.11` | `validated` |
 | `postgresql` | PostgreSQL | debian bookworm arm64 package<br>`postgresql-client-15_15.18-0+deb12u1_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/lib/postgresql/15/bin/psql` | `validated` |
 | `redis` | Redis | debian bookworm arm64 package<br>`redis-tools_7.0.15-1~deb12u7_arm64.deb` | `glibc`<br>`/lib/ld-linux-aarch64.so.1` | `usr/bin/redis-check-rdb` | `validated` |

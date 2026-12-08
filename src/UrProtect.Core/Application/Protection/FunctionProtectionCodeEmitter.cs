@@ -236,12 +236,15 @@ public sealed partial class FunctionProtectionService
                 instruction.Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.Return)
             && analysis.ExternalTailTransfers.Count == 0)
         {
-            diagnostic = new Diagnostic(
-                DiagnosticSeverity.Error,
-                DiagnosticCode.ProtectionUnsupportedInstruction,
-                "The selected function has no return instruction in its bounded CFG.",
-                analysis.Function.Value);
-            return false;
+            if (!HasClosedBoundedControlFlow(analysis))
+            {
+                diagnostic = new Diagnostic(
+                    DiagnosticSeverity.Error,
+                    DiagnosticCode.ProtectionUnsupportedInstruction,
+                    "The bounded CFG has an exit without a return, owned tail transfer, closed loop, or evidenced non-returning call.",
+                    analysis.Function.Value);
+                return false;
+            }
         }
 
         var scratchRegister = flatten && permutation ? (byte)17 : (byte)16;
@@ -608,6 +611,89 @@ public sealed partial class FunctionProtectionService
                 out _);
     }
 
+    private static bool HasClosedBoundedControlFlow(Aarch64FunctionAnalysis analysis)
+    {
+        if (!analysis.Function.TryGetEnd(out var functionEnd))
+        {
+            return false;
+        }
+
+        var blocksByStart = analysis.Blocks.ToDictionary(block => block.StartAddress);
+        var nonReturningCalls = analysis.NonReturningCallResolutions
+            .Where(resolution => !string.IsNullOrWhiteSpace(resolution.Evidence))
+            .ToDictionary(resolution => resolution.SourceAddress);
+        foreach (var block in analysis.Blocks)
+        {
+            if (block.Instructions.Count == 0)
+            {
+                return false;
+            }
+
+            var last = block.Instructions[^1];
+            var decoded = last.Decode.Instruction;
+            if (decoded is null)
+            {
+                return false;
+            }
+
+            if (decoded.ControlFlow == Aarch64ControlFlowKind.Return)
+            {
+                continue;
+            }
+
+            var fallthroughs = block.Successors
+                .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough)
+                .ToArray();
+            if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && fallthroughs.Length == 1
+                && fallthroughs[0].TargetAddress is null)
+            {
+                var calls = block.Successors
+                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Call)
+                    .ToArray();
+                if (calls.Length != 1
+                    || calls[0].TargetAddress != decoded.DirectTarget
+                    || decoded.DirectTarget is not { } target
+                    || !nonReturningCalls.TryGetValue(last.Address, out var resolution)
+                    || resolution.TargetAddress != target)
+                {
+                    return false;
+                }
+
+                continue;
+            }
+
+            if (block.Successors.Count == 0)
+            {
+                return false;
+            }
+
+            foreach (var edge in block.Successors)
+            {
+                if (edge.Kind == Aarch64ControlFlowEdgeKind.Call)
+                {
+                    continue;
+                }
+
+                if (edge.Kind == Aarch64ControlFlowEdgeKind.ExternalTailTransfer
+                    && analysis.ExternalTailTransfers.Any(transfer => transfer.SourceAddress == edge.SourceAddress))
+                {
+                    continue;
+                }
+
+                if (edge.TargetAddress is not { } targetAddress
+                    || targetAddress < analysis.Function.Value
+                    || targetAddress >= functionEnd
+                    || !blocksByStart.ContainsKey(targetAddress))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return analysis.Blocks.Count > 0;
+    }
+
     private sealed class ProtectedFunctionBuilder
     {
         public ProtectedFunctionBuilder(
@@ -782,6 +868,14 @@ public sealed partial class FunctionProtectionService
                 var isExternalJumpTableConsumerTerminator = Source.ExternalJumpTableConsumerProofs.Any(
                     proof => proof.BranchAddress == last.Address);
                 var isStableDirectCallTerminator = StableDirectCallAddresses.Contains(last.Address);
+                var isNonReturningDirectCallTerminator = Source.NonReturningCallResolutions.Any(resolution =>
+                    resolution.SourceAddress == last.Address
+                    && last.Decode.Instruction is
+                    {
+                        ControlFlow: Aarch64ControlFlowKind.DirectCall,
+                        DirectTarget: { } target,
+                    }
+                    && resolution.TargetAddress == target);
                 if (last.Decode.Instruction!.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
                     && !isTlsDescCallTerminator
                     && !isRuntimeIndirectCallTerminator
@@ -839,6 +933,21 @@ public sealed partial class FunctionProtectionService
                     || isStaticFunctionPointerCallTerminator
                     || isStableDirectCallTerminator)
                 {
+                    if (isNonReturningDirectCallTerminator)
+                    {
+                        if (!isStableDirectCallTerminator
+                            || !EmitSourceInstruction(emitter, encoder, last, diagnostics))
+                        {
+                            diagnostics.Error(
+                                DiagnosticCode.ProtectionUnsupportedInstruction,
+                                "The evidenced non-returning call is not a stable, re-encodable direct call.",
+                                last.FileOffset);
+                            return false;
+                        }
+
+                        continue;
+                    }
+
                     var fallthrough = block.Successors.SingleOrDefault(edge =>
                         edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough);
                     if (fallthrough?.TargetAddress is not { } fallthroughTarget

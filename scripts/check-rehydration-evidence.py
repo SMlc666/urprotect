@@ -1314,6 +1314,9 @@ def check_rehydration(
         evidence = record.get("layoutEvidence")
         if not isinstance(evidence, dict):
             fail("passed rehydration stage does not retain bounded layout evidence")
+        layout_schema = evidence.get("schemaVersion")
+        if type(layout_schema) is not int or layout_schema not in {3, 4}:
+            fail("rehydration layout evidence schema is unsupported")
         if evidence.get("strategyValue") != record.get("layoutStrategy"):
             fail("rehydration layout evidence strategy does not match the record")
         for field in ("sourceSha256", "outputSha256", "preservedMetadataSha256"):
@@ -1375,6 +1378,13 @@ def check_rehydration(
             fail("Native Image is not AArch64")
         if native_bytes[16:18] not in {b"\x02\x00", b"\x03\x00"}:
             fail("Native Image type is not ET_EXEC or ET_DYN")
+        if layout_schema == 4:
+            unwind_edits = evidence.get("unwindEdits")
+            if not isinstance(unwind_edits, list) or len(unwind_edits) > 4096:
+                fail("compact unwind edits are outside their bound")
+            errors = validate_compact_unwind_edits(unwind_edits, native_bytes)
+            if errors:
+                fail(errors[0])
         native_role = read_json(require_file(root, "native-image.json"))
         if native_role.get("schemaVersion") != 1 or native_role.get("artifactRole") != "native-image":
             fail("Native Image role record is unsupported")
@@ -1421,6 +1431,45 @@ def check_rehydration(
 
 def host_context_exit_status(entry_status: int) -> int:
     return 1 if entry_status < 0 else 255 if entry_status > 255 else entry_status
+
+
+def validate_compact_unwind_edits(edits: Any, native_bytes: bytes) -> list[str]:
+    """Validate schema-v4 edit fields and non-overlap before hashing ranges."""
+    if not isinstance(edits, list) or len(edits) > 4096:
+        return ["compact unwind edits are outside their bound"]
+    ranges: list[tuple[int, int, str]] = []
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != {"offset", "kind", "byteLength", "bytesSha256"}:
+            return ["compact unwind edit fields are unsupported"]
+        offset_value = edit.get("offset")
+        if not isinstance(offset_value, dict) or set(offset_value) != {"value"}:
+            return ["compact unwind edit offset is malformed"]
+        offset = offset_value.get("value")
+        kind = edit.get("kind")
+        byte_length = edit.get("byteLength")
+        digest_value = edit.get("bytesSha256")
+        if type(offset) is not int or offset < 0:
+            return ["compact unwind edit offset is invalid"]
+        if type(kind) is not int or kind != 7:
+            return ["compact unwind edit kind is unsupported"]
+        if type(byte_length) is not int or byte_length <= 0 or byte_length > MAX_NATIVE_IMAGE_BYTES:
+            return ["compact unwind edit byte length is outside its bound"]
+        if not isinstance(digest_value, str) or not DIGEST.fullmatch(digest_value):
+            return ["compact unwind edit digest is malformed"]
+        if offset > len(native_bytes) or byte_length > len(native_bytes) - offset:
+            return ["compact unwind edit exceeds the retained Native Image"]
+        ranges.append((offset, offset + byte_length, digest_value))
+
+    ordered_ranges = sorted(ranges)
+    for previous, current in zip(ordered_ranges, ordered_ranges[1:]):
+        if current[0] < previous[1]:
+            return ["compact unwind edit ranges overlap"]
+
+    native_view = memoryview(native_bytes)
+    for offset, end, expected_digest in ranges:
+        if hashlib.sha256(native_view[offset:end]).hexdigest() != expected_digest:
+            return ["compact unwind edit digest does not match the retained Native Image bytes"]
+    return []
 
 
 def check_handoff(

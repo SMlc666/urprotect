@@ -1,11 +1,66 @@
 from __future__ import annotations
 
+import hashlib
 import unittest
+from unittest import mock
 
+from scripts import evidence_load_range as RANGE
 from scripts.evidence_load_range import unique_file_backed_pt_load
+from scripts.evidence_load_range import validate_compact_unwind_edits
 
 
 class EvidenceLoadRangeTests(unittest.TestCase):
+    def test_compact_unwind_overlaps_are_rejected_before_hashing_any_range(self) -> None:
+        native = b"N" * (2 * 1024 * 1024)
+        digest = hashlib.sha256(native).hexdigest()
+        edit = {
+            "offset": {"value": 0},
+            "kind": 7,
+            "byteLength": len(native),
+            "bytesSha256": digest,
+        }
+        hash_inputs: list[tuple[type, int]] = []
+        original_sha256 = hashlib.sha256
+
+        def tracked_sha256(data=b""):
+            hash_inputs.append((type(data), len(data)))
+            return original_sha256(data)
+
+        with mock.patch.object(RANGE.hashlib, "sha256", side_effect=tracked_sha256):
+            errors = validate_compact_unwind_edits(
+                {"schemaVersion": 4, "unwindEdits": [edit, edit]}, native
+            )
+
+        self.assertIn("ranges overlap", errors[0])
+        self.assertEqual([], hash_inputs)
+
+    def test_compact_unwind_disjoint_hashes_use_views_not_range_copies(self) -> None:
+        native = b"abcdefghijklmnop"
+        edits = []
+        for offset in (0, 8):
+            segment = native[offset : offset + 8]
+            edits.append({
+                "offset": {"value": offset},
+                "kind": 7,
+                "byteLength": len(segment),
+                "bytesSha256": hashlib.sha256(segment).hexdigest(),
+            })
+        hash_inputs: list[tuple[type, int]] = []
+        original_sha256 = hashlib.sha256
+
+        def tracked_sha256(data=b""):
+            hash_inputs.append((type(data), len(data)))
+            return original_sha256(data)
+
+        with mock.patch.object(RANGE.hashlib, "sha256", side_effect=tracked_sha256):
+            errors = validate_compact_unwind_edits(
+                {"schemaVersion": 4, "unwindEdits": edits}, native
+            )
+
+        self.assertEqual([], errors)
+        self.assertEqual(2, len(hash_inputs))
+        self.assertTrue(all(data_type is memoryview for data_type, _ in hash_inputs))
+
     def test_half_open_adjacent_segment_is_not_an_intersection(self) -> None:
         image = b"abcdefgh"
         segments = [

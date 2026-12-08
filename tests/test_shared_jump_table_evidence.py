@@ -261,6 +261,33 @@ class SharedJumpTableEvidenceTests(unittest.TestCase):
         result = self.run_checker()
         self.assertEqual(0, result.returncode, result.stderr)
 
+    def test_shared_jump_table_checker_accepts_v4_compact_unwind_summaries(self) -> None:
+        rehydration_path = self.root / "rehydration.json"
+        rehydration = _read_json(rehydration_path)
+        native = (self.root / "native-image.bin").read_bytes()
+        edit_bytes = native[0x20:0x28]
+        rehydration["layoutEvidence"]["schemaVersion"] = 4
+        rehydration["layoutEvidence"]["unwindEdits"] = [{
+            "offset": {"value": 0x20},
+            "kind": 7,
+            "byteLength": len(edit_bytes),
+            "bytesSha256": _sha(edit_bytes),
+        }]
+        _write_json(rehydration_path, rehydration)
+        _refresh_manifest(self.root)
+
+        result = self.run_checker()
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertIn("Shared jump-table evidence valid", result.stdout)
+
+        rehydration["layoutEvidence"]["unwindEdits"][0]["bytesSha256"] = "0" * 64
+        _write_json(rehydration_path, rehydration)
+        _refresh_manifest(self.root)
+        rejected = self.run_checker()
+        self.assertNotEqual(0, rejected.returncode)
+        self.assertIn("digest does not match retained Native Image bytes", rejected.stderr)
+
     def test_runtime_discriminator_rejects_refreshed_cross_runtime_claim(self) -> None:
         behavior_path = self.root / "shared-table-behavior.json"
         behavior = _read_json(behavior_path)
@@ -671,6 +698,7 @@ class SharedJumpTableEvidenceTests(unittest.TestCase):
                 CHECKER.name,
                 "evidence_load_range.py",
                 "check-rehydration-evidence.py",
+                "real_sample_schema.py",
             ):
                 shutil.copyfile(ROOT / "scripts" / name, helper_root / name)
             os.mkfifo(helper_root / "native_runtime_identity.py")

@@ -638,8 +638,15 @@ def main() -> None:
         fail("selected Native Image dynsym identity does not exactly match source urp_entry")
 
     layout = rehydration.get("layoutEvidence")
-    if not isinstance(layout, dict) or layout.get("schemaVersion") != 3:
-        fail("rehydration evidence does not retain the version-3 shared-copy layout contract")
+    if (
+        not isinstance(layout, dict)
+        or type(layout.get("schemaVersion")) is not int
+        or layout.get("schemaVersion") not in {3, 4}
+    ):
+        fail("rehydration evidence does not retain the version-3 shared-copy layout contract or schema-4 compact extension")
+    compact_unwind_errors = _EVIDENCE_RANGE_HELPER.validate_compact_unwind_edits(layout, native)
+    if compact_unwind_errors:
+        fail(f"shared-table compact unwind evidence is invalid: {compact_unwind_errors[0]}")
     clones = layout.get("jumpTableClones")
     if not isinstance(clones, list) or len(clones) != 1:
         fail("the shared table does not have exactly one retained physical clone")

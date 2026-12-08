@@ -549,6 +549,7 @@
   "dependencyResolution": {
     "extractedPackages": [
       "c-ares",
+      "libc++",
       "libicu",
       "libsqlite",
       "nodejs",
@@ -602,52 +603,70 @@
   "packageRepository": "https://packages-cf.termux.dev/apt/termux-main",
   "packages": [
     {
+      "name": "c-ares",
+      "version": "1.34.9",
       "architecture": "aarch64",
+      "filename": "pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb",
+      "localFilename": "c-ares_1.34.9_aarch64.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/c/c-ares/c-ares_1.34.9_aarch64.deb",
+      "sizeBytes": 200208,
+      "sha256": "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c",
       "dependencies": {
         "Breaks": "c-ares-dev",
         "Depends": "resolv-conf",
         "Replaces": "c-ares-dev"
-      },
-      "filename": "pool/main/c/c-ares/c-ares_1.34.8_aarch64.deb",
-      "localFilename": "c-ares_1.34.8_aarch64.deb",
-      "name": "c-ares",
-      "sha256": "7681fc23e822d7988ba8b2adf3468f93ae68f724dda365cff1385096a9fa87e6",
-      "sizeBytes": 194924,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/c/c-ares/c-ares_1.34.8_aarch64.deb",
-      "version": "1.34.8"
+      }
     },
     {
+      "name": "libc++",
+      "version": "30",
       "architecture": "aarch64",
+      "filename": "pool/main/libc/libc++/libc++_30_aarch64.deb",
+      "localFilename": "libc++_30_aarch64.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/libc/libc++/libc++_30_aarch64.deb",
+      "sizeBytes": 341604,
+      "sha256": "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca",
+      "dependencies": {}
+    },
+    {
+      "name": "libicu",
+      "version": "79.1",
+      "architecture": "aarch64",
+      "filename": "pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+      "localFilename": "libicu_79.1_aarch64.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/libi/libicu/libicu_79.1_aarch64.deb",
+      "sizeBytes": 10312036,
+      "sha256": "83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c",
       "dependencies": {
         "Breaks": "libicu-dev",
         "Depends": "libc++",
         "Replaces": "libicu-dev"
-      },
-      "filename": "pool/main/libi/libicu/libicu_78.3_aarch64.deb",
-      "localFilename": "libicu_78.3_aarch64.deb",
-      "name": "libicu",
-      "sha256": "f536403f65a08fe0df6e7304184e902d54def77d5c3bd5edfd9109d57601d276",
-      "sizeBytes": 10210396,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/libi/libicu/libicu_78.3_aarch64.deb",
-      "version": "78.3"
+      }
     },
     {
+      "name": "libsqlite",
+      "version": "3.54.1-2",
       "architecture": "aarch64",
+      "filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
+      "localFilename": "libsqlite_3.54.1-2_aarch64.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
+      "sizeBytes": 679588,
+      "sha256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c",
       "dependencies": {
         "Breaks": "libsqlite-dev",
         "Depends": "zlib",
         "Replaces": "libsqlite-dev"
-      },
-      "filename": "pool/main/libs/libsqlite/libsqlite_3.53.4_aarch64.deb",
-      "localFilename": "libsqlite_3.53.4_aarch64.deb",
-      "name": "libsqlite",
-      "sha256": "0e909ce0d50fe123305446cd22e0c5edf535d40344b9b065fbdcdee52f53198d",
-      "sizeBytes": 759764,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/libs/libsqlite/libsqlite_3.53.4_aarch64.deb",
-      "version": "3.53.4"
+      }
     },
     {
+      "name": "nodejs",
+      "version": "26.14.0",
       "architecture": "aarch64",
+      "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+      "localFilename": "nodejs_26.14.0_aarch64.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+      "sizeBytes": 10598752,
+      "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
       "dependencies": {
         "Breaks": "nodejs-dev",
         "Conflicts": "nodejs-lts, nodejs-current",
@@ -655,40 +674,190 @@
         "Recommends": "npm",
         "Replaces": "nodejs-current, nodejs-dev",
         "Suggests": "clang, make, pkg-config, python"
-      },
-      "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-      "localFilename": "nodejs_26.4.0-1_aarch64.deb",
-      "name": "nodejs",
-      "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-      "sizeBytes": 10349280,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-      "version": "26.4.0-1"
+      }
     },
     {
+      "name": "npm",
+      "version": "12.2.3",
       "architecture": "all",
+      "filename": "pool/main/n/npm/npm_12.2.3_all.deb",
+      "localFilename": "npm_12.2.3_all.deb",
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/npm/npm_12.2.3_all.deb",
+      "sizeBytes": 2072908,
+      "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17",
       "dependencies": {
         "Conflicts": "nodejs (<= 25.3.0), nodejs-lts (<= 24.13.0)",
         "Depends": "nodejs | nodejs-lts"
-      },
-      "filename": "pool/main/n/npm/npm_11.20.0_all.deb",
-      "localFilename": "npm_11.20.0_all.deb",
-      "name": "npm",
-      "sha256": "a2775653a0626749138ccd6e37a7b63239f36a9e3c62a9e6740818ca4b2d088b",
-      "sizeBytes": 2025572,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/npm/npm_11.20.0_all.deb",
-      "version": "11.20.0"
+      }
     }
   ],
   "runtime": "bionic",
   "runtimeEvidence": false,
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "sourceArchiveLock": {
-    "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+    "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
     "projectId": "nodejs",
-    "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-    "sizeBytes": 10349280,
-    "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-    "version": "26.4.0-1"
+    "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
+    "sizeBytes": 10598752,
+    "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+    "version": "26.14.0"
   },
-  "status": "reviewed-runtime-lock"
+  "status": "reviewed-runtime-lock",
+  "basePackageOverrides": [
+    {
+      "package": "libc++",
+      "baseVersion": "29",
+      "lockedVersion": "30",
+      "soname": "libc++_shared.so",
+      "requiredSymbol": "_ZNSt6__ndk113__hash_memoryEPKvm",
+      "evidence": "run-48059085142-linker-diagnostic-and-libc++-30-dynsym-export"
+    }
+  ],
+  "loaderDependencyClosure": {
+    "sourceArtifactSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+    "directNeeded": [
+      {
+        "soname": "libz.so.1",
+        "provider": {
+          "kind": "base-package",
+          "name": "zlib",
+          "version": "1.3.2"
+        }
+      },
+      {
+        "soname": "libcares.so",
+        "provider": {
+          "kind": "locked-package",
+          "name": "c-ares",
+          "version": "1.34.9"
+        }
+      },
+      {
+        "soname": "libsqlite3.so",
+        "provider": {
+          "kind": "locked-package",
+          "name": "libsqlite",
+          "version": "3.54.1-2"
+        }
+      },
+      {
+        "soname": "libffi.so",
+        "provider": {
+          "kind": "base-package",
+          "name": "libffi",
+          "version": "3.8.0"
+        }
+      },
+      {
+        "soname": "libcrypto.so.3",
+        "provider": {
+          "kind": "base-package",
+          "name": "openssl",
+          "version": "1:3.6.3"
+        }
+      },
+      {
+        "soname": "libssl.so.3",
+        "provider": {
+          "kind": "base-package",
+          "name": "openssl",
+          "version": "1:3.6.3"
+        }
+      },
+      {
+        "soname": "libicui18n.so.79",
+        "provider": {
+          "kind": "locked-package",
+          "name": "libicu",
+          "version": "79.1"
+        }
+      },
+      {
+        "soname": "libicuuc.so.79",
+        "provider": {
+          "kind": "locked-package",
+          "name": "libicu",
+          "version": "79.1"
+        }
+      },
+      {
+        "soname": "libc.so",
+        "provider": {
+          "kind": "base-image",
+          "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
+        }
+      },
+      {
+        "soname": "libm.so",
+        "provider": {
+          "kind": "base-image",
+          "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
+        }
+      },
+      {
+        "soname": "libdl.so",
+        "provider": {
+          "kind": "base-image",
+          "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
+        }
+      },
+      {
+        "soname": "libc++_shared.so",
+        "provider": {
+          "kind": "locked-package",
+          "name": "libc++",
+          "version": "30"
+        }
+      }
+    ],
+    "versionNeeds": [
+      {
+        "file": "libffi.so",
+        "versions": [
+          "LIBFFI_BASE_8.0",
+          "LIBFFI_CLOSURE_8.0"
+        ]
+      },
+      {
+        "file": "libcrypto.so.3",
+        "versions": [
+          "OPENSSL_3.0.0",
+          "OPENSSL_3.2.0",
+          "OPENSSL_3.4.0",
+          "OPENSSL_3.5.0"
+        ]
+      },
+      {
+        "file": "libssl.so.3",
+        "versions": [
+          "OPENSSL_3.0.0",
+          "OPENSSL_3.2.0"
+        ]
+      },
+      {
+        "file": "libc.so",
+        "versions": [
+          "LIBC",
+          "LIBC_N"
+        ]
+      },
+      {
+        "file": "libm.so",
+        "versions": [
+          "LIBC"
+        ]
+      },
+      {
+        "file": "libdl.so",
+        "versions": [
+          "LIBC"
+        ]
+      }
+    ]
+  },
+  "packageIndex": {
+    "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
+    "sha256": "0ec4e20104bdf9b54ae413c7a609acf4de10c30d3f08a9d183fe2ba1ac77bde3",
+    "sizeBytes": 737617
+  }
 }

@@ -147,6 +147,57 @@ class BionicNodeRunnerTests(unittest.TestCase):
             "outer": outer,
         }
 
+    def _readelf_dependency_outputs(self) -> tuple[bytes, bytes]:
+        closure = self.lock["loaderDependencyClosure"]
+        dynamic_lines = [
+            f" 0x0000000000000001 (NEEDED)             Shared library: [{row['soname']}]"
+            for row in closure["directNeeded"]
+        ]
+        dynamic = (
+            f"Dynamic section at offset 0x100 contains {len(dynamic_lines)} entries:\n"
+            "  Tag        Type                         Name/Value\n"
+            + "\n".join(dynamic_lines)
+            + "\n"
+        ).encode("utf-8")
+        version_lines = [
+            f"Version needs section '.gnu.version_r' contains {len(closure['versionNeeds'])} entries:"
+        ]
+        for index, row in enumerate(closure["versionNeeds"]):
+            version_lines.append(
+                f"  0x{index * 16:04x}: Version: 1  File: {row['file']}  Cnt: {len(row['versions'])}"
+            )
+            for version_index, version in enumerate(row["versions"]):
+                version_lines.append(
+                    f"  0x{(index + 1) * 16 + version_index * 16:04x}:   Name: {version}  Flags: none  Version: {version_index + 1}"
+                )
+        return dynamic, ("\n".join(version_lines) + "\n").encode("utf-8")
+
+    def test_loader_preflight_reads_and_rejects_unprovided_direct_sonames(self) -> None:
+        dynamic, version_needs = self._readelf_dependency_outputs()
+        with patch.object(
+            RUNNER,
+            "run_bounded",
+            side_effect=[
+                RUNNER.CommandResult(0, dynamic, b""),
+                RUNNER.CommandResult(0, version_needs, b""),
+            ],
+        ) as run:
+            RUNNER.verify_loader_dependencies(Path("/locked/node"), self.lock)
+        self.assertEqual(run.call_args_list[0].args[0], ["readelf", "-dW", "/locked/node"])
+        self.assertEqual(run.call_args_list[1].args[0], ["readelf", "-VW", "/locked/node"])
+
+        unprovided = dynamic.replace(b"libz.so.1", b"libghost.so")
+        with patch.object(
+            RUNNER,
+            "run_bounded",
+            side_effect=[
+                RUNNER.CommandResult(0, unprovided, b""),
+                RUNNER.CommandResult(0, version_needs, b""),
+            ],
+        ):
+            with self.assertRaisesRegex(RUNNER.RunnerError, "libghost.so.*no locked provider"):
+                RUNNER.verify_loader_dependencies(Path("/locked/node"), self.lock)
+
     @staticmethod
     def _owned_package_stage_snapshot(stage_root: Path) -> set[Path]:
         return set(stage_root.iterdir())

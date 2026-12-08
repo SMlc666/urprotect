@@ -434,6 +434,127 @@ class RehydrationEvidenceContractTests(unittest.TestCase):
         self.runner = RUNNER.read_text(encoding="utf-8")
         self.checker = CHECKER.read_text(encoding="utf-8")
 
+    def test_rehydration_overlaps_are_rejected_before_hashing_any_summary_range(self) -> None:
+        checker = REHYDRATION_PRIVATE_CHECKER
+        unit = "runtime.rehydration.schema-four-overlap"
+        native_data = bytearray(128)
+        native_data[:6] = b"\x7fELF\x02\x01"
+        native_data[16:18] = b"\x03\x00"
+        native_data[18:20] = (183).to_bytes(2, "little")
+        native_data[64:96] = bytes(range(32))
+        native = bytes(native_data)
+        source_hash = "a" * 64
+        request_hash = "b" * 64
+        protected_hash = "c" * 64
+        producer_build_hash = "d" * 64
+        consumer_build_hash = "e" * 64
+        native_hash = "f" * 64
+        handoff_hash = "1" * 64
+        pre_handoff_hash = "2" * 64
+        metadata_hash = "3" * 64
+        role = {
+            "profile": "host-context-entry",
+            "sourceSha256": source_hash,
+            "requestSha256": request_hash,
+            "artifactSha256": protected_hash,
+            "artifactSize": 19,
+            "producerId": "test-producer",
+            "producerBuildSha256": producer_build_hash,
+            "rehydratorConsumerId": "test-consumer",
+        }
+        edit_bytes = native[64:96]
+        edit = {
+            "offset": {"value": 64},
+            "kind": 7,
+            "byteLength": len(edit_bytes),
+            "bytesSha256": hashlib.sha256(edit_bytes).hexdigest(),
+        }
+        record = {
+            "schemaVersion": 1,
+            "stage": "rehydration",
+            "status": "passed",
+            "diagnostics": [],
+            "unitId": unit,
+            "abiId": "urprotect.protected-image.v1",
+            "abiVersion": 1,
+            "architecture": "AArch64",
+            "layoutStrategy": "existing-rx-load-extension",
+            "layoutEvidence": {
+                "schemaVersion": 4,
+                "strategyValue": "existing-rx-load-extension",
+                "sourceSha256": source_hash,
+                "outputSha256": native_hash,
+                "preservedMetadataSha256": metadata_hash,
+                "outputLength": len(native),
+                "placements": [],
+                "addressMap": [],
+                "branchDecisions": [],
+                "unwindEdits": [edit, edit],
+            },
+            "profile": role["profile"],
+            "sourceSha256": source_hash,
+            "requestSha256": request_hash,
+            "protectedImageSha256": protected_hash,
+            "protectedImageSize": role["artifactSize"],
+            "producerId": role["producerId"],
+            "producerBuildSha256": producer_build_hash,
+            "consumerBuildSha256": consumer_build_hash,
+            "consumerId": role["rehydratorConsumerId"],
+            "nativeImageSha256": native_hash,
+            "nativeImageSize": len(native),
+            "firstFailureStage": None,
+            "materializationStatus": "passed",
+            "handoffRecordPath": "handoff.json",
+            "rawEvidenceManifestPath": "SHA256SUMS",
+            "handoffRecordSha256": handoff_hash,
+            "preHandoffRecordSha256": pre_handoff_hash,
+            "handoffStatus": "passed",
+        }
+        handoff = {"status": "passed", "rehydrationRecordSha256": pre_handoff_hash}
+        with tempfile.TemporaryDirectory(prefix="rehydration-schema-four-overlap-") as directory:
+            root = Path(directory)
+            (root / "rehydration.json").write_text("{}", encoding="utf-8")
+            (root / "handoff.json").write_text("{}", encoding="utf-8")
+            (root / "native-image.bin").write_bytes(native)
+
+            def fake_read_json(path: Path):
+                if path.name == "rehydration.json":
+                    return record
+                if path.name == "handoff.json":
+                    return handoff
+                raise AssertionError(f"unexpected evidence record read: {path.name}")
+
+            def fake_digest(path: Path):
+                if path.name == "handoff.json":
+                    return handoff_hash
+                if path.name == "native-image.bin":
+                    return native_hash
+                raise AssertionError(f"unexpected evidence digest: {path.name}")
+
+            hash_inputs: list[tuple[type, int]] = []
+            original_sha256 = hashlib.sha256
+
+            def tracked_sha256(data=b""):
+                hash_inputs.append((type(data), len(data)))
+                return original_sha256(data)
+
+            with (
+                mock.patch.object(checker, "read_json", side_effect=fake_read_json),
+                mock.patch.object(checker, "digest", side_effect=fake_digest),
+                mock.patch.object(checker.hashlib, "sha256", side_effect=tracked_sha256),
+                self.assertRaisesRegex(SystemExit, "compact unwind edit ranges overlap"),
+            ):
+                checker.check_rehydration(
+                    root,
+                    unit,
+                    {"status": "passed"},
+                    role,
+                    b"source bytes",
+                    b"protected bytes",
+                )
+
+        self.assertEqual([], hash_inputs)
+
     def test_workflow_runs_and_checks_rehydration_after_build(self) -> None:
         build = self.workflow.index("- name: Build\n")
         run = self.workflow.index("Run Generic Rehydration and Native Image handoff")
@@ -4000,6 +4121,38 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertIn("all table cases", result.stdout)
             self.assertIn("four fail-closed negatives", result.stdout)
+
+    def test_jump_table_checker_accepts_v4_compact_unwind_layout_evidence(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="indirect-control-layout-v4-") as directory:
+            root = Path(directory) / "evidence"
+            root.mkdir()
+            self.create_evidence(root)
+            positive = root / INDIRECT_UNIT
+            rehydration_path = positive / "rehydration.json"
+            rehydration = json.loads(rehydration_path.read_text(encoding="utf-8"))
+            native = (positive / "native-image.bin").read_bytes()
+            edit_bytes = native[0x20:0x28]
+            rehydration["layoutEvidence"]["schemaVersion"] = 4
+            rehydration["layoutEvidence"]["unwindEdits"] = [{
+                "offset": {"value": 0x20},
+                "kind": 7,
+                "byteLength": len(edit_bytes),
+                "bytesSha256": _sha(edit_bytes),
+            }]
+            _write_json(rehydration_path, rehydration)
+            _refresh_indirect_manifest(root)
+
+            result = self.run_checker(root)
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("all table cases", result.stdout)
+
+            rehydration["layoutEvidence"]["unwindEdits"][0]["bytesSha256"] = "0" * 64
+            _write_json(rehydration_path, rehydration)
+            _refresh_indirect_manifest(root)
+            rejected = self.run_checker(root)
+            self.assertNotEqual(0, rejected.returncode)
+            self.assertIn("digest does not match retained Native Image bytes", rejected.stderr)
 
     def test_missing_or_downgraded_runtime_identity_is_rejected_after_manifest_refresh(self) -> None:
         with tempfile.TemporaryDirectory(prefix="indirect-control-runtime-identity-missing-") as directory:

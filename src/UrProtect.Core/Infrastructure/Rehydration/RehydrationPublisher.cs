@@ -19,12 +19,19 @@ public sealed record RehydrationPublicationResult(
 /// <summary>Atomically publishes a successful Native Image and its hash-bound records.</summary>
 public static class RehydrationPublisher
 {
+    private const int RehydrationLayoutEvidenceSchemaVersion = 4;
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
+
+    static RehydrationPublisher()
+    {
+        JsonOptions.Converters.Add(new RehydrationLayoutEvidenceJsonConverter());
+    }
 
     public static RehydrationPublicationResult Publish(
         RehydrationResult result,
@@ -62,6 +69,12 @@ public static class RehydrationPublisher
             || string.Equals(imageHash, result.Record.ProtectedImageSha256, StringComparison.Ordinal))
         {
             diagnostics.Error(DiagnosticCode.OutputIdentityMismatch, "Native Image bytes do not match the rehydration result bindings.");
+            return new RehydrationPublicationResult(false, diagnostics.ToArray());
+        }
+
+        if (result.Record.LayoutEvidence is { } layoutEvidence
+            && !ValidateUnwindEdits(layoutEvidence, bytes, diagnostics))
+        {
             return new RehydrationPublicationResult(false, diagnostics.ToArray());
         }
 
@@ -164,6 +177,23 @@ public static class RehydrationPublisher
         var result = WriteFailureRecord(record, recordPath, bag);
         diagnostics = bag.ToArray();
         return result.Published;
+    }
+
+    /// <summary>
+    /// Builds the CLI report's record from the exact serializer projection used
+    /// for the retained rehydration record, including bounded schema-v4 layout
+    /// summaries.
+    /// </summary>
+    public static JsonElement CreateRecordJsonProjection(RehydrationRecord record)
+    {
+        ArgumentNullException.ThrowIfNull(record);
+        using var document = JsonDocument.Parse(Serialize(record));
+        if (document.RootElement.ValueKind != JsonValueKind.Object)
+        {
+            throw new InvalidOperationException("The serialized rehydration record must be a JSON object.");
+        }
+
+        return document.RootElement.Clone();
     }
 
     private static RehydrationPublicationResult WriteFailureRecord(
@@ -304,6 +334,8 @@ public static class RehydrationPublisher
                 || evidence.OutputLength is 0 or > RehydrationLimits.MaximumNativeImageBytes
                 || evidence.Placements is null
                 || evidence.Placements.Count > ElfLayoutLimits.DefaultMaximumEditCount
+                || evidence.UnwindEdits is null
+                || evidence.UnwindEdits.Count > ElfLayoutLimits.DefaultMaximumEditCount
                 || evidence.AddressMap is null
                 || evidence.AddressMap.Count > ElfLayoutLimits.DefaultMaximumEditCount
                 || evidence.BranchDecisions is null
@@ -465,6 +497,54 @@ public static class RehydrationPublisher
         return valid;
     }
 
+    private static bool ValidateUnwindEdits(
+        ElfLayoutEvidence evidence,
+        byte[] nativeImageBytes,
+        DiagnosticBag diagnostics)
+    {
+        var ranges = new List<(ulong Start, ulong End)>();
+        foreach (var edit in evidence.UnwindEdits)
+        {
+            if (edit is null
+                || edit.Kind != ElfLayoutEditKind.UnwindMetadata
+                || edit.Bytes is null
+                || edit.Bytes.Length == 0
+                || edit.Offset.Value > (ulong)nativeImageBytes.LongLength
+                || (ulong)edit.Bytes.LongLength > (ulong)nativeImageBytes.LongLength - edit.Offset.Value)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.RehydrationMalformed,
+                    "Rehydration unwind edit is outside the bounded Native Image.");
+                return false;
+            }
+
+            var start = edit.Offset.Value;
+            var end = start + (ulong)edit.Bytes.LongLength;
+            if (!nativeImageBytes.AsSpan(checked((int)start), edit.Bytes.Length).SequenceEqual(edit.Bytes))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.RehydrationMalformed,
+                    "Rehydration unwind edit bytes differ from the retained Native Image.");
+                return false;
+            }
+            ranges.Add((start, end));
+        }
+
+        var orderedRanges = ranges.OrderBy(range => range.Start).ToArray();
+        for (var index = 1; index < orderedRanges.Length; index++)
+        {
+            if (orderedRanges[index].Start < orderedRanges[index - 1].End)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.RehydrationMalformed,
+                    "Rehydration unwind edit ranges overlap.");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool IsCanonicalIdentities(IEnumerable<string> identities, Action<string> invalid)
     {
         var values = identities.ToArray();
@@ -506,6 +586,56 @@ public static class RehydrationPublisher
         alignment is 0 or 1 || alignment <= ElfLayoutLimits.DefaultMaximumAlignment && (alignment & (alignment - 1)) == 0;
 
     private static byte[] Serialize<T>(T value) => Encoding.UTF8.GetBytes(JsonSerializer.Serialize(value, JsonOptions) + "\n");
+
+    private sealed class RehydrationLayoutEvidenceJsonConverter : JsonConverter<ElfLayoutEvidence>
+    {
+        public override ElfLayoutEvidence? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            throw new NotSupportedException("Rehydration layout evidence is write-only.");
+
+        public override void Write(Utf8JsonWriter writer, ElfLayoutEvidence value, JsonSerializerOptions options)
+        {
+            writer.WriteStartObject();
+            writer.WriteNumber("schemaVersion", RehydrationLayoutEvidenceSchemaVersion);
+            WriteProperty(writer, "strategy", value.Strategy, options);
+            WriteProperty(writer, "sourceSha256", value.SourceSha256, options);
+            WriteProperty(writer, "outputSha256", value.OutputSha256, options);
+            WriteProperty(writer, "outputLength", value.OutputLength, options);
+            WriteProperty(writer, "oldProgramHeaderTable", value.OldProgramHeaderTable, options);
+            WriteProperty(writer, "newProgramHeaderTable", value.NewProgramHeaderTable, options);
+            WriteProperty(writer, "preservedMetadataSha256", value.PreservedMetadataSha256, options);
+            WriteProperty(writer, "placements", value.Placements, options);
+            WriteProperty(writer, "addressMap", value.AddressMap, options);
+            WriteProperty(writer, "branchDecisions", value.BranchDecisions, options);
+            WriteProperty(writer, "tlsFixups", value.TlsFixups, options);
+            writer.WritePropertyName("unwindEdits");
+            writer.WriteStartArray();
+            foreach (var edit in value.UnwindEdits)
+            {
+                writer.WriteStartObject();
+                WriteProperty(writer, "offset", edit.Offset, options);
+                writer.WriteNumber("kind", (int)edit.Kind);
+                writer.WriteNumber("byteLength", edit.Bytes.Length);
+                writer.WriteString("bytesSha256", Convert.ToHexString(SHA256.HashData(edit.Bytes)).ToLowerInvariant());
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+            WriteProperty(writer, "jumpTableEdits", value.JumpTableEdits, options);
+            WriteProperty(writer, "jumpTableTargetBindings", value.JumpTableTargetBindings, options);
+            WriteProperty(writer, "jumpTableClones", value.JumpTableClones, options);
+            WriteProperty(writer, "strategyValue", value.StrategyValue, options);
+            writer.WriteEndObject();
+        }
+
+        private static void WriteProperty<T>(
+            Utf8JsonWriter writer,
+            string name,
+            T value,
+            JsonSerializerOptions options)
+        {
+            writer.WritePropertyName(name);
+            JsonSerializer.Serialize(writer, value, options);
+        }
+    }
 
     private static void EnsureParentDirectory(string path)
     {

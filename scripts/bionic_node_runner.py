@@ -26,6 +26,7 @@ REPO_ROOT = SCRIPT_DIR.parent
 LOCK_DEFAULT = REPO_ROOT / "fixtures/real-samples/bionic-node-runtime-lock.json"
 MANIFEST_DEFAULT = REPO_ROOT / "fixtures/real-samples/manifest.json"
 OUTPUT_LIMIT_STATUS = 126
+ELF_DEPENDENCY_OUTPUT_LIMIT_BYTES = 8 * 1024 * 1024
 PROTOCOL_AUTHORITY = "host-generated-after-docker-inspect"
 CLEANUP_AUTHORITY = "host-generated-after-docker-inspect"
 DOCKER_INSPECT_RETRY_ATTEMPTS = 3
@@ -229,6 +230,40 @@ def verify_runpath(path: Path, expected_runpath: str, *, output_limit: int) -> s
         raise RunnerError("readelf could not verify the Node.js dynamic path metadata", "environment" if result.error else "product")
     text = (result.stdout + result.stderr).decode("utf-8", errors="strict")
     return verify_absolute_runpath(text, expected_runpath)
+
+
+def verify_loader_dependencies(path: Path, lock: dict[str, Any]) -> None:
+    """Re-read the locked Node.js ELF and fail closed on unprovided loader needs."""
+    from bionic_node_lock import validate_elf_dependency_texts
+
+    dynamic = run_bounded(
+        ["readelf", "-dW", str(path)],
+        timeout_seconds=10,
+        output_limit=ELF_DEPENDENCY_OUTPUT_LIMIT_BYTES,
+    )
+    if dynamic.error or dynamic.timed_out or dynamic.output_limited or dynamic.status != 0:
+        raise RunnerError(
+            "readelf could not verify the Node.js DT_NEEDED closure",
+            "environment" if dynamic.error else "product",
+        )
+    version_needs = run_bounded(
+        ["readelf", "-VW", str(path)],
+        timeout_seconds=10,
+        output_limit=ELF_DEPENDENCY_OUTPUT_LIMIT_BYTES,
+    )
+    if version_needs.error or version_needs.timed_out or version_needs.output_limited or version_needs.status != 0:
+        raise RunnerError(
+            "readelf could not verify the Node.js GNU version-needs closure",
+            "environment" if version_needs.error else "product",
+        )
+    try:
+        dynamic_text = (dynamic.stdout + dynamic.stderr).decode("utf-8", errors="strict")
+        version_text = (version_needs.stdout + version_needs.stderr).decode("utf-8", errors="strict")
+    except UnicodeError as error:
+        raise RunnerError("readelf loader dependency output is not valid UTF-8") from error
+    errors = validate_elf_dependency_texts(dynamic_text, version_text, lock)
+    if errors:
+        raise RunnerError("Node.js ELF loader dependency closure rejected: " + "; ".join(errors))
 
 
 def _project(manifest: dict[str, Any]) -> dict[str, Any]:
@@ -1748,6 +1783,7 @@ def _run(args: argparse.Namespace) -> int:
         runpath = verify_runpath(args.input, context["expectedRunpath"], output_limit=execution["outputBytes"])
         context["runpath"] = runpath
         context["runpathVerified"] = True
+        verify_loader_dependencies(args.input, context["lock"])
 
         runner_temp = Path(os.environ.get("RUNNER_TEMP", ""))
         if not runner_temp.is_absolute():
@@ -1770,7 +1806,7 @@ def _run(args: argparse.Namespace) -> int:
         if budget.used > budget.limit:
             raise RunnerError("Docker preflight logs exceeded the reviewed output limit", "output")
 
-        # Download only the four locked dependency archives, outside the evidence tree.
+        # Download all locked non-Node archive rows outside the evidence tree.
         if args.cache_root.is_symlink():
             raise RunnerError("bionic package cache root must not be a symlink")
         cache_root = args.cache_root.absolute()

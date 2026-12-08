@@ -77,7 +77,7 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
             {
                 "code": "UnwindMetadataMalformed",
                 "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                "offset": 19702912,
+                "offset": 20016920,
             }
             if runtime == "bionic"
             else {
@@ -136,6 +136,7 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
                 {"name": "rehydrated-native-image", "status": "not-run"},
                 {"name": "baseline-target-behavior", "status": "not-run"},
                 {"name": "byte-dependent-source-checks", "status": "not-run"},
+                {"name": "independent-retained-evidence-checks", "status": "not-run"},
             ],
         }
         if runtime == "bionic":
