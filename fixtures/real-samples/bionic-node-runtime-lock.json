@@ -656,13 +656,13 @@
         "Replaces": "nodejs-current, nodejs-dev",
         "Suggests": "clang, make, pkg-config, python"
       },
-      "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-      "localFilename": "nodejs_26.4.0-1_aarch64.deb",
+      "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+      "localFilename": "nodejs_26.14.0_aarch64.deb",
       "name": "nodejs",
-      "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-      "sizeBytes": 10349280,
-      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-      "version": "26.4.0-1"
+      "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
+      "sizeBytes": 10598752,
+      "url": "https://packages-cf.termux.dev/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+      "version": "26.14.0"
     },
     {
       "architecture": "all",
@@ -683,12 +683,12 @@
   "runtimeEvidence": false,
   "schemaVersion": 1,
   "sourceArchiveLock": {
-    "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+    "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
     "projectId": "nodejs",
-    "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-    "sizeBytes": 10349280,
-    "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-    "version": "26.4.0-1"
+    "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
+    "sizeBytes": 10598752,
+    "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+    "version": "26.14.0"
   },
   "status": "reviewed-runtime-lock"
 }

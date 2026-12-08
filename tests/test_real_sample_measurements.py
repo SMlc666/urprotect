@@ -537,15 +537,15 @@ class RealSampleMeasurementTests(unittest.TestCase):
     def test_bionic_tranche_selected_row_requires_a_completed_terminal_outcome(self) -> None:
         identity = {
             "table": "dynsym",
-            "index": 20826,
+            "index": 6681,
             "name": "main",
-            "address": "0x240ef80",
+            "address": "0x249a278",
             "size": 8,
         }
         policy_row = {
             "selectionStatus": "selected",
-            "selectors": ["dynsym:20826"],
-            "selectorReview": [{"selector": "dynsym:20826", "identity": identity}],
+            "selectors": ["dynsym:6681"],
+            "selectorReview": [{"selector": "dynsym:6681", "identity": identity}],
         }
         inventory = {"status": "complete", "symbols": [identity]}
         incomplete_report = {
@@ -566,14 +566,14 @@ class RealSampleMeasurementTests(unittest.TestCase):
     def test_bionic_tranche_selector_review_must_match_inventory_identity(self) -> None:
         identity = {
             "table": "dynsym",
-            "index": 20826,
+            "index": 6681,
             "name": "main",
-            "address": "0x240ef80",
+            "address": "0x249a278",
             "size": 8,
         }
         policy_row = {
-            "selectors": ["dynsym:20826"],
-            "selectorReview": [{"selector": "dynsym:20826", "identity": identity}],
+            "selectors": ["dynsym:6681"],
+            "selectorReview": [{"selector": "dynsym:6681", "identity": identity}],
         }
         inventory = {
             "status": "complete",

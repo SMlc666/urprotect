@@ -40,12 +40,12 @@ SOURCE_SHA256 = "a" * 64
 CANDIDATE_SHA256 = "b" * 64
 NODEJS_IDENTITY = {
     "table": "dynsym",
-    "index": 20826,
+    "index": 6681,
     "name": "main",
-    "address": "0x240ef80",
+    "address": "0x249a278",
     "size": 8,
 }
-NODEJS_SOURCE_SHA256 = "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6"
+NODEJS_SOURCE_SHA256 = "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37"
 
 
 def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
@@ -301,13 +301,13 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     "severity": "Warning",
                     "code": "UnwindMetadataUnsupported",
                     "message": "CFI opcode 0x2D is preserved as opaque data.",
-                    "offset": 19702973,
+                    "offset": 20016982,
                 },
                 {
                     "severity": "Error",
                     "code": "UnwindMetadataMalformed",
                     "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                    "offset": 19702912,
+                    "offset": 20016920,
                 },
             ],
         }
@@ -316,7 +316,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             "diagnostic": {
                 "code": "UnwindMetadataMalformed",
                 "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                "offset": 19702912,
+                "offset": 20016920,
             },
         }
 
@@ -334,7 +334,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         "severity": "Error",
                         "code": "UnwindMetadataMalformed",
                         "message": "Unsafe path /private/input.elf",
-                        "offset": 19702912,
+                        "offset": 20016920,
                     },
                 ],
             },
@@ -777,7 +777,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 "tier": "pr",
                 "sourceSha256": NODEJS_SOURCE_SHA256,
                 "selection": {
-                    "resolutions": [{"selector": "dynsym:20826", "matches": [NODEJS_IDENTITY]}],
+                    "resolutions": [{"selector": "dynsym:6681", "matches": [NODEJS_IDENTITY]}],
                 },
             }
             (protection_root / "inventory.json").write_text(
@@ -814,13 +814,13 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         "severity": "Error",
                         "code": "UnwindMetadataMalformed",
                         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                        "offset": 19702912,
+                    "offset": 20016920,
                     }],
                     "functions": [{
                         "table": "dynsym",
-                        "tableIndex": 20826,
+                        "tableIndex": 6681,
                         "name": "main",
-                        "address": 0x240EF80,
+                        "address": 0x249A278,
                         "size": 8,
                         "selected": True,
                         "transformed": True,
@@ -861,7 +861,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                     "diagnostic": {
                         "code": "UnwindMetadataMalformed",
                         "message": "The .eh_frame_hdr contains bytes outside its declared FDE table.",
-                        "offset": 19702912,
+                        "offset": 20016920,
                     },
                 },
                 result["endToEnd"]["producerOutcome"],
@@ -870,7 +870,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertTrue(all(stage["status"] == "not-run" for stage in result["endToEnd"]["stages"][2:]))
             self.assertEqual(1, process.call_count)
             self.assertIn("--function-id", process.call_args.args[0])
-            self.assertEqual("dynsym:20826", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
+            self.assertEqual("dynsym:6681", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
             written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(result["endToEnd"], written["endToEnd"])
 
@@ -894,7 +894,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
         runtime, selector, _policy_row = E2E.resolve_selected_row_policy(
             "nodejs", project_by_id["nodejs"], policy
         )
-        self.assertEqual(("bionic", "dynsym:20826"), (runtime, selector))
+        self.assertEqual(("bionic", "dynsym:6681"), (runtime, selector))
 
         with self.assertRaisesRegex(E2E.RowError, "measured-ineligible"):
             E2E.resolve_selected_row_policy("alpine-7zip", project_by_id["alpine-7zip"], policy)

@@ -2657,16 +2657,16 @@
         "upstreamUrl": "https://nodejs.org/",
         "provenance": {
           "sourceKind": "termux-package",
-          "archiveUrl": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-          "version": "26.4.0-1",
-          "archivePath": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
-          "archiveSha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
-          "archiveSizeBytes": 10349280,
+          "archiveUrl": "https://mirror.iscas.ac.cn/termux/apt/termux-main/pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+          "version": "26.14.0",
+          "archivePath": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
+          "archiveSha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
+          "archiveSizeBytes": 10598752,
           "boundedExtraction": {
             "memberLimit": 100000,
             "expandedBytesLimit": 2147483648,
             "archiveBytesLimit": 67108864,
-            "localArchiveBytes": 10349280,
+            "localArchiveBytes": 10598752,
             "declaredArtifactVerified": true,
             "artifactResolvesWithinArchive": true
           },
@@ -2746,28 +2746,31 @@
             "applicable": true,
             "required": true,
             "expectedResult": "validated",
-            "reason": "Every one of the locked 100 receives static ELF and UrProtect evidence before any dynamic oracle."
+            "reason": "Every one of the locked 100 receives static ELF and UrProtect evidence before any dynamic oracle.",
+            "reviewStatus": "revalidated-locally"
           },
           "baseline": {
             "applicable": true,
             "required": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The reviewed five-archive Termux/bionic Node.js closure is acquired and extracted without package-manager execution.",
+            "reason": "The former 26.4.0-1 archive was verified unavailable on five mirrors. The refreshed Node.js 26.14.0 Bionic package and locked runtime closure must be acquired and executed on the native Bionic oracle; failures remain explicit.",
             "mode": "runtime-closure",
             "invocation": "declared-artifact-version",
-            "expectedStatus": 0
+            "expectedStatus": 0,
+            "reviewStatus": "pending-hosted-evidence"
           },
           "outerWrapper": {
             "applicable": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "Node.js declares an absolute DT_RUNPATH; the locked runner preserves the Termux prefix and executes the packed wrapper through the reviewed path-preserving profile.",
+            "reason": "The refreshed Node.js 26.14.0 Bionic package and locked runtime closure must pass the path-preserving outer-wrapper oracle on the native Bionic runner.",
             "mode": "outer-path-preserving",
             "compare": [
               "status",
               "stdout",
               "stderr"
             ],
-            "expectedStatus": 0
+            "expectedStatus": 0,
+            "reviewStatus": "pending-hosted-evidence"
           },
           "hostContext": {
             "applicable": false,
@@ -2809,6 +2812,14 @@
           ],
           "featureTags": "record-only",
           "source": "AArch64 CI readelf/UrProtect scan; registry does not guess binary size or relocation counts."
+        },
+        "postLockRefreshEvidence": {
+          "version": "26.14.0",
+          "sourceSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+          "static": "revalidated-locally",
+          "baseline": "pending-hosted-evidence",
+          "outerWrapper": "pending-hosted-evidence",
+          "note": "The prior Bionic baseline and outer-wrapper observations used the removed 26.4.0-1 archive and do not establish outcomes for this binary."
         }
       },
       {

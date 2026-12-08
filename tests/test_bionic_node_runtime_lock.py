@@ -56,15 +56,15 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
     def test_node_source_archive_url_is_synchronized_without_changing_package_identity(self) -> None:
         source_url = (
             "https://mirror.iscas.ac.cn/termux/apt/termux-main/"
-            "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
+            "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
         )
         source_identity = {
             "projectId": "nodejs",
-            "version": "26.4.0-1",
-            "filename": "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb",
+            "version": "26.14.0",
+            "filename": "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb",
             "url": source_url,
-            "sizeBytes": 10349280,
-            "sha256": "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090",
+            "sizeBytes": 10598752,
+            "sha256": "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c",
         }
         candidate_document = json.loads(CANDIDATES.read_text(encoding="utf-8"))
         candidate = next(
@@ -120,10 +120,39 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         document = copy.deepcopy(self.lock)
         document["sourceArchiveLock"]["url"] = (
             "https://packages.termux.dev/apt/termux-main/"
-            "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
+            "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
         )
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
+
+    def test_refreshed_binary_review_keeps_bionic_execution_expectations_pending(self) -> None:
+        project = next(
+            item for item in self.manifest["corpus"]["projects"]
+            if item["projectId"] == "nodejs"
+        )
+        review = project["postLockRefreshEvidence"]
+        self.assertEqual(review["version"], "26.14.0")
+        self.assertEqual(
+            review["sourceSha256"],
+            "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
+        )
+        self.assertEqual(review["static"], "revalidated-locally")
+        self.assertEqual(review["baseline"], "pending-hosted-evidence")
+        self.assertEqual(review["outerWrapper"], "pending-hosted-evidence")
+        policy = project["executionPolicy"]
+        self.assertEqual(policy["static"]["expectedResult"], "validated")
+        self.assertEqual(policy["baseline"]["expectedResult"], "accepted-and-runs")
+        self.assertEqual(policy["outerWrapper"]["expectedResult"], "accepted-and-runs")
+        self.assertEqual(policy["baseline"]["reviewStatus"], "pending-hosted-evidence")
+        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "pending-hosted-evidence")
+        closures = json.loads(CLOSURES.read_text(encoding="utf-8"))
+        for layer in ("baseline", "outerWrapper"):
+            self.assertEqual(
+                closures["projects"]["nodejs"][layer]["reviewStatus"],
+                "pending-hosted-evidence",
+            )
+        self.assertFalse(self.lock["runtimeEvidence"])
+        self.assertEqual(self.lock["compatibilityStatus"], "not-established")
 
     def test_runtime_closure_anchors_the_reviewed_lock_digest(self) -> None:
         closures = json.loads(CLOSURES.read_text(encoding="utf-8"))

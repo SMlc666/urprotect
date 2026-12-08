@@ -269,7 +269,7 @@ class RealSampleManifestTests(unittest.TestCase):
         self.assertEqual(node["baseline"]["expectedResult"], "accepted-and-runs")
         self.assertEqual(node["outerWrapper"]["expectedResult"], "accepted-and-runs")
         self.assertEqual(node["outerWrapper"]["mode"], "outer-path-preserving")
-        self.assertIn("five-archive", node["baseline"]["reason"])
+        self.assertIn("five mirrors", node["baseline"]["reason"])
 
     def test_dynamic_et_exec_samples_retain_explicit_runtime_boundary(self) -> None:
         projects = {project["projectId"]: project for project in self.manifest["corpus"]["projects"]}

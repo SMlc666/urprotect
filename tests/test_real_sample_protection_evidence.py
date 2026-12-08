@@ -58,9 +58,9 @@ FUNCTION_IDENTITY = {
 }
 NODEJS_IDENTITY = {
     "table": "dynsym",
-    "index": 20826,
+    "index": 6681,
     "name": "main",
-    "address": "0x240ef80",
+    "address": "0x249a278",
     "size": 8,
 }
 
@@ -667,7 +667,7 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         lock_sha256 = hashlib.sha256(lock_path.read_bytes()).hexdigest()
         record.update({
             "projectId": "nodejs",
-            "sourceSha256": "a0d21a1589312919114b24a5cc520c30ab7f26f9985b3f0c643c153172ebd1e6",
+            "sourceSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
             "selectorIdentity": NODEJS_IDENTITY,
             "runtimeIdentity": {
                 "runtime": "bionic",
@@ -1033,7 +1033,7 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             bash_amendment["behaviorProbe"],
         )
         self.assertEqual("dynsym:140", policy["projects"]["caddy"]["selectors"][0])
-        self.assertEqual("dynsym:20826", policy["projects"]["nodejs"]["selectors"][0])
+        self.assertEqual("dynsym:6681", policy["projects"]["nodejs"]["selectors"][0])
         self.assertEqual("ineligible", policy["projects"]["alpine-7zip"]["selectionStatus"])
         self.assertEqual("dynsym:247", policy["projects"]["alpine-fsarchiver"]["selectors"][0])
         self.assertEqual("dynsym:151", policy["projects"]["alpine-dropbear"]["selectors"][0])
@@ -1051,17 +1051,17 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         self.assertEqual(expected, set(policy["projects"]))
         self.assertEqual(
             {
-                "selector": "dynsym:20826",
+                "selector": "dynsym:6681",
                 "identity": {
                     "table": "dynsym",
-                    "index": 20826,
+                    "index": 6681,
                     "name": "main",
-                    "address": "0x240ef80",
+                    "address": "0x249a278",
                     "size": 8,
                 },
                 "reason": (
-                    "Retain the Slice 3 frozen Bionic Node.js main selector and measured identity; "
-                    "this tranche does not qualify the Bionic lock or transformation."
+                    "Re-derived from the locked Node.js 26.14.0 ELF; this selector update does not "
+                    "qualify the Bionic lock or transformation."
                 ),
             },
             policy["projects"]["nodejs"]["selectorReview"][0],

@@ -29,7 +29,7 @@
       "resolver": "termux-container-v1",
       "execution": "locked-native-arm64-termux-container",
       "nodejsLock": "bionic-node-runtime-lock.json",
-      "nodejsLockSha256": "aed615ec4de17471d38b90f68c12727bfafec83a9e9538dc169dba8fc02fb651",
+      "nodejsLockSha256": "28af6f57fa24f94a2275b09722361245288561f24828b32394108edeb350fda7",
       "packageRepository": "https://packages-cf.termux.dev/apt/termux-main",
       "image": "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4",
       "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
@@ -401,7 +401,8 @@
         "expectedStatus": 0,
         "invocation": "declared-artifact-version",
         "mode": "runtime-closure",
-        "reason": "The reviewed five-archive Termux/bionic Node.js closure is acquired and extracted without package-manager execution."
+        "reason": "Bionic execution against the refreshed Node.js 26.14.0 archive remains pending native hosted evidence; environment-unavailable outcomes fail the gate.",
+        "reviewStatus": "pending-hosted-evidence"
       },
       "outerWrapper": {
         "compare": [
@@ -412,7 +413,8 @@
         "expectedResult": "accepted-and-runs",
         "expectedStatus": 0,
         "mode": "outer-path-preserving",
-        "reason": "Node.js declares an absolute DT_RUNPATH; the locked runner preserves the Termux prefix and executes the packed wrapper through the reviewed path-preserving profile."
+        "reason": "Bionic execution against the refreshed Node.js 26.14.0 archive remains pending native hosted evidence; environment-unavailable outcomes fail the gate.",
+        "reviewStatus": "pending-hosted-evidence"
       }
     },
     "python": {

@@ -26,10 +26,10 @@ CANDIDATE_ARTIFACT_SHA256 = "ccd8022aef3671e4d0f33d9756adfbabd12bb057b1735732246
 CANDIDATE_WORKFLOW_RUN_ID = 37105636258
 BASE_INVENTORY_COUNT = 86
 BASE_INVENTORY_SHA256 = "a1023a8f537845b556776b67790c4bc8f8c49a56efbe1d248565b5f970b0327f"
-NODE_ARCHIVE_PATH = "pool/main/n/nodejs/nodejs_26.4.0-1_aarch64.deb"
-NODE_VERSION = "26.4.0-1"
-NODE_ARCHIVE_SHA256 = "eaf3ed8a6e4b72ebaa8c2cb3bad778c577cdf9ea87ca91761213d8a3940fc090"
-NODE_ARCHIVE_SIZE_BYTES = 10349280
+NODE_ARCHIVE_PATH = "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
+NODE_VERSION = "26.14.0"
+NODE_ARCHIVE_SHA256 = "04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c"
+NODE_ARCHIVE_SIZE_BYTES = 10598752
 TERMUX_PREFIX = "/data/data/com.termux/files/usr"
 TERMUX_SHELL = TERMUX_PREFIX + "/bin/sh"
 NODE_SOURCE_URL = "https://mirror.iscas.ac.cn/termux/apt/termux-main/" + NODE_ARCHIVE_PATH
@@ -100,7 +100,7 @@ EXPECTED_PACKAGES: dict[str, dict[str, Any]] = {
         "version": NODE_VERSION,
         "architecture": "aarch64",
         "filename": NODE_ARCHIVE_PATH,
-        "localFilename": "nodejs_26.4.0-1_aarch64.deb",
+        "localFilename": "nodejs_26.14.0_aarch64.deb",
         "url": NODE_LOCK_URL,
         "sizeBytes": NODE_ARCHIVE_SIZE_BYTES,
         "sha256": NODE_ARCHIVE_SHA256,
