@@ -61,16 +61,26 @@ PR-tier observation does not qualify the runtime lock:
 `compatibilityStatus` remains `not-established`, `runtimeEvidence` remains
 false, and the Bionic support claim remains unqualified. Run
 [#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
-acquired the refreshed 26.14.0 archive and passed static validation, but both
-baseline and outer-wrapper execution exited 1 in the Bionic linker because
-`libicui18n.so.79` was missing. The old 26.4.0-1 success does not carry forward.
-The lock's `libicu` dependency was still 78.3; it now binds the exact 79.1
-archive (SHA-256
-`83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c`), whose
-payload provides the `.79` ICU sonames and whose `libc++` dependency is in the
-locked image. These runtime outcomes remain pending a hosted rerun with the
-refreshed closure. Nightly and release evidence remain pending, and neither
-binary's runtime observation validates `nodejs` as transformed.
+acquired Node.js 26.14.0 and passed static validation, but baseline and outer
+execution exited 1 because `libicui18n.so.79` was absent. The later run
+[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
+passed setup and wrapper packing, then both target invocations exited 1 with
+empty stdout. Its 374-byte baseline stderr and 290-byte outer stderr say the
+Bionic linker cannot locate `_ZNSt6__ndk113__hash_memoryEPKvm`; this is the
+actual current failure, not the earlier ICU diagnostic.
+
+The checked-in schema-2 lock now binds the Node.js ELF's 12 direct
+`DT_NEEDED` SONAMEs and six GNU version-needs groups to the image inventory or
+locked packages. `libicu` 79.1 was already refreshed. This round adds the
+Termux `libc++` 30 archive as a data-only override of base-image `libc++` 29
+(its exported dynamic symbol table contains the missing symbol), and refreshes
+the mirror-rotated c-ares 1.34.8 → 1.34.9, libsqlite 3.53.4 → 3.54.1-2, and
+npm 11.20.0 → 12.2.3 archives. The exact package index digest and package
+hashes are recorded in the lock. A local preflight now re-reads the locked
+ELF and rejects any direct SONAME or version need not covered by that closure.
+The new closure still needs a hosted native rerun; baseline and outer remain
+runtime-failure pending that evidence. Nightly and release remain open, and
+neither binary's runtime observation validates `nodejs` as transformed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -197,18 +207,22 @@ reviews `dynsym:6681` → `main` (`0x249a278`, size 8) against ELF SHA-256
 Release CLI static validation passes. The function-protection CLI stops at
 exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no
 candidate was published and no transformed-function acceptance is claimed.
-Run #48051287790 independently passed the static layer but observed
-`runtime-failure` for both baseline and outer-wrapper: the linker reported
-`libicui18n.so.79 not found` and each target exited 1. The wrapper packed
-successfully. The old closure pinned `libicu` 78.3; the refreshed lock now pins
-the exact 79.1 archive and its `.79` ICU sonames. Runtime review remains pending
-a hosted rerun with that closure; the `accepted-and-runs` gate requirements
-remain. The Bionic tranche gate rejects `environment-unavailable`
-runtime-closure, baseline or outer-wrapper layer, and row-measurement evidence.
-The same artifact's function-protection report remains candidate-stage
-`CandidateUnavailable` / `Unknown` / `ProducerOutcomeUnavailable`, separate
-from these runtime results; the local CLI still reports the unwind-header
-failure recorded above.
+Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
+recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
+[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
+is the current runtime evidence: target status 1 in baseline and outer, with
+empty stdout and the linker diagnostic that `_ZNSt6__ndk113__hash_memoryEPKvm`
+cannot be found. The wrapper packed successfully and setup exited 0, so this
+is still a runtime failure. The refreshed closure pins libc++ 30 over image
+libc++ 29 and updates c-ares to 1.34.9, libsqlite to 3.54.1-2, and npm to
+12.2.3 from the captured mirror index; all direct Node.js SONAMEs and GNU
+version needs are now bound by a local preflight. Hosted baseline/outer
+acceptance remains pending. The Bionic tranche gate still rejects
+`environment-unavailable` runtime-closure, baseline or outer-wrapper layer,
+and row-measurement evidence. The same artifact's function-protection report
+remains candidate-stage `CandidateUnavailable` / `Unknown` /
+`ProducerOutcomeUnavailable`, separate from these runtime results; the local
+CLI still reports the unwind-header failure recorded above.
 The prior `dynsym:20826` identity and
 `AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
 archive and remain historical.

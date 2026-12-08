@@ -398,25 +398,32 @@ locked ELF (SHA-256
 Release CLI static validation passes. The refreshed function-protection CLI
 replay exits 4 and fails closed at `SemanticPlan` with `InvalidInput` /
 `UnwindMetadataMalformed` at offset 20,016,920; no candidate was published and
-no transformed function is accepted. Hosted run
+no transformed function is accepted. Run
 [#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
-acquired this archive and passed static validation, but both `node --version`
-and the outer-wrapper invocation exited 1 in the Bionic linker with
-`libicui18n.so.79 not found`. Their stdout was empty; the wrapper packed
-successfully, so this is a loader dependency failure rather than a pack failure
-or a post-start crash. The Node.js ELF needs `libicui18n.so.79` and
-`libicuuc.so.79`, while the lock still supplied `libicu` 78.3. The closure now
-pins the exact `libicu` 79.1 package (10,312,036 bytes, SHA-256
-`83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c`), whose
-payload includes those `.79` sonames and whose `Depends: libc++` is satisfied
-by the locked image. Baseline and outer-wrapper statuses remain pending a
-hosted rerun with the refreshed closure; `accepted-and-runs` is still the
-required result. The same artifact's function-protection report remains
-candidate-stage `CandidateUnavailable` / `Unknown` /
-`ProducerOutcomeUnavailable`; that is separate from the loader failure, and the
-local CLI still reports the `.eh_frame_hdr` error above. The Bionic lock remains
-`compatibilityStatus=not-established` / unqualified, and `runtimeEvidence`
-remains false.
+is historical for the earlier ICU 78.3 pin: it passed static validation but
+the linker could not find `libicui18n.so.79`. After the 79.1 correction, run
+[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
+passed setup and wrapper packing but both target invocations exited 1 in the
+Bionic linker. Baseline stderr is 374 bytes and outer stderr is 290 bytes;
+both report the missing C++ symbol
+`_ZNSt6__ndk113__hash_memoryEPKvm`, with empty stdout. This is the current
+runtime failure; the earlier ICU failure is resolved, while runtime acceptance
+is still pending.
+
+The schema-2 lock records all 12 direct Node.js `DT_NEEDED` SONAMEs and their
+providers, plus all six GNU version-needs groups. It uses the exact Termux
+libc++ 30 archive over the image's libc++ 29 because the new archive exports
+the reported symbol; it also refreshes mirror-rotated c-ares 1.34.8 → 1.34.9,
+libsqlite 3.53.4 → 3.54.1-2, and npm 11.20.0 → 12.2.3. The package index
+digest and archive size/SHA-256 values are bound in the lock. A new runner
+preflight compares `readelf` output from the locked Node.js binary with the
+direct dependency closure and rejects missing providers or changed GNU version
+needs before running either target. Hosted baseline/outer rerun remains
+required; the Bionic lock remains `compatibilityStatus=not-established` /
+unqualified, and `runtimeEvidence` remains false. The function-protection
+report remains candidate-stage `CandidateUnavailable` / `Unknown` /
+`ProducerOutcomeUnavailable`, separate from these runtime results, and the
+local CLI still reports the `.eh_frame_hdr` error above.
 
 The earlier exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 used the removed Node.js 26.4.0-1 archive and old selector `dynsym:20826`;
