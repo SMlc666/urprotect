@@ -309,6 +309,105 @@ public sealed class GenericRehydrationTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void PublisherRetainsLargeUnwindEditsAsCompactNativeImageBoundSummaries()
+    {
+        var source = CreateSourceWithProgramHeaderSlot();
+        var emitted = Emit(source);
+        var result = GenericRehydrationEngine.Rehydrate(
+            source,
+            emitted.ArtifactBytes!,
+            Options(source, emitted.Role!.RequestSha256));
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+
+        var originalBytes = result.NativeImage!.Bytes;
+        // Large synthetic replacement bytes isolate the serializer bound; the output range is retained exactly.
+        var appendedBytes = new byte[1_100_000];
+        for (var index = 0; index < appendedBytes.Length; index++)
+        {
+            appendedBytes[index] = (byte)(index % 251);
+        }
+        var nativeBytes = new byte[originalBytes.Length + appendedBytes.Length];
+        originalBytes.CopyTo(nativeBytes, 0);
+        appendedBytes.CopyTo(nativeBytes, originalBytes.Length);
+        var nativeHash = Sha256(nativeBytes);
+        var evidence = result.Record.LayoutEvidence! with
+        {
+            OutputLength = (ulong)nativeBytes.Length,
+            OutputSha256 = nativeHash,
+            UnwindEdits = new[]
+            {
+                new ElfLayoutByteEdit(
+                    new FileOffset((ulong)originalBytes.Length),
+                    appendedBytes,
+                    ElfLayoutEditKind.UnwindMetadata),
+            },
+        };
+        var nativeImage = result.NativeImage with
+        {
+            Bytes = nativeBytes,
+            Descriptor = result.NativeImage.Descriptor with
+            {
+                NativeImageSha256 = nativeHash,
+                NativeImageSize = nativeBytes.LongLength,
+            },
+            LayoutEvidence = evidence,
+        };
+        var record = result.Record with
+        {
+            NativeImageSha256 = nativeHash,
+            NativeImageSize = nativeBytes.LongLength,
+            LayoutEvidence = evidence,
+        };
+        var expandedResult = new RehydrationResult(nativeImage, record, result.Diagnostics);
+
+        using var directory = new TemporaryDirectory();
+        var publication = RehydrationPublisher.Publish(
+            expandedResult,
+            directory.Path("native-image.bin"),
+            directory.Path("native-image.json"),
+            directory.Path("rehydration.json"));
+
+        Assert.True(publication.Published, string.Join(Environment.NewLine, publication.Diagnostics));
+        var recordBytes = File.ReadAllBytes(directory.Path("rehydration.json"));
+        Assert.True(recordBytes.Length < 1024 * 1024);
+        using var document = JsonDocument.Parse(recordBytes);
+        var layout = document.RootElement.GetProperty("layoutEvidence");
+        Assert.Equal(4, layout.GetProperty("schemaVersion").GetInt32());
+        var edit = Assert.Single(layout.GetProperty("unwindEdits").EnumerateArray());
+        Assert.Equal((ulong)originalBytes.Length, edit.GetProperty("offset").GetProperty("value").GetUInt64());
+        Assert.Equal(appendedBytes.Length, edit.GetProperty("byteLength").GetInt32());
+        Assert.Equal(Sha256(appendedBytes), edit.GetProperty("bytesSha256").GetString());
+        Assert.False(edit.TryGetProperty("bytes", out _));
+
+        var mismatchedEditBytes = appendedBytes.ToArray();
+        mismatchedEditBytes[^1] ^= 0x01;
+        var mismatchedEvidence = evidence with
+        {
+            UnwindEdits = new[]
+            {
+                new ElfLayoutByteEdit(
+                    new FileOffset((ulong)originalBytes.Length),
+                    mismatchedEditBytes,
+                    ElfLayoutEditKind.UnwindMetadata),
+            },
+        };
+        var mismatchedResult = expandedResult with
+        {
+            Record = expandedResult.Record with { LayoutEvidence = mismatchedEvidence },
+        };
+        var rejected = RehydrationPublisher.Publish(
+            mismatchedResult,
+            directory.Path("mismatched-native-image.bin"),
+            directory.Path("mismatched-native-image.json"),
+            directory.Path("mismatched-rehydration.json"));
+        Assert.False(rejected.Published);
+        Assert.False(File.Exists(directory.Path("mismatched-native-image.bin")));
+        Assert.False(File.Exists(directory.Path("mismatched-native-image.json")));
+        Assert.False(File.Exists(directory.Path("mismatched-rehydration.json")));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void PublisherRejectsPartialOrMismatchedSuccessBindings()
     {
         var source = CreateSourceWithProgramHeaderSlot();

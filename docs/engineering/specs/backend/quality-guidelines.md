@@ -729,6 +729,15 @@ python3 scripts/check-real-sample-evidence.py MANIFEST --tier TIER \
   stage records. In sanitized real-sample evidence, baseline status and stream
   hashes in behavior comparisons must match the retained
   `baseline-isolation.json`; equality flags alone are not evidence of equality.
+- Independent Protected Image and rehydration checker results are retained in
+  their own ordered end-to-end stage. A checker rejection must identify the
+  failed checker and retain the same sanitized reason in both that check and
+  `firstFailure`; it must not be projected as a failure of source-byte checks.
+  Rehydration layout evidence schema 4 summarizes each unwind edit with its
+  output offset, edit kind, byte length, and SHA-256. The rehydration checker
+  verifies the digest against the corresponding Native Image byte range. Do
+  not duplicate whole rewritten unwind sections in the bounded JSON record or
+  raise its per-file byte limit to accommodate duplicated bytes.
 - A non-Bionic end-to-end success must retain `runtimeIdentity.loaderSha256`,
   measured from the actual loader bytes resolved inside that row's runtime
   closure. Loader symlinks are resolved within the closure root; missing,
