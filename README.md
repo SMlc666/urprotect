@@ -535,6 +535,15 @@ validated positives and 30 terminal rejections. The Slice 3 artifact
 is historical for these five rows. This is PR-tier evidence only; nightly and
 release remain open, and the Bionic lock remains unqualified.
 
+Local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
+rows and gdb `xrealloc` beyond their former CFG errors. Two publish CLI
+candidates (`zip`, `gdb`); three reach later relocation/import failures
+(`ffmpeg`, `perl`, `traceroute`). These local runs establish no validated
+positive. Run #47830336270 remains the hosted evidence of record until a fresh
+artifact passes independent validation. The historical `gnu-bash`
+`dynsym:2385` `main` selector is not active in that artifact; its current
+selected function is `dynsym:260` `test_binop`.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible

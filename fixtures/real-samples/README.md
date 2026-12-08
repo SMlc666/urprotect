@@ -357,6 +357,16 @@ value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
 checksummed child evidence remains relocatable.
 
+Local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
+rows and gdb `xrealloc` beyond their earlier producer diagnostics. Exact
+function/FDE extents and versioned PLT ownership close the reported paths;
+`zip` and `gdb` publish CLI candidates, while `ffmpeg`, `perl`, and `traceroute`
+stop later on unowned relocation/import semantics. These are local producer
+observations, not independent end-to-end positives. Run #47830336270 remains
+the hosted evidence of record until a fresh artifact passes the independent
+gate. The earlier `gnu-bash` `dynsym:2385` `main` outcome is historical; that
+artifact's active selector is `dynsym:260` `test_binop`.
+
 Terminal rejections remain unresolved engineering debt until converted into
 validated positives or supported by evidence of fundamental theoretical
 impossibility. Closing three-tier measurement acceptance confirms complete
