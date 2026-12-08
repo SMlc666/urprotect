@@ -401,14 +401,13 @@ replay exits 4 and fails closed at `SemanticPlan` with `InvalidInput` /
 no transformed function is accepted. Run
 [#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
 is historical for the earlier ICU 78.3 pin: it passed static validation but
-the linker could not find `libicui18n.so.79`. After the 79.1 correction, run
+the linker could not find `libicui18n.so.79`. Run
 [#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
-passed setup and wrapper packing but both target invocations exited 1 in the
-Bionic linker. Baseline stderr is 374 bytes and outer stderr is 290 bytes;
-both report the missing C++ symbol
-`_ZNSt6__ndk113__hash_memoryEPKvm`, with empty stdout. This is the current
-runtime failure; the earlier ICU failure is resolved, while runtime acceptance
-is still pending.
+then recorded a missing libc++ symbol after setup and wrapper packing passed.
+Run [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
+used the refreshed closure: baseline and outer-wrapper both exited 0, printed
+`v26.14.0`, and were behavior-equivalent. This is PR-tier runtime evidence
+only; nightly/release remain open and the Bionic lock remains unqualified.
 
 The schema-2 lock records all 12 direct Node.js `DT_NEEDED` SONAMEs and their
 providers, plus all six GNU version-needs groups. It uses the exact Termux
@@ -418,12 +417,17 @@ libsqlite 3.53.4 → 3.54.1-2, and npm 11.20.0 → 12.2.3. The package index
 digest and archive size/SHA-256 values are bound in the lock. A new runner
 preflight compares `readelf` output from the locked Node.js binary with the
 direct dependency closure and rejects missing providers or changed GNU version
-needs before running either target. Hosted baseline/outer rerun remains
-required; the Bionic lock remains `compatibilityStatus=not-established` /
-unqualified, and `runtimeEvidence` remains false. The function-protection
-report remains candidate-stage `CandidateUnavailable` / `Unknown` /
-`ProducerOutcomeUnavailable`, separate from these runtime results, and the
-local CLI still reports the `.eh_frame_hdr` error above.
+needs before running either target. The same run's function-protection replay
+exited 125 with non-empty stdout and empty stderr, leaving no raw CLI producer
+report for classification; the artifact projected `CandidateUnavailable` / `Unknown` /
+`ProducerOutcomeUnavailable`. The output limit is the producer runner's 1 MiB
+capture bound, not Bionic isolation: the `urprotect protect` CLI prints its
+diagnostics before writing its report, so the runner terminated it first. The
+candidate subprocess now has a 16 MiB bound matching the producer-report limit;
+the next hosted run must confirm the retained `InvalidInput` /
+`UnwindMetadataMalformed` at offset 20,016,920. Runtime success remains PR-tier
+only; the Bionic lock remains `compatibilityStatus=not-established` /
+unqualified, and `runtimeEvidence` remains false.
 
 The earlier exact-head PR run [#47617021851](https://github.com/SMlc666/urprotect/actions/runs/47617021851)
 used the removed Node.js 26.4.0-1 archive and old selector `dynsym:20826`;

@@ -56,18 +56,17 @@ runner implements locked archive acquisition, data-only extraction,
 `/system/bin/linker64` execution, and path-preserving outer-wrapper
 oracles. The lock metadata and candidate provenance are not runtime evidence.
 The earlier exact-head Slice 4c PR run records positive Bionic baseline and
-outer-wrapper execution for the then-locked Node.js 26.4.0-1 binary. That
-PR-tier observation does not qualify the runtime lock:
-`compatibilityStatus` remains `not-established`, `runtimeEvidence` remains
-false, and the Bionic support claim remains unqualified. Run
-[#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
-acquired Node.js 26.14.0 and passed static validation, but baseline and outer
-execution exited 1 because `libicui18n.so.79` was absent. The later run
-[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
-passed setup and wrapper packing, then both target invocations exited 1 with
-empty stdout. Its 374-byte baseline stderr and 290-byte outer stderr say the
-Bionic linker cannot locate `_ZNSt6__ndk113__hash_memoryEPKvm`; this is the
-actual current failure, not the earlier ICU diagnostic.
+outer-wrapper execution for the then-locked Node.js 26.4.0-1 binary. The
+refreshed 26.14.0 closure first exposed a missing ICU SONAME in run
+[#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790),
+then a libc++ symbol mismatch in
+[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142).
+Run [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
+used the refreshed closure: baseline and outer-wrapper both exited 0, printed
+`v26.14.0`, and were behavior-equivalent. This is PR-tier runtime evidence
+only. Nightly and release evidence remain open; `compatibilityStatus` remains
+`not-established`, `runtimeEvidence` remains false, and the Bionic support
+claim remains unqualified.
 
 The checked-in schema-2 lock now binds the Node.js ELF's 12 direct
 `DT_NEEDED` SONAMEs and six GNU version-needs groups to the image inventory or
@@ -78,9 +77,10 @@ the mirror-rotated c-ares 1.34.8 → 1.34.9, libsqlite 3.53.4 → 3.54.1-2, and
 npm 11.20.0 → 12.2.3 archives. The exact package index digest and package
 hashes are recorded in the lock. A local preflight now re-reads the locked
 ELF and rejects any direct SONAME or version need not covered by that closure.
-The new closure still needs a hosted native rerun; baseline and outer remain
-runtime-failure pending that evidence. Nightly and release remain open, and
-neither binary's runtime observation validates `nodejs` as transformed.
+Run #48070954614 records the required baseline and outer-wrapper results for
+the PR tier; nightly and release remain open. Bionic qualification remains
+`not-established` / `runtimeEvidence=false`; this runtime observation does not
+validate `nodejs` as transformed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -209,20 +209,27 @@ exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no
 candidate was published and no transformed-function acceptance is claimed.
 Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
 recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
-[#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
-is the current runtime evidence: target status 1 in baseline and outer, with
-empty stdout and the linker diagnostic that `_ZNSt6__ndk113__hash_memoryEPKvm`
-cannot be found. The wrapper packed successfully and setup exited 0, so this
-is still a runtime failure. The refreshed closure pins libc++ 30 over image
-libc++ 29 and updates c-ares to 1.34.9, libsqlite to 3.54.1-2, and npm to
-12.2.3 from the captured mirror index; all direct Node.js SONAMEs and GNU
-version needs are now bound by a local preflight. Hosted baseline/outer
-acceptance remains pending. The Bionic tranche gate still rejects
+#48059085142 then recorded the libc++ 29/30 symbol mismatch. Run
+[#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
+is the current PR-tier runtime evidence: baseline and outer-wrapper both
+exited 0, printed `v26.14.0`, and were behavior-equivalent with the refreshed
+closure. The lock pins libc++ 30 over image libc++ 29 and updates c-ares to
+1.34.9, libsqlite to 3.54.1-2, and npm to 12.2.3 from the captured mirror
+index; all direct Node.js SONAMEs and GNU version needs are bound by the local
+preflight. Nightly and release remain open, and Bionic remains unqualified.
+The same run's function-protection candidate replay exited 125 with empty
+stderr and non-empty stdout. The producer report was not retained, so the row
+was projected as `Unknown` / `ProducerOutcomeUnavailable`; the local CLI's
+reviewed result remains `InvalidInput` / `UnwindMetadataMalformed` at offset
+20,016,920. The runner's ordinary 1 MiB subprocess output cap terminated the
+CLI before it published its JSON report. The candidate path now allows up to
+the producer report's 16 MiB bound while preserving the smaller cap for other
+subprocesses. A fresh hosted run must confirm the expected producer outcome.
+The Bionic tranche gate still rejects
 `environment-unavailable` runtime-closure, baseline or outer-wrapper layer,
 and row-measurement evidence. The same artifact's function-protection report
-remains candidate-stage `CandidateUnavailable` / `Unknown` /
-`ProducerOutcomeUnavailable`, separate from these runtime results; the local
-CLI still reports the unwind-header failure recorded above.
+records candidate-stage `CandidateUnavailable` / `Unknown` /
+`ProducerOutcomeUnavailable`, separate from the passing runtime results.
 The prior `dynsym:20826` identity and
 `AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
 archive and remain historical.

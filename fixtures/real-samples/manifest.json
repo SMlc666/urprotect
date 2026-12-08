@@ -2753,16 +2753,16 @@
             "applicable": true,
             "required": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
+            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48070954614 acquired Node.js 26.14.0 with the refreshed closure; baseline and outer-wrapper both exited 0, printed v26.14.0, and were behavior-equivalent. This is PR-tier runtime evidence only; nightly/release evidence and Bionic lock qualification remain open. The same run's function-protection producer replay is a separate output-capture failure documented in the Phase 2 plan.",
             "mode": "runtime-closure",
             "invocation": "declared-artifact-version",
             "expectedStatus": 0,
-            "reviewStatus": "pending-hosted-rerun"
+            "reviewStatus": "passed-pr-tier"
           },
           "outerWrapper": {
             "applicable": true,
             "expectedResult": "accepted-and-runs",
-            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48059085142 acquired Node.js 26.14.0 and passed static validation, but baseline and outer-wrapper target execution exited 1: the Bionic linker could not locate _ZNSt6__ndk113__hash_memoryEPKvm. The pinned image contains libc++ 29, whose runtime did not provide that symbol. The lock now overlays the exact Termux libc++ 30 archive and refreshes the rotated c-ares, libsqlite, and npm archives from the captured Termux mirror index; a native hosted rerun must establish accepted-and-runs. Runtime failure and Bionic not-established status remain in force.",
+            "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48070954614 acquired Node.js 26.14.0 with the refreshed closure; baseline and outer-wrapper both exited 0, printed v26.14.0, and were behavior-equivalent. This is PR-tier runtime evidence only; nightly/release evidence and Bionic lock qualification remain open. The same run's function-protection producer replay is a separate output-capture failure documented in the Phase 2 plan.",
             "mode": "outer-path-preserving",
             "compare": [
               "status",
@@ -2770,7 +2770,7 @@
               "stderr"
             ],
             "expectedStatus": 0,
-            "reviewStatus": "pending-hosted-rerun"
+            "reviewStatus": "passed-pr-tier"
           },
           "hostContext": {
             "applicable": false,
@@ -2817,11 +2817,16 @@
           "version": "26.14.0",
           "sourceSha256": "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
           "static": "validated-hosted",
-          "baseline": "runtime-failure",
-          "outerWrapper": "runtime-failure",
-          "note": "Run 48051287790 exposed the stale ICU 78.3 pin; after the ICU 79.1 correction, run 48059085142 advanced to a missing C++ runtime symbol. The refreshed pins below address the unavailable c-ares, libsqlite, and npm archives plus the libc++ symbol mismatch; hosted runtime acceptance remains pending.",
-          "hostedRunId": 48059085142,
-          "runtimeFailureDiagnostic": "CANNOT LINK EXECUTABLE: cannot locate symbol \"_ZNSt6__ndk113__hash_memoryEPKvm\"",
+          "baseline": "accepted-and-runs",
+          "outerWrapper": "accepted-and-runs",
+          "note": "Run 48070954614 acquired the refreshed 26.14.0 binary and libc++ 30 overlay; baseline and outer-wrapper both exited 0, returned v26.14.0, and were behavior-equivalent. This is PR-tier runtime evidence only. The same run's function-protection producer replay exited 125 and remains a separate candidate-diagnostic retention failure; see the Phase 2 plan.",
+          "hostedRunId": 48070954614,
+          "runtimeFailureDiagnostic": null,
+          "previousRuntimeFailure": {
+            "hostedRunId": 48059085142,
+            "diagnostic": "CANNOT LINK EXECUTABLE: cannot locate symbol \"_ZNSt6__ndk113__hash_memoryEPKvm\"",
+            "resolvedBy": "libc++ 30 data-only overlay"
+          },
           "closureRefresh": {
             "packages": [
               {
@@ -2849,7 +2854,7 @@
                 "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17"
               }
             ],
-            "status": "pending-hosted-rerun"
+            "status": "accepted-pr-tier-only"
           }
         }
       },

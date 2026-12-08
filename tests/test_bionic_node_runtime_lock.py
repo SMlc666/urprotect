@@ -125,24 +125,29 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
 
-    def test_latest_hosted_run_retains_the_libcxx_failure_and_pending_recheck(self) -> None:
+    def test_latest_hosted_run_records_runtime_pass_and_separate_candidate_capture_failure(self) -> None:
         project = next(
             item for item in self.manifest["corpus"]["projects"]
             if item["projectId"] == "nodejs"
         )
         review = project["postLockRefreshEvidence"]
         self.assertEqual(review["version"], "26.14.0")
-        self.assertEqual(review["hostedRunId"], 48059085142)
+        self.assertEqual(review["hostedRunId"], 48070954614)
         self.assertEqual(
             review["sourceSha256"],
             "c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37",
         )
         self.assertEqual(review["static"], "validated-hosted")
-        self.assertEqual(review["baseline"], "runtime-failure")
-        self.assertEqual(review["outerWrapper"], "runtime-failure")
+        self.assertEqual(review["baseline"], "accepted-and-runs")
+        self.assertEqual(review["outerWrapper"], "accepted-and-runs")
+        self.assertIsNone(review["runtimeFailureDiagnostic"])
         self.assertEqual(
-            review["runtimeFailureDiagnostic"],
-            'CANNOT LINK EXECUTABLE: cannot locate symbol "_ZNSt6__ndk113__hash_memoryEPKvm"',
+            review["previousRuntimeFailure"],
+            {
+                "hostedRunId": 48059085142,
+                "diagnostic": 'CANNOT LINK EXECUTABLE: cannot locate symbol "_ZNSt6__ndk113__hash_memoryEPKvm"',
+                "resolvedBy": "libc++ 30 data-only overlay",
+            },
         )
         self.assertEqual(review["closureRefresh"], {
             "packages": [
@@ -171,19 +176,19 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
                     "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17",
                 },
             ],
-            "status": "pending-hosted-rerun",
+            "status": "accepted-pr-tier-only",
         })
         policy = project["executionPolicy"]
         self.assertEqual(policy["static"]["expectedResult"], "validated")
         self.assertEqual(policy["baseline"]["expectedResult"], "accepted-and-runs")
         self.assertEqual(policy["outerWrapper"]["expectedResult"], "accepted-and-runs")
-        self.assertEqual(policy["baseline"]["reviewStatus"], "pending-hosted-rerun")
-        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "pending-hosted-rerun")
+        self.assertEqual(policy["baseline"]["reviewStatus"], "passed-pr-tier")
+        self.assertEqual(policy["outerWrapper"]["reviewStatus"], "passed-pr-tier")
         closures = json.loads(CLOSURES.read_text(encoding="utf-8"))
         for layer in ("baseline", "outerWrapper"):
             self.assertEqual(
                 closures["projects"]["nodejs"][layer]["reviewStatus"],
-                "pending-hosted-rerun",
+                "passed-pr-tier",
             )
         self.assertFalse(self.lock["runtimeEvidence"])
         self.assertEqual(self.lock["compatibilityStatus"], "not-established")
