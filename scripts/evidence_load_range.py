@@ -5,11 +5,62 @@ impose a disjointness policy on unrelated ELF segments.
 """
 from __future__ import annotations
 
+import hashlib
 import os
+import re
 import stat
 from pathlib import Path
+from typing import Any
 
 MAX_U64_ENDPOINT = 1 << 64
+MAX_COMPACT_UNWIND_EDIT_COUNT = 4096
+COMPACT_UNWIND_DIGEST = re.compile(r"^[0-9a-f]{64}$")
+
+
+def validate_compact_unwind_edits(layout: Any, native_image: bytes) -> list[str]:
+    """Validate schema-v4 compact unwind summaries against retained Native bytes."""
+    if not isinstance(layout, dict) or type(layout.get("schemaVersion")) is not int:
+        return ["compact unwind layout schema is malformed"]
+    if layout["schemaVersion"] == 3:
+        return []
+    if layout["schemaVersion"] != 4:
+        return ["compact unwind layout schema is unsupported"]
+
+    edits = layout.get("unwindEdits")
+    if not isinstance(edits, list) or len(edits) > MAX_COMPACT_UNWIND_EDIT_COUNT:
+        return ["compact unwind edits are outside their bound"]
+
+    ranges: list[tuple[int, int]] = []
+    expected_fields = {"offset", "kind", "byteLength", "bytesSha256"}
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != expected_fields:
+            return ["compact unwind edit fields are unsupported"]
+        offset_record = edit.get("offset")
+        if not isinstance(offset_record, dict) or set(offset_record) != {"value"}:
+            return ["compact unwind edit offset is malformed"]
+        offset = offset_record.get("value")
+        byte_length = edit.get("byteLength")
+        if type(offset) is not int or offset < 0:
+            return ["compact unwind edit offset is invalid"]
+        if type(edit.get("kind")) is not int or edit["kind"] != 7:
+            return ["compact unwind edit kind is unsupported"]
+        if type(byte_length) is not int or byte_length <= 0 or byte_length > len(native_image):
+            return ["compact unwind edit byte length is outside its bound"]
+        digest = edit.get("bytesSha256")
+        if not isinstance(digest, str) or COMPACT_UNWIND_DIGEST.fullmatch(digest) is None:
+            return ["compact unwind edit digest is malformed"]
+        if offset > len(native_image) or byte_length > len(native_image) - offset:
+            return ["compact unwind edit exceeds the retained Native Image"]
+        native_digest = hashlib.sha256(native_image[offset : offset + byte_length]).hexdigest()
+        if native_digest != digest:
+            return ["compact unwind edit digest does not match retained Native Image bytes"]
+        ranges.append((offset, offset + byte_length))
+
+    ordered_ranges = sorted(ranges)
+    for previous, current in zip(ordered_ranges, ordered_ranges[1:]):
+        if current[0] < previous[1]:
+            return ["compact unwind edit ranges overlap"]
+    return []
 
 
 def resolve_isolated_evidence_root(path: Path, label: str) -> Path:

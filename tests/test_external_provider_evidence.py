@@ -26,6 +26,42 @@ SPEC.loader.exec_module(CHECKER)
 
 
 class ExternalProviderRootResourceBoundsTests(unittest.TestCase):
+    def test_external_provider_layout_consumer_checks_v4_summaries_against_native_bytes(self) -> None:
+        native = b"native image with compact unwind bytes"
+        edit_bytes = b"compact unwind"
+        offset = native.index(edit_bytes)
+        summary = {
+            "offset": {"value": offset},
+            "kind": 7,
+            "byteLength": len(edit_bytes),
+            "bytesSha256": CHECKER.sha256_bytes(edit_bytes),
+        }
+        layout = {"schemaVersion": 4, "unwindEdits": [summary]}
+
+        errors = CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(layout, native)
+
+        self.assertEqual([], errors)
+        forged = {**summary, "bytesSha256": "0" * 64}
+        errors = CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 4, "unwindEdits": [forged]}, native
+        )
+        self.assertIn("digest does not match retained Native Image bytes", errors[0])
+        self.assertEqual([], CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 3}, native
+        ))
+        self.assertIn("fields are unsupported", CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 4, "unwindEdits": [{**summary, "bytes": "raw"}]}, native
+        )[0])
+        self.assertIn("kind is unsupported", CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 4, "unwindEdits": [{**summary, "kind": True}]}, native
+        )[0])
+        self.assertIn("ranges overlap", CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 4, "unwindEdits": [summary, summary]}, native
+        )[0])
+        self.assertIn("outside their bound", CHECKER._INDIRECT._RANGE_HELPER.validate_compact_unwind_edits(
+            {"schemaVersion": 4, "unwindEdits": [summary] * 4097}, native
+        )[0])
+
     def test_manifest_writer_accepts_exact_empty_count_limits_and_rejects_plus_one_before_file_open(self) -> None:
         original_open = os.open
         opened_flags: list[int] = []
@@ -552,6 +588,42 @@ class ExternalProviderClosedRootTamperingTests(unittest.TestCase):
         for relative in ("protected-image.bin", "protected-image.json", "stage.json"):
             rows.append(f"{CHECKER.sha256_bytes((root / relative).read_bytes())}  {relative}")
         (root / "producer-manifest.txt").write_text("\n".join(rows) + "\n", encoding="ascii")
+
+    def test_current_external_provider_root_accepts_v4_layout_contract(self) -> None:
+        rehydration = CHECKER.read_json(self.origin, "rehydration.json")
+        self.assertEqual(4, rehydration["layoutEvidence"]["schemaVersion"])
+        report = CHECKER.validate_root(self.origin, write_report=False)
+        self.assertEqual(CHECKER.UNIT_ID, report["unitId"])
+        self.assertEqual("scoped-observation-not-promoted", report["acceptanceState"])
+
+    def test_v4_compact_layout_summary_is_bound_to_retained_native_bytes(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="provider-v4-unwind-summary-") as temporary:
+            root = self._copy(temporary)
+            rehydration_path = root / "rehydration.json"
+            rehydration = json.loads(rehydration_path.read_text(encoding="utf-8"))
+            self.assertEqual(4, rehydration["layoutEvidence"]["schemaVersion"])
+            rehydration["layoutEvidence"]["unwindEdits"] = [{
+                "offset": {"value": 0},
+                "kind": 7,
+                "byteLength": 8,
+                "bytesSha256": "0" * 64,
+            }]
+            self._write_json(root, "rehydration.json", rehydration)
+
+            native_role = json.loads((root / "native-image.json").read_text(encoding="utf-8"))
+            native_role["rehydrationRecordSha256"] = CHECKER.sha256_bytes(rehydration_path.read_bytes())
+            self._write_json(root, "native-image.json", native_role)
+            command = json.loads((root / "rehydration-command.json").read_text(encoding="utf-8"))
+            command["record"] = rehydration
+            command["nativeImage"] = native_role
+            self._write_json(root, "rehydration-command.json", command)
+            self._refresh_manifest_entries(
+                root,
+                {"rehydration.json", "native-image.json", "rehydration-command.json"},
+            )
+
+            with self.assertRaisesRegex(SystemExit, "digest does not match retained Native Image bytes"):
+                CHECKER.validate_root(root, write_report=False)
 
     def _refresh_native_image_chain(self, root: Path, mutate, *, rerun_handoffs: bool = True) -> None:
         native_path = root / "native-image.bin"

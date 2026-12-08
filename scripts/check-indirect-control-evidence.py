@@ -184,7 +184,8 @@ EXPECTED_CASE_SYMBOLS = [f"urp_jump_table_case{index}" for index in EXPECTED_CAS
 EXPECTED_TRACE = "0x1167f95b"
 EXPECTED_ENTRY_STATUS = 91
 EXPECTED_FAILURE_STAGE = "protected-image-producer"
-ELF_LAYOUT_EVIDENCE_SCHEMA_VERSION = 3
+ELF_LAYOUT_EVIDENCE_CLONE_CONTRACT_VERSION = 3
+ELF_LAYOUT_EVIDENCE_SUPPORTED_VERSIONS = {ELF_LAYOUT_EVIDENCE_CLONE_CONTRACT_VERSION, 4}
 LAYOUT_PERMISSION_READ = 4
 LAYOUT_OWNERSHIP_AMBIGUOUS = 0
 LAYOUT_REWRITE_COPIED_AND_RETARGETED = 1
@@ -2407,11 +2408,14 @@ def check_positive(root: Path, unit: str, runtime: str = "glibc", require_runtim
         fail("Native Image metadata does not bind the exact retained Source/Native bytes")
     if (
         not is_int(layout.get("schemaVersion"))
-        or layout.get("schemaVersion") != ELF_LAYOUT_EVIDENCE_SCHEMA_VERSION
+        or layout.get("schemaVersion") not in ELF_LAYOUT_EVIDENCE_SUPPORTED_VERSIONS
     ):
-        fail("jump-table layout evidence lacks the current schema v3 clone-preserving contract")
+        fail("jump-table layout evidence lacks the current schema v3 clone-preserving contract or compatible schema v4")
     if layout.get("sourceSha256") != source_hash or layout.get("outputSha256") != native_hash:
         fail("jump-table layout evidence does not bind the retained source and Native Image")
+    compact_unwind_errors = _RANGE_HELPER.validate_compact_unwind_edits(layout, native_bytes)
+    if compact_unwind_errors:
+        fail(f"jump-table compact unwind evidence is invalid: {compact_unwind_errors[0]}")
     edit_offsets, output_target_offsets = table_entry_offsets(layout)
     if (
         not is_int(behavior.get("jumpTableEditCount"))

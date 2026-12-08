@@ -4001,6 +4001,38 @@ class IndirectControlEvidenceTests(unittest.TestCase):
             self.assertIn("all table cases", result.stdout)
             self.assertIn("four fail-closed negatives", result.stdout)
 
+    def test_jump_table_checker_accepts_v4_compact_unwind_layout_evidence(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="indirect-control-layout-v4-") as directory:
+            root = Path(directory) / "evidence"
+            root.mkdir()
+            self.create_evidence(root)
+            positive = root / INDIRECT_UNIT
+            rehydration_path = positive / "rehydration.json"
+            rehydration = json.loads(rehydration_path.read_text(encoding="utf-8"))
+            native = (positive / "native-image.bin").read_bytes()
+            edit_bytes = native[0x20:0x28]
+            rehydration["layoutEvidence"]["schemaVersion"] = 4
+            rehydration["layoutEvidence"]["unwindEdits"] = [{
+                "offset": {"value": 0x20},
+                "kind": 7,
+                "byteLength": len(edit_bytes),
+                "bytesSha256": _sha(edit_bytes),
+            }]
+            _write_json(rehydration_path, rehydration)
+            _refresh_indirect_manifest(root)
+
+            result = self.run_checker(root)
+
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertIn("all table cases", result.stdout)
+
+            rehydration["layoutEvidence"]["unwindEdits"][0]["bytesSha256"] = "0" * 64
+            _write_json(rehydration_path, rehydration)
+            _refresh_indirect_manifest(root)
+            rejected = self.run_checker(root)
+            self.assertNotEqual(0, rejected.returncode)
+            self.assertIn("digest does not match retained Native Image bytes", rejected.stderr)
+
     def test_missing_or_downgraded_runtime_identity_is_rejected_after_manifest_refresh(self) -> None:
         with tempfile.TemporaryDirectory(prefix="indirect-control-runtime-identity-missing-") as directory:
             source = Path(directory) / "source"
