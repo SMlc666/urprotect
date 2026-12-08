@@ -64,6 +64,8 @@ BLR_TARGET_PROVENANCE = re.compile(
 MAX_PRODUCER_REPORT_BYTES = 16 * 1024 * 1024
 MAX_PRODUCER_PROCESS_OUTPUT_BYTES = MAX_PRODUCER_REPORT_BYTES
 MAX_PRODUCER_DIAGNOSTIC_CHARS = 4096
+CHECKER_SUPERVISOR_FAILURE_STATUSES = frozenset({124, 125, 127})
+INDEPENDENT_CHECKER_UNAVAILABLE_CODE = "IndependentCheckerUnavailable"
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
     "ProvenUnsafe",
@@ -558,6 +560,10 @@ def project_independent_checker_outcome(
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Project the independent retained-evidence checkers as their own stage."""
     checks = []
+    check_labels = {
+        "protected-image-evidence": "Protected Image",
+        "rehydration-evidence": "rehydration",
+    }
     for check_id, status, diagnostic in (
         ("protected-image-evidence", protected_status, protected_diagnostic),
         ("rehydration-evidence", rehydration_status, rehydration_diagnostic),
@@ -566,6 +572,20 @@ def project_independent_checker_outcome(
             if diagnostic is not None:
                 raise RowError("a passing independent checker retained a failure diagnostic")
             checks.append({"id": check_id, "status": "passed"})
+            continue
+        if status in CHECKER_SUPERVISOR_FAILURE_STATUSES:
+            if diagnostic is not None:
+                raise RowError("an unavailable independent checker cannot claim a rejection diagnostic")
+            unavailable_diagnostic = {
+                "code": INDEPENDENT_CHECKER_UNAVAILABLE_CODE,
+                "message": f"The independent {check_labels[check_id]} evidence checker did not complete under the bounded runner.",
+            }
+            checks.append({
+                "id": check_id,
+                "status": "unavailable",
+                "supervisorStatus": status,
+                "diagnostic": unavailable_diagnostic,
+            })
             continue
         if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
             raise RowError("a rejected independent checker lacks a sanitized reason")
@@ -579,17 +599,21 @@ def project_independent_checker_outcome(
         checks.append({"id": check_id, "status": "failed", "diagnostic": diagnostic})
 
     failed = next((check for check in checks if check["status"] == "failed"), None)
+    unavailable = next((check for check in checks if check["status"] == "unavailable"), None)
+    stage_status = "failed" if failed is not None else "environment-unavailable" if unavailable is not None else "passed"
     stage = _stage(
         "independent-retained-evidence-checks",
-        "failed" if failed is not None else "passed",
+        stage_status,
         checks=checks,
     )
-    if failed is None:
+    if failed is None and unavailable is None:
         return stage, None
+    first_unavailable = failed if failed is not None else unavailable
+    assert first_unavailable is not None
     return stage, _first_failure(
         "independent-retained-evidence-checks",
-        failed["diagnostic"]["code"],
-        failed["diagnostic"]["message"],
+        first_unavailable["diagnostic"]["code"],
+        first_unavailable["diagnostic"]["message"],
         replay,
     )
 
@@ -645,6 +669,15 @@ def build_function_outcome(
         validation_status = "not-run"
     elif not candidate_generated:
         failure_stage = "candidate-generation"
+        validation_status = "not-run"
+    elif (
+        end_to_end.get("status") == "environment-unavailable"
+        and isinstance(failure, dict)
+        and failure.get("stage") == "independent-retained-evidence-checks"
+        and isinstance(failure.get("diagnostic"), dict)
+        and failure["diagnostic"].get("code") == INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+    ):
+        failure_stage = "independent-validation-unavailable"
         validation_status = "not-run"
     elif end_to_end.get("status") == "passed" and failure is None and phase1_transformed:
         failure_stage = None
@@ -1601,23 +1634,36 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             if end_to_end["firstFailure"] is None:
                 protected_diagnostic = (
                     _independent_checker_diagnostic("protected-image-evidence", work / "protected-check.stderr")
-                    if protected_check_status != 0 else None
+                    if protected_check_status != 0
+                    and protected_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES
+                    else None
                 )
                 rehydration_diagnostic = (
                     _independent_checker_diagnostic("rehydration-evidence", work / "rehydration-check.stderr")
-                    if rehydration_check_status != 0 else None
+                    if rehydration_check_status != 0
+                    and rehydration_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES
+                    else None
                 )
-                failed_checker = (
+                completed_rejection = (
                     ("protected-image-evidence", protected_check_status, "protected-check")
-                    if protected_check_status != 0 else
+                    if protected_check_status != 0
+                    and protected_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES else
                     ("rehydration-evidence", rehydration_check_status, "rehydration-check")
-                    if rehydration_check_status != 0 else None
+                    if rehydration_check_status != 0
+                    and rehydration_check_status not in CHECKER_SUPERVISOR_FAILURE_STATUSES else None
                 )
-                replay_prefix = failed_checker[2] if failed_checker is not None else "protected-check"
+                unavailable_checker = (
+                    ("protected-image-evidence", protected_check_status, "protected-check")
+                    if protected_check_status in CHECKER_SUPERVISOR_FAILURE_STATUSES else
+                    ("rehydration-evidence", rehydration_check_status, "rehydration-check")
+                    if rehydration_check_status in CHECKER_SUPERVISOR_FAILURE_STATUSES else None
+                )
+                replay_checker = completed_rejection or unavailable_checker
+                replay_prefix = replay_checker[2] if replay_checker is not None else "protected-check"
                 replay = make_replay_record(
                     "real-sample.independent-evidence-checker",
                     ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
-                    0 if failed_checker is None else failed_checker[1],
+                    0 if replay_checker is None else replay_checker[1],
                     _hash_log(work / f"{replay_prefix}.stdout"),
                     _hash_log(work / f"{replay_prefix}.stderr"),
                 )
@@ -1631,7 +1677,11 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 stages.append(checker_stage)
                 end_to_end["stages"] = stages
                 if checker_failure is not None:
-                    end_to_end["status"] = "rejected"
+                    end_to_end["status"] = (
+                        "environment-unavailable"
+                        if checker_failure["diagnostic"].get("code") == INDEPENDENT_CHECKER_UNAVAILABLE_CODE
+                        else "rejected"
+                    )
                     end_to_end["firstFailure"] = checker_failure
 
     candidate_generated = product_sha256 is not None

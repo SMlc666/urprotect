@@ -65,7 +65,7 @@ NODEJS_IDENTITY = {
 }
 
 
-def end_to_end_record(case: str) -> dict:
+def end_to_end_record(case: str, *, supervisor_status: int = 124) -> dict:
     stages = [
         {"name": "original-input", "status": "passed", "sourceSha256": SOURCE_SHA256},
         {"name": "candidate", "status": "passed", "candidateSha256": PRODUCT_SHA256},
@@ -169,6 +169,34 @@ def end_to_end_record(case: str) -> dict:
                 {"id": "rehydration-evidence", "status": "failed", "diagnostic": reason},
             ],
         }
+    elif case == "checker-unavailable":
+        status = "environment-unavailable"
+        reason = {
+            "code": "IndependentCheckerUnavailable",
+            "message": "The independent rehydration evidence checker did not complete under the bounded runner.",
+        }
+        first_failure = {
+            "stage": "independent-retained-evidence-checks",
+            "diagnostic": reason,
+            "replay": {
+                **replay,
+                "commandId": "real-sample.independent-evidence-checker",
+                "exitStatus": supervisor_status,
+            },
+        }
+        stages[6] = {
+            "name": "independent-retained-evidence-checks",
+            "status": "environment-unavailable",
+            "checks": [
+                {"id": "protected-image-evidence", "status": "passed"},
+                {
+                    "id": "rehydration-evidence",
+                    "status": "unavailable",
+                    "supervisorStatus": supervisor_status,
+                    "diagnostic": reason,
+                },
+            ],
+        }
     return {
         "schemaVersion": 1,
         "projectId": PROJECT_ID,
@@ -236,7 +264,7 @@ def close_root(root: Path) -> None:
     write_json(root / "checksums.json", payload)
 
 
-def make_case(root: Path, case: str) -> tuple[list[str], dict]:
+def make_case(root: Path, case: str, *, supervisor_status: int = 124) -> tuple[list[str], dict]:
     selector = "dynsym:17"
     selectors = [selector]
     matches = [FUNCTION_IDENTITY]
@@ -267,7 +295,8 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
             else "not-run"
         )
         phase1_transformed = case in {
-            "validation-failure", "independent-checker-rejection", "alias-selector", "transformed-success"
+            "validation-failure", "independent-checker-rejection", "checker-unavailable",
+            "alias-selector", "transformed-success"
         }
         if case == "no-candidate":
             first_failure = diagnostic(
@@ -286,6 +315,12 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
                 "independent-validation",
                 "EvidenceRecordOverBound",
                 "The retained rehydration.json exceeds the independent checker per-file byte bound.",
+            )
+        elif case == "checker-unavailable":
+            first_failure = diagnostic(
+                "independent-validation-unavailable",
+                "IndependentCheckerUnavailable",
+                "The independent rehydration evidence checker did not complete under the bounded runner.",
             )
         else:
             first_failure = None
@@ -369,7 +404,7 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
         "counts": counts_for(functions),
     }
     if functions:
-        report["endToEnd"] = end_to_end_record(case)
+        report["endToEnd"] = end_to_end_record(case, supervisor_status=supervisor_status)
     write_json(root / "report.json", report)
 
     if functions:
@@ -413,12 +448,12 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
 
 
 class RealSampleProtectionEvidenceTests(unittest.TestCase):
-    def check_case(self, case: str) -> tuple[list[str], dict, Path]:
+    def check_case(self, case: str, *, supervisor_status: int = 124) -> tuple[list[str], dict, Path]:
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         root = Path(temporary.name) / "function-protection"
         root.mkdir()
-        selectors, report = make_case(root, case)
+        selectors, report = make_case(root, case, supervisor_status=supervisor_status)
         errors = GATE.check_function_protection_report(
             root,
             expected_project_id=PROJECT_ID,
@@ -553,6 +588,38 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
         failed_check = checker_stage["checks"][1]
         self.assertEqual("failed", failed_check["status"])
         self.assertEqual(end_to_end["firstFailure"]["diagnostic"], failed_check["diagnostic"])
+
+    def test_checker_supervision_failure_is_unavailable_and_does_not_count_as_rejection(self) -> None:
+        for supervisor_status in (124, 125, 127):
+            with self.subTest(supervisor_status=supervisor_status):
+                errors, report, _ = self.check_case(
+                    "checker-unavailable",
+                    supervisor_status=supervisor_status,
+                )
+                self.assertEqual([], errors)
+                function = report["functions"][0]
+                self.assertEqual("not-run", function["validationStatus"])
+                self.assertFalse(function["rejected"])
+                self.assertEqual(0, report["counts"]["validatedFailed"])
+                self.assertEqual("environment-unavailable", report["endToEnd"]["status"])
+                checker_stage = report["endToEnd"]["stages"][-1]
+                self.assertEqual("environment-unavailable", checker_stage["status"])
+                unavailable_check = checker_stage["checks"][1]
+                self.assertEqual("unavailable", unavailable_check["status"])
+                self.assertEqual(supervisor_status, unavailable_check["supervisorStatus"])
+                self.assertEqual(
+                    supervisor_status,
+                    report["endToEnd"]["firstFailure"]["replay"]["exitStatus"],
+                )
+
+                invalid_status = dict(checker_stage)
+                invalid_status["checks"] = [dict(item) for item in checker_stage["checks"]]
+                invalid_status["checks"][1]["supervisorStatus"] = 1
+                gate_errors = GATE.check_independent_evidence_stage(
+                    invalid_status,
+                    report["endToEnd"]["firstFailure"],
+                )
+                self.assertTrue(any("supervisor status" in error for error in gate_errors), gate_errors)
 
     def test_transformed_success_requires_independent_validation(self) -> None:
         errors, report, _ = self.check_case("transformed-success")

@@ -57,6 +57,43 @@ def create_test_runtime_loader(runtime_root: Path, loader_path: str) -> str:
 
 
 class RealSampleProtectionOutcomeTests(unittest.TestCase):
+    def test_checker_supervision_failures_are_bounded_unavailable_outcomes(self) -> None:
+        for supervisor_status in (124, 125, 127):
+            with self.subTest(supervisor_status=supervisor_status):
+                replay = E2E.make_replay_record(
+                    "real-sample.independent-evidence-checker",
+                    ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+                    supervisor_status,
+                    hashlib.sha256(b"").hexdigest(),
+                    hashlib.sha256(b"bounded supervisor failure").hexdigest(),
+                )
+                stage, failure = E2E.project_independent_checker_outcome(
+                    protected_status=supervisor_status,
+                    rehydration_status=0,
+                    protected_diagnostic=None,
+                    rehydration_diagnostic=None,
+                    replay=replay,
+                )
+
+                self.assertEqual("environment-unavailable", stage["status"])
+                self.assertEqual("unavailable", stage["checks"][0]["status"])
+                self.assertEqual(supervisor_status, stage["checks"][0]["supervisorStatus"])
+                self.assertEqual("IndependentCheckerUnavailable", failure["diagnostic"]["code"])
+                self.assertEqual(supervisor_status, failure["replay"]["exitStatus"])
+                self.assertEqual([], GATE.check_independent_evidence_stage(stage, failure))
+
+                function = E2E.build_function_outcome(
+                    IDENTITY,
+                    SOURCE_SHA256,
+                    candidate_sha256=CANDIDATE_SHA256,
+                    phase1_transformed=True,
+                    candidate_generated=True,
+                    candidate_rejected=False,
+                    end_to_end={"status": "environment-unavailable", "firstFailure": failure},
+                )
+                self.assertEqual("not-run", function["validationStatus"])
+                self.assertEqual("independent-validation-unavailable", function["firstFailure"]["stage"])
+
     def test_runtime_loader_digest_follows_absolute_symlink_inside_closure(self) -> None:
         loader_bytes = b"registry-bound runtime loader bytes"
         with tempfile.TemporaryDirectory(prefix="real-sample-loader-closure-") as directory:
