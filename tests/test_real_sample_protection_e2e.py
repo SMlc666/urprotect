@@ -22,6 +22,12 @@ SPEC = importlib.util.spec_from_file_location("real_sample_protection_e2e", RUNN
 assert SPEC is not None and SPEC.loader is not None
 E2E = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(E2E)
+GATE_SPEC = importlib.util.spec_from_file_location(
+    "real_sample_evidence_gate", ROOT / "scripts/check-real-sample-evidence.py"
+)
+assert GATE_SPEC is not None and GATE_SPEC.loader is not None
+GATE = importlib.util.module_from_spec(GATE_SPEC)
+GATE_SPEC.loader.exec_module(GATE)
 
 IDENTITY = {
     "table": "dynsym",
@@ -1136,6 +1142,62 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E.safe_failure_message(safe),
         )
         self.assertEqual("row validation failed (RowError)", E2E.safe_failure_message(unsafe))
+
+    def test_oversized_rehydration_record_rejection_projects_to_its_own_failed_stage(self) -> None:
+        reason = {
+            "code": "EvidenceRecordOverBound",
+            "message": "The retained rehydration record exceeds the independent checker byte bound.",
+        }
+        replay = E2E.make_replay_record(
+            "real-sample.independent-evidence-checker",
+            ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+            1,
+            hashlib.sha256(b"").hexdigest(),
+            hashlib.sha256(b"rejected").hexdigest(),
+        )
+
+        stage, failure = E2E.project_independent_checker_outcome(
+            protected_status=0,
+            rehydration_status=1,
+            protected_diagnostic=None,
+            rehydration_diagnostic=reason,
+            replay=replay,
+        )
+
+        self.assertEqual("independent-retained-evidence-checks", stage["name"])
+        self.assertEqual("failed", stage["status"])
+        self.assertEqual(
+            [
+                {"id": "protected-image-evidence", "status": "passed"},
+                {"id": "rehydration-evidence", "status": "failed", "diagnostic": reason},
+            ],
+            stage["checks"],
+        )
+        self.assertEqual(stage["name"], failure["stage"])
+        self.assertEqual(reason, failure["diagnostic"])
+        self.assertEqual(replay, failure["replay"])
+        self.assertEqual([], GATE.check_independent_evidence_stage(stage, failure))
+        self.assertTrue(GATE.check_independent_evidence_stage(
+            {**stage, "checks": stage["checks"][:-1]}, failure
+        ))
+
+    def test_checker_rejection_reason_is_projected_without_raw_output(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-checker-diagnostic-") as directory:
+            stderr = Path(directory) / "checker.stderr"
+            stderr.write_text(
+                "rehydration evidence file exceeds its per-file byte bound: rehydration.json\n",
+                encoding="utf-8",
+            )
+            diagnostic = E2E._independent_checker_diagnostic("rehydration-evidence", stderr)
+            self.assertEqual("EvidenceRecordOverBound", diagnostic["code"])
+            self.assertIn("per-file byte bound", diagnostic["message"])
+
+            stderr.write_text("/tmp/private token=" + "a" * 64 + " nested target output\n", encoding="utf-8")
+            unsafe = E2E._independent_checker_diagnostic("rehydration-evidence", stderr)
+            self.assertEqual("IndependentCheckerRejected", unsafe["code"])
+            self.assertNotIn("/tmp", json.dumps(unsafe))
+            self.assertNotIn("token", json.dumps(unsafe))
+            self.assertNotIn("a" * 64, json.dumps(unsafe))
 
     def test_replay_record_rejects_path_leaks(self) -> None:
         with self.assertRaisesRegex(ValueError, "sanitized"):

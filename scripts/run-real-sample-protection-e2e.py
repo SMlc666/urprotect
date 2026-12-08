@@ -37,6 +37,7 @@ STAGE_NAMES = (
     "rehydrated-native-image",
     "baseline-target-behavior",
     "byte-dependent-source-checks",
+    "independent-retained-evidence-checks",
 )
 REPLAY_COMMANDS = frozenset({
     "urprotect.protect",
@@ -45,6 +46,7 @@ REPLAY_COMMANDS = frozenset({
     "real-sample.baseline-isolation",
     "real-sample.native-image-handoff",
     "real-sample.source-byte-checker",
+    "real-sample.independent-evidence-checker",
 })
 DIAGNOSTIC_CODE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]{0,127}$")
 SAFE_MESSAGE = re.compile(r"^[A-Za-z0-9 .,;:()_'_-]{1,256}$")
@@ -543,6 +545,77 @@ def make_replay_record(
         "stdoutSha256": stdout_sha256,
         "stderrSha256": stderr_sha256,
     }
+
+
+def project_independent_checker_outcome(
+    *,
+    protected_status: int,
+    rehydration_status: int,
+    protected_diagnostic: dict[str, str] | None,
+    rehydration_diagnostic: dict[str, str] | None,
+    replay: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any] | None]:
+    """Project the independent retained-evidence checkers as their own stage."""
+    checks = []
+    for check_id, status, diagnostic in (
+        ("protected-image-evidence", protected_status, protected_diagnostic),
+        ("rehydration-evidence", rehydration_status, rehydration_diagnostic),
+    ):
+        if status == 0:
+            if diagnostic is not None:
+                raise RowError("a passing independent checker retained a failure diagnostic")
+            checks.append({"id": check_id, "status": "passed"})
+            continue
+        if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+            raise RowError("a rejected independent checker lacks a sanitized reason")
+        if (
+            not isinstance(diagnostic.get("code"), str)
+            or not DIAGNOSTIC_CODE.fullmatch(diagnostic["code"])
+            or not isinstance(diagnostic.get("message"), str)
+            or not SAFE_MESSAGE.fullmatch(diagnostic["message"])
+        ):
+            raise RowError("an independent checker rejection reason is not sanitized")
+        checks.append({"id": check_id, "status": "failed", "diagnostic": diagnostic})
+
+    failed = next((check for check in checks if check["status"] == "failed"), None)
+    stage = _stage(
+        "independent-retained-evidence-checks",
+        "failed" if failed is not None else "passed",
+        checks=checks,
+    )
+    if failed is None:
+        return stage, None
+    return stage, _first_failure(
+        "independent-retained-evidence-checks",
+        failed["diagnostic"]["code"],
+        failed["diagnostic"]["message"],
+        replay,
+    )
+
+
+def _independent_checker_diagnostic(checker: str, stderr_path: Path) -> dict[str, str]:
+    """Retain bounded checker reasons through an explicit safe projection."""
+    label = {
+        "protected-image-evidence": "Protected Image",
+        "rehydration-evidence": "rehydration",
+    }.get(checker)
+    if label is None:
+        raise RowError("independent checker identity is unsupported")
+    message = f"The independent {label} evidence checker rejected retained evidence."
+    try:
+        regular_file(stderr_path, "independent checker diagnostic", maximum=MAX_COMMAND_OUTPUT_BYTES, allow_empty=True)
+        stderr = stderr_path.read_text(encoding="utf-8", errors="replace")
+    except (OSError, RowError):
+        stderr = ""
+    if checker == "rehydration-evidence" and any(
+        line.strip() == "rehydration evidence file exceeds its per-file byte bound: rehydration.json"
+        for line in stderr.splitlines()
+    ):
+        return {
+            "code": "EvidenceRecordOverBound",
+            "message": "The retained rehydration.json exceeds the independent checker per-file byte bound.",
+        }
+    return {"code": "IndependentCheckerRejected", "message": message}
 
 
 def build_function_outcome(
@@ -1511,22 +1584,41 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 stdout_path=work / "rehydration-check.stdout", stderr_path=work / "rehydration-check.stderr",
                 timeout_seconds=60, environment=checker_env,
             )
-            if protected_check_status != 0 or rehydration_check_status != 0:
-                if end_to_end["status"] == "passed":
-                    diagnostic = _first_failure(
-                        "byte-dependent-source-checks", "IndependentCheckerRejected",
-                        "An independent retained-evidence checker rejected the completed chain.",
-                        make_replay_record(
-                            "real-sample.source-byte-checker",
-                            ["real-sample.source-byte-checker", "<EVIDENCE-ROOT>"], 1,
-                            _hash_log(work / "protected-check.stdout"),
-                            _hash_log(work / "protected-check.stderr"),
-                        ),
-                    )
+            if end_to_end["firstFailure"] is None:
+                protected_diagnostic = (
+                    _independent_checker_diagnostic("protected-image-evidence", work / "protected-check.stderr")
+                    if protected_check_status != 0 else None
+                )
+                rehydration_diagnostic = (
+                    _independent_checker_diagnostic("rehydration-evidence", work / "rehydration-check.stderr")
+                    if rehydration_check_status != 0 else None
+                )
+                failed_checker = (
+                    ("protected-image-evidence", protected_check_status, "protected-check")
+                    if protected_check_status != 0 else
+                    ("rehydration-evidence", rehydration_check_status, "rehydration-check")
+                    if rehydration_check_status != 0 else None
+                )
+                replay_prefix = failed_checker[2] if failed_checker is not None else "protected-check"
+                replay = make_replay_record(
+                    "real-sample.independent-evidence-checker",
+                    ["real-sample.independent-evidence-checker", "<EVIDENCE-ROOT>"],
+                    0 if failed_checker is None else failed_checker[1],
+                    _hash_log(work / f"{replay_prefix}.stdout"),
+                    _hash_log(work / f"{replay_prefix}.stderr"),
+                )
+                checker_stage, checker_failure = project_independent_checker_outcome(
+                    protected_status=protected_check_status,
+                    rehydration_status=rehydration_check_status,
+                    protected_diagnostic=protected_diagnostic,
+                    rehydration_diagnostic=rehydration_diagnostic,
+                    replay=replay,
+                )
+                stages.append(checker_stage)
+                end_to_end["stages"] = stages
+                if checker_failure is not None:
                     end_to_end["status"] = "rejected"
-                    end_to_end["firstFailure"] = diagnostic
-                    stages[-1]["status"] = "failed"
-                    end_to_end["stages"] = stages
+                    end_to_end["firstFailure"] = checker_failure
 
     candidate_generated = product_sha256 is not None
     candidate_rejected = candidate_generated and not phase1_transformed

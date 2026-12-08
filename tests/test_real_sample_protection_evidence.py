@@ -99,6 +99,14 @@ def end_to_end_record(case: str) -> dict:
                 {"id": "native-image-source-binding", "status": "passed"},
             ],
         },
+        {
+            "name": "independent-retained-evidence-checks",
+            "status": "passed",
+            "checks": [
+                {"id": "protected-image-evidence", "status": "passed"},
+                {"id": "rehydration-evidence", "status": "passed"},
+            ],
+        },
     ]
     first_failure = None
     status = "passed"
@@ -120,8 +128,8 @@ def end_to_end_record(case: str) -> dict:
             "replay": replay,
         }
         stages[1] = {"name": "candidate", "status": "failed"}
-        for stage in stages[2:]:
-            stage["status"] = "not-run"
+        for index in range(2, len(stages)):
+            stages[index] = {"name": stages[index]["name"], "status": "not-run"}
     elif case == "candidate-rejected":
         status = "rejected"
         first_failure = {
@@ -130,8 +138,8 @@ def end_to_end_record(case: str) -> dict:
             "replay": replay,
         }
         stages[1] = {"name": "candidate", "status": "failed", "candidateSha256": PRODUCT_SHA256}
-        for stage in stages[2:]:
-            stage["status"] = "not-run"
+        for index in range(2, len(stages)):
+            stages[index] = {"name": stages[index]["name"], "status": "not-run"}
     elif case == "validation-failure":
         status = "rejected"
         first_failure = {
@@ -141,6 +149,26 @@ def end_to_end_record(case: str) -> dict:
         }
         stages[5]["status"] = "failed"
         stages[5]["checks"][1]["status"] = "failed"
+        stages[6] = {"name": stages[6]["name"], "status": "not-run"}
+    elif case == "independent-checker-rejection":
+        status = "rejected"
+        reason = {
+            "code": "EvidenceRecordOverBound",
+            "message": "The retained rehydration.json exceeds the independent checker per-file byte bound.",
+        }
+        first_failure = {
+            "stage": "independent-retained-evidence-checks",
+            "diagnostic": reason,
+            "replay": {**replay, "commandId": "real-sample.independent-evidence-checker"},
+        }
+        stages[6] = {
+            "name": "independent-retained-evidence-checks",
+            "status": "failed",
+            "checks": [
+                {"id": "protected-image-evidence", "status": "passed"},
+                {"id": "rehydration-evidence", "status": "failed", "diagnostic": reason},
+            ],
+        }
     return {
         "schemaVersion": 1,
         "projectId": PROJECT_ID,
@@ -234,11 +262,13 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
         candidate_generated = case != "no-candidate"
         rejected = case == "candidate-rejected"
         validation_status = (
-            "failed" if case == "validation-failure"
+            "failed" if case in {"validation-failure", "independent-checker-rejection"}
             else "passed" if case in {"alias-selector", "transformed-success"}
             else "not-run"
         )
-        phase1_transformed = case in {"validation-failure", "alias-selector", "transformed-success"}
+        phase1_transformed = case in {
+            "validation-failure", "independent-checker-rejection", "alias-selector", "transformed-success"
+        }
         if case == "no-candidate":
             first_failure = diagnostic(
                 "candidate-generation", "CandidateUnavailable", "producer did not publish a candidate"
@@ -250,6 +280,12 @@ def make_case(root: Path, case: str) -> tuple[list[str], dict]:
         elif case == "validation-failure":
             first_failure = diagnostic(
                 "independent-validation", "ValidationFailed", "independent check rejected the product"
+            )
+        elif case == "independent-checker-rejection":
+            first_failure = diagnostic(
+                "independent-validation",
+                "EvidenceRecordOverBound",
+                "The retained rehydration.json exceeds the independent checker per-file byte bound.",
             )
         else:
             first_failure = None
@@ -502,6 +538,21 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
             "skipped": 0,
             "actuallyTransformed": 0,
         }, report["counts"])
+
+    def test_independent_checker_rejection_has_a_failed_checker_and_matching_reason(self) -> None:
+        errors, report, _ = self.check_case("independent-checker-rejection")
+        self.assertEqual([], errors)
+        function = report["functions"][0]
+        self.assertEqual("failed", function["validationStatus"])
+        self.assertEqual("independent-validation", function["firstFailure"]["stage"])
+        end_to_end = report["endToEnd"]
+        self.assertEqual("independent-retained-evidence-checks", end_to_end["firstFailure"]["stage"])
+        self.assertEqual("EvidenceRecordOverBound", end_to_end["firstFailure"]["diagnostic"]["code"])
+        checker_stage = end_to_end["stages"][-1]
+        self.assertEqual("failed", checker_stage["status"])
+        failed_check = checker_stage["checks"][1]
+        self.assertEqual("failed", failed_check["status"])
+        self.assertEqual(end_to_end["firstFailure"]["diagnostic"], failed_check["diagnostic"])
 
     def test_transformed_success_requires_independent_validation(self) -> None:
         errors, report, _ = self.check_case("transformed-success")

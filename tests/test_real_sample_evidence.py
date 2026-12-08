@@ -136,6 +136,7 @@ def write_function_protection_fixture(project: dict, project_root: Path, source_
                 {"name": "rehydrated-native-image", "status": "not-run"},
                 {"name": "baseline-target-behavior", "status": "not-run"},
                 {"name": "byte-dependent-source-checks", "status": "not-run"},
+                {"name": "independent-retained-evidence-checks", "status": "not-run"},
             ],
         }
         if runtime == "bionic":

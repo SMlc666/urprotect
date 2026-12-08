@@ -761,6 +761,7 @@ class RealSampleMeasurementTests(unittest.TestCase):
                     {"name": "rehydrated-native-image", "status": "passed"},
                     {"name": "baseline-target-behavior", "status": "passed"},
                     {"name": "byte-dependent-source-checks", "status": "passed"},
+                    {"name": "independent-retained-evidence-checks", "status": "passed"},
                 ],
             }
 

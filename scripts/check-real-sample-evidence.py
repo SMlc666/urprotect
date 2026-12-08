@@ -164,6 +164,7 @@ REAL_SAMPLE_REPLAY_COMMANDS = frozenset({
     "real-sample.baseline-isolation",
     "real-sample.native-image-handoff",
     "real-sample.source-byte-checker",
+    "real-sample.independent-evidence-checker",
 })
 REAL_SAMPLE_E2E_STAGES = (
     "original-input",
@@ -172,6 +173,7 @@ REAL_SAMPLE_E2E_STAGES = (
     "rehydrated-native-image",
     "baseline-target-behavior",
     "byte-dependent-source-checks",
+    "independent-retained-evidence-checks",
 )
 REAL_SAMPLE_E2E_SOURCE_CHECKS = (
     "source-symbol-identity",
@@ -234,6 +236,70 @@ def _protection_failure(value: Any, label: str, expected_stage: str | None = Non
     ):
         errors.append(f"{label}.diagnostic.message must be a non-empty bounded diagnostic")
     return value, errors
+
+
+def check_independent_evidence_stage(
+    stage: Any,
+    first_failure: Any,
+    label: str = "independent retained-evidence checks",
+) -> list[str]:
+    """Validate checker outcomes and bind any rejection reason to firstFailure."""
+    errors: list[str] = []
+    if not isinstance(stage, dict):
+        return [f"{label} stage must be an object"]
+    if stage.get("name") != "independent-retained-evidence-checks":
+        errors.append(f"{label} stage identity is unsupported")
+    stage_status = stage.get("status")
+    if stage_status not in {"passed", "failed"}:
+        errors.append(f"{label} stage status must be passed or failed")
+    checks = stage.get("checks")
+    if not isinstance(checks, list) or len(checks) != 2:
+        return errors + [f"{label} must retain both independent checker outcomes"]
+
+    expected_ids = ("protected-image-evidence", "rehydration-evidence")
+    failed_diagnostics: list[dict[str, str]] = []
+    for check, expected_id in zip(checks, expected_ids, strict=True):
+        if not isinstance(check, dict) or check.get("id") != expected_id:
+            errors.append(f"{label} checker order or identity is unsupported")
+            continue
+        check_status = check.get("status")
+        if check_status not in {"passed", "failed"}:
+            errors.append(f"{label} {expected_id} status is unsupported")
+            continue
+        diagnostic = check.get("diagnostic")
+        if check_status == "passed":
+            if set(check) != {"id", "status"}:
+                errors.append(f"{label} passing {expected_id} contains rejection details")
+            continue
+        if set(check) != {"id", "status", "diagnostic"}:
+            errors.append(f"{label} failing {expected_id} must retain a diagnostic")
+            continue
+        if not isinstance(diagnostic, dict) or set(diagnostic) != {"code", "message"}:
+            errors.append(f"{label} failing {expected_id} diagnostic is malformed")
+            continue
+        code = diagnostic.get("code")
+        message = diagnostic.get("message")
+        if not isinstance(code, str) or not PROTECTION_DIAGNOSTIC_CODE.fullmatch(code):
+            errors.append(f"{label} failing {expected_id} code is invalid")
+        if not isinstance(message, str) or not REAL_SAMPLE_SAFE_DIAGNOSTIC.fullmatch(message):
+            errors.append(f"{label} failing {expected_id} message is not sanitized")
+        else:
+            failed_diagnostics.append(diagnostic)
+
+    if stage_status == "passed" and failed_diagnostics:
+        errors.append(f"{label} passed while a checker failed")
+    if stage_status == "failed":
+        if not failed_diagnostics:
+            errors.append(f"{label} failed without a failed checker diagnostic")
+        if (
+            not isinstance(first_failure, dict)
+            or first_failure.get("stage") != "independent-retained-evidence-checks"
+            or first_failure.get("diagnostic") != (failed_diagnostics[0] if failed_diagnostics else None)
+        ):
+            errors.append(f"{label} rejection reason does not match its first failed checker")
+    elif isinstance(first_failure, dict) and first_failure.get("stage") == "independent-retained-evidence-checks":
+        errors.append(f"{label} passed while firstFailure names the checker stage")
+    return errors
 
 
 def _check_real_sample_replay(value: Any, label: str) -> list[str]:
@@ -409,6 +475,16 @@ def check_real_sample_protection_end_to_end(
                     or function_failure.get("diagnostic") != diagnostic
                 ):
                     errors.append(f"{label} first-failure diagnostic differs from the function outcome")
+
+    independent_checks_stage = stage_values.get("independent-retained-evidence-checks", {})
+    if independent_checks_stage.get("status") in {"passed", "failed"}:
+        errors.extend(check_independent_evidence_stage(
+            independent_checks_stage,
+            failure if isinstance(failure, dict) else None,
+            label,
+        ))
+    elif "checks" in independent_checks_stage:
+        errors.append(f"{label} unrun independent checker stage contains outcomes")
 
     producer_outcome = value.get("producerOutcome")
     requires_producer_outcome = status == "rejected" and first_failure_stage == "candidate"
