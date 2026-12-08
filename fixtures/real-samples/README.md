@@ -59,11 +59,18 @@ The earlier exact-head Slice 4c PR run records positive Bionic baseline and
 outer-wrapper execution for the then-locked Node.js 26.4.0-1 binary. That
 PR-tier observation does not qualify the runtime lock:
 `compatibilityStatus` remains `not-established`, `runtimeEvidence` remains
-false, and the Bionic support claim remains unqualified. The refreshed
-26.14.0 baseline and outer-wrapper review statuses are pending hosted evidence;
-the old observations do not carry forward to the new archive. Nightly and
-release evidence are still pending. Neither binary's runtime observation
-validates `nodejs` as transformed.
+false, and the Bionic support claim remains unqualified. Run
+[#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
+acquired the refreshed 26.14.0 archive and passed static validation, but both
+baseline and outer-wrapper execution exited 1 in the Bionic linker because
+`libicui18n.so.79` was missing. The old 26.4.0-1 success does not carry forward.
+The lock's `libicu` dependency was still 78.3; it now binds the exact 79.1
+archive (SHA-256
+`83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c`), whose
+payload provides the `.79` ICU sonames and whose `libc++` dependency is in the
+locked image. These runtime outcomes remain pending a hosted rerun with the
+refreshed closure. Nightly and release evidence remain pending, and neither
+binary's runtime observation validates `nodejs` as transformed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -188,12 +195,21 @@ The current Slice 4c Bionic lock selects `nodejs_26.14.0_aarch64.deb` and
 reviews `dynsym:6681` → `main` (`0x249a278`, size 8) against ELF SHA-256
 `c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37`. The
 Release CLI static validation passes. The function-protection CLI stops at
-exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no candidate
-was published and no transformed-function acceptance is claimed. Baseline and
-outer-wrapper review statuses are pending hosted evidence for this archive,
-while the `accepted-and-runs` gate requirements remain. The Bionic tranche gate
-rejects `environment-unavailable` runtime-closure, baseline or outer-wrapper
-layer, and row-measurement evidence. The prior `dynsym:20826` identity and
+exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no
+candidate was published and no transformed-function acceptance is claimed.
+Run #48051287790 independently passed the static layer but observed
+`runtime-failure` for both baseline and outer-wrapper: the linker reported
+`libicui18n.so.79 not found` and each target exited 1. The wrapper packed
+successfully. The old closure pinned `libicu` 78.3; the refreshed lock now pins
+the exact 79.1 archive and its `.79` ICU sonames. Runtime review remains pending
+a hosted rerun with that closure; the `accepted-and-runs` gate requirements
+remain. The Bionic tranche gate rejects `environment-unavailable`
+runtime-closure, baseline or outer-wrapper layer, and row-measurement evidence.
+The same artifact's function-protection report remains candidate-stage
+`CandidateUnavailable` / `Unknown` / `ProducerOutcomeUnavailable`, separate
+from these runtime results; the local CLI still reports the unwind-header
+failure recorded above.
+The prior `dynsym:20826` identity and
 `AddressUnmapped` result at offset 37,810,052 belong to the removed 26.4.0-1
 archive and remain historical.
 

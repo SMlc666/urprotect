@@ -398,9 +398,23 @@ locked ELF (SHA-256
 Release CLI static validation passes. The refreshed function-protection CLI
 replay exits 4 and fails closed at `SemanticPlan` with `InvalidInput` /
 `UnwindMetadataMalformed` at offset 20,016,920; no candidate was published and
-no transformed function is accepted. Baseline and outer-wrapper review status
-is pending hosted evidence for this binary. The expected `accepted-and-runs`
-gate requirements remain unchanged. The Bionic lock remains
+no transformed function is accepted. Hosted run
+[#48051287790](https://github.com/SMlc666/urprotect/actions/runs/48051287790)
+acquired this archive and passed static validation, but both `node --version`
+and the outer-wrapper invocation exited 1 in the Bionic linker with
+`libicui18n.so.79 not found`. Their stdout was empty; the wrapper packed
+successfully, so this is a loader dependency failure rather than a pack failure
+or a post-start crash. The Node.js ELF needs `libicui18n.so.79` and
+`libicuuc.so.79`, while the lock still supplied `libicu` 78.3. The closure now
+pins the exact `libicu` 79.1 package (10,312,036 bytes, SHA-256
+`83c980a010e957738e3567127801d66a1b9bd7e404a4fda98788048ee57d606c`), whose
+payload includes those `.79` sonames and whose `Depends: libc++` is satisfied
+by the locked image. Baseline and outer-wrapper statuses remain pending a
+hosted rerun with the refreshed closure; `accepted-and-runs` is still the
+required result. The same artifact's function-protection report remains
+candidate-stage `CandidateUnavailable` / `Unknown` /
+`ProducerOutcomeUnavailable`; that is separate from the loader failure, and the
+local CLI still reports the `.eh_frame_hdr` error above. The Bionic lock remains
 `compatibilityStatus=not-established` / unqualified, and `runtimeEvidence`
 remains false.
 
