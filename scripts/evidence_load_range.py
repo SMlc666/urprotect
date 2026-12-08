@@ -30,7 +30,7 @@ def validate_compact_unwind_edits(layout: Any, native_image: bytes) -> list[str]
     if not isinstance(edits, list) or len(edits) > MAX_COMPACT_UNWIND_EDIT_COUNT:
         return ["compact unwind edits are outside their bound"]
 
-    ranges: list[tuple[int, int]] = []
+    ranges: list[tuple[int, int, str]] = []
     expected_fields = {"offset", "kind", "byteLength", "bytesSha256"}
     for edit in edits:
         if not isinstance(edit, dict) or set(edit) != expected_fields:
@@ -51,15 +51,18 @@ def validate_compact_unwind_edits(layout: Any, native_image: bytes) -> list[str]
             return ["compact unwind edit digest is malformed"]
         if offset > len(native_image) or byte_length > len(native_image) - offset:
             return ["compact unwind edit exceeds the retained Native Image"]
-        native_digest = hashlib.sha256(native_image[offset : offset + byte_length]).hexdigest()
-        if native_digest != digest:
-            return ["compact unwind edit digest does not match retained Native Image bytes"]
-        ranges.append((offset, offset + byte_length))
+        ranges.append((offset, offset + byte_length, digest))
 
     ordered_ranges = sorted(ranges)
     for previous, current in zip(ordered_ranges, ordered_ranges[1:]):
         if current[0] < previous[1]:
             return ["compact unwind edit ranges overlap"]
+
+    native_view = memoryview(native_image)
+    for offset, end, expected_digest in ranges:
+        native_digest = hashlib.sha256(native_view[offset:end]).hexdigest()
+        if native_digest != expected_digest:
+            return ["compact unwind edit digest does not match retained Native Image bytes"]
     return []
 
 

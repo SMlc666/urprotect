@@ -29,12 +29,14 @@ class CompactRehydrationEvidenceTests(unittest.TestCase):
             "bytesSha256": hashlib.sha256(edit_bytes).hexdigest(),
         }
 
-        self.assertEqual([], CHECKER.validate_compact_unwind_edit(edit, native))
-        self.assertTrue(CHECKER.validate_compact_unwind_edit({**edit, "bytes": "raw"}, native))
-        self.assertTrue(CHECKER.validate_compact_unwind_edit(
-            {**edit, "offset": {"value": len(native) + 1}}, native
-        ))
-        self.assertTrue(CHECKER.validate_compact_unwind_edit({**edit, "bytesSha256": "0" * 64}, native))
+        self.assertEqual([], CHECKER.validate_compact_unwind_edits([edit], native))
+        self.assertTrue(CHECKER.validate_compact_unwind_edits([{**edit, "bytes": "raw"}], native))
+        self.assertTrue(CHECKER.validate_compact_unwind_edits([
+            {**edit, "offset": {"value": len(native) + 1}},
+        ], native))
+        self.assertTrue(CHECKER.validate_compact_unwind_edits([
+            {**edit, "bytesSha256": "0" * 64},
+        ], native))
 
 
 if __name__ == "__main__":

@@ -1382,17 +1382,9 @@ def check_rehydration(
             unwind_edits = evidence.get("unwindEdits")
             if not isinstance(unwind_edits, list) or len(unwind_edits) > 4096:
                 fail("compact unwind edits are outside their bound")
-            ranges: list[tuple[int, int]] = []
-            for edit in unwind_edits:
-                errors = validate_compact_unwind_edit(edit, native_bytes)
-                if errors:
-                    fail(errors[0])
-                offset = edit["offset"]["value"]
-                ranges.append((offset, offset + edit["byteLength"]))
-            ordered_ranges = sorted(ranges)
-            for previous, current in zip(ordered_ranges, ordered_ranges[1:]):
-                if current[0] < previous[1]:
-                    fail("compact unwind edit ranges overlap")
+            errors = validate_compact_unwind_edits(unwind_edits, native_bytes)
+            if errors:
+                fail(errors[0])
         native_role = read_json(require_file(root, "native-image.json"))
         if native_role.get("schemaVersion") != 1 or native_role.get("artifactRole") != "native-image":
             fail("Native Image role record is unsupported")
@@ -1441,29 +1433,42 @@ def host_context_exit_status(entry_status: int) -> int:
     return 1 if entry_status < 0 else 255 if entry_status > 255 else entry_status
 
 
-def validate_compact_unwind_edit(edit: Any, native_bytes: bytes) -> list[str]:
-    """Validate a schema-v4 unwind edit digest against retained Native Image bytes."""
-    if not isinstance(edit, dict) or set(edit) != {"offset", "kind", "byteLength", "bytesSha256"}:
-        return ["compact unwind edit fields are unsupported"]
-    offset_value = edit.get("offset")
-    if not isinstance(offset_value, dict) or set(offset_value) != {"value"}:
-        return ["compact unwind edit offset is malformed"]
-    offset = offset_value.get("value")
-    kind = edit.get("kind")
-    byte_length = edit.get("byteLength")
-    digest_value = edit.get("bytesSha256")
-    if type(offset) is not int or offset < 0:
-        return ["compact unwind edit offset is invalid"]
-    if type(kind) is not int or kind != 7:
-        return ["compact unwind edit kind is unsupported"]
-    if type(byte_length) is not int or byte_length <= 0 or byte_length > MAX_NATIVE_IMAGE_BYTES:
-        return ["compact unwind edit byte length is outside its bound"]
-    if not isinstance(digest_value, str) or not DIGEST.fullmatch(digest_value):
-        return ["compact unwind edit digest is malformed"]
-    if offset > len(native_bytes) or byte_length > len(native_bytes) - offset:
-        return ["compact unwind edit exceeds the retained Native Image"]
-    if hashlib.sha256(native_bytes[offset : offset + byte_length]).hexdigest() != digest_value:
-        return ["compact unwind edit digest does not match the retained Native Image bytes"]
+def validate_compact_unwind_edits(edits: Any, native_bytes: bytes) -> list[str]:
+    """Validate schema-v4 edit fields and non-overlap before hashing ranges."""
+    if not isinstance(edits, list) or len(edits) > 4096:
+        return ["compact unwind edits are outside their bound"]
+    ranges: list[tuple[int, int, str]] = []
+    for edit in edits:
+        if not isinstance(edit, dict) or set(edit) != {"offset", "kind", "byteLength", "bytesSha256"}:
+            return ["compact unwind edit fields are unsupported"]
+        offset_value = edit.get("offset")
+        if not isinstance(offset_value, dict) or set(offset_value) != {"value"}:
+            return ["compact unwind edit offset is malformed"]
+        offset = offset_value.get("value")
+        kind = edit.get("kind")
+        byte_length = edit.get("byteLength")
+        digest_value = edit.get("bytesSha256")
+        if type(offset) is not int or offset < 0:
+            return ["compact unwind edit offset is invalid"]
+        if type(kind) is not int or kind != 7:
+            return ["compact unwind edit kind is unsupported"]
+        if type(byte_length) is not int or byte_length <= 0 or byte_length > MAX_NATIVE_IMAGE_BYTES:
+            return ["compact unwind edit byte length is outside its bound"]
+        if not isinstance(digest_value, str) or not DIGEST.fullmatch(digest_value):
+            return ["compact unwind edit digest is malformed"]
+        if offset > len(native_bytes) or byte_length > len(native_bytes) - offset:
+            return ["compact unwind edit exceeds the retained Native Image"]
+        ranges.append((offset, offset + byte_length, digest_value))
+
+    ordered_ranges = sorted(ranges)
+    for previous, current in zip(ordered_ranges, ordered_ranges[1:]):
+        if current[0] < previous[1]:
+            return ["compact unwind edit ranges overlap"]
+
+    native_view = memoryview(native_bytes)
+    for offset, end, expected_digest in ranges:
+        if hashlib.sha256(native_view[offset:end]).hexdigest() != expected_digest:
+            return ["compact unwind edit digest does not match the retained Native Image bytes"]
     return []
 
 
