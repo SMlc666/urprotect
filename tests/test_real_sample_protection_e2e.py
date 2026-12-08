@@ -771,6 +771,10 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             protection_root.mkdir(parents=True)
             input_path = root / "node"
             input_path.write_bytes(b"locked Node input placeholder")
+            noisy_producer_stdout = (
+                b"Warning UnwindMetadataUnsupported: preserved opaque CFI at offset 20016982\n" * 30000
+            )
+            self.assertGreater(len(noisy_producer_stdout), E2E.MAX_COMMAND_OUTPUT_BYTES)
             report = {
                 "schemaVersion": 1,
                 "projectId": "nodejs",
@@ -827,7 +831,7 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                         "diagnostics": [],
                     }],
                 }), encoding="utf-8")
-                stdout_path.write_bytes(b"")
+                stdout_path.write_bytes(noisy_producer_stdout)
                 stderr_path.write_bytes(b"")
                 return 4
 
@@ -871,6 +875,14 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             self.assertEqual(1, process.call_count)
             self.assertIn("--function-id", process.call_args.args[0])
             self.assertEqual("dynsym:6681", process.call_args.args[0][process.call_args.args[0].index("--function-id") + 1])
+            self.assertEqual(
+                E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+                process.call_args.kwargs["max_output_bytes"],
+            )
+            self.assertEqual(
+                hashlib.sha256(noisy_producer_stdout).hexdigest(),
+                result["endToEnd"]["firstFailure"]["replay"]["stdoutSha256"],
+            )
             written = json.loads((protection_root / "report.json").read_text(encoding="utf-8"))
             self.assertEqual(result["endToEnd"], written["endToEnd"])
 
@@ -1034,6 +1046,54 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
 
             self.assertEqual(125, status)
             self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_COMMAND_OUTPUT_BYTES)
+            self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
+    def test_bounded_process_allows_report_sized_candidate_diagnostics(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-producer-output-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdout.buffer.write(b'x' * int(sys.argv[1])); sys.exit(4)",
+                    str(E2E.MAX_COMMAND_OUTPUT_BYTES + 4096),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+                max_output_bytes=E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+            )
+
+            self.assertEqual(4, status)
+            self.assertEqual(E2E.MAX_COMMAND_OUTPUT_BYTES + 4096, stdout_path.stat().st_size)
+            self.assertNotIn(b"output-limit-exceeded", stdout_path.read_bytes())
+
+    def test_bounded_process_still_terminates_above_producer_report_bound(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="real-sample-producer-output-limit-") as directory:
+            root = Path(directory)
+            stdout_path = root / "stdout.txt"
+            stderr_path = root / "stderr.txt"
+
+            status = E2E._bounded_process(
+                [
+                    sys.executable,
+                    "-c",
+                    "import sys; sys.stdout.buffer.write(b'x' * int(sys.argv[1]))",
+                    str(E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES + 4096),
+                ],
+                cwd=root,
+                stdout_path=stdout_path,
+                stderr_path=stderr_path,
+                timeout_seconds=10,
+                max_output_bytes=E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
+            )
+
+            self.assertEqual(125, status)
+            self.assertLessEqual(stdout_path.stat().st_size, E2E.MAX_PRODUCER_PROCESS_OUTPUT_BYTES)
             self.assertIn(b"output-limit-exceeded", stdout_path.read_bytes())
 
     def test_bounded_elf_symbol_reader_extracts_exact_aarch64_function_bytes(self) -> None:

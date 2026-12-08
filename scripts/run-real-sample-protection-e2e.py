@@ -62,6 +62,7 @@ BLR_TARGET_PROVENANCE = re.compile(
     r"(?:0|[0-9A-F]{1,16}):-?[0-9]{1,20}){0,31}); guards: \."
 )
 MAX_PRODUCER_REPORT_BYTES = 16 * 1024 * 1024
+MAX_PRODUCER_PROCESS_OUTPUT_BYTES = MAX_PRODUCER_REPORT_BYTES
 MAX_PRODUCER_DIAGNOSTIC_CHARS = 4096
 PRODUCER_CLASSIFICATIONS = frozenset({
     "InvalidInput",
@@ -698,7 +699,15 @@ def _bounded_process(
     stderr_path: Path,
     timeout_seconds: int,
     environment: dict[str, str] | None = None,
+    max_output_bytes: int = MAX_COMMAND_OUTPUT_BYTES,
 ) -> int:
+    if (
+        not isinstance(max_output_bytes, int)
+        or isinstance(max_output_bytes, bool)
+        or max_output_bytes < len(b"\n[output-limit-exceeded]\n")
+        or max_output_bytes > MAX_PRODUCER_PROCESS_OUTPUT_BYTES
+    ):
+        raise ValueError("bounded process output limit is outside the reviewed capture bounds")
     buffers = {"stdout": bytearray(), "stderr": bytearray()}
     selector = selectors.DefaultSelector()
     process: subprocess.Popen[bytes] | None = None
@@ -716,15 +725,15 @@ def _bounded_process(
 
     def append_output(name: str, chunk: bytes) -> bool:
         current = buffers[name]
-        if len(current) + len(chunk) <= MAX_COMMAND_OUTPUT_BYTES:
+        if len(current) + len(chunk) <= max_output_bytes:
             current.extend(chunk)
             return False
         marker = b"\n[output-limit-exceeded]\n"
-        payload_limit = max(0, MAX_COMMAND_OUTPUT_BYTES - len(marker))
+        payload_limit = max(0, max_output_bytes - len(marker))
         remaining = max(0, payload_limit - len(current))
         current.extend(chunk[:remaining])
-        if len(current) + len(marker) > MAX_COMMAND_OUTPUT_BYTES:
-            del current[MAX_COMMAND_OUTPUT_BYTES - len(marker) :]
+        if len(current) + len(marker) > max_output_bytes:
+            del current[max_output_bytes - len(marker) :]
         current.extend(marker)
         return True
 
@@ -801,10 +810,10 @@ def _bounded_process(
     return int(process.returncode) % 256
 
 
-def _hash_log(path: Path) -> str:
+def _hash_log(path: Path, *, maximum: int = MAX_COMMAND_OUTPUT_BYTES) -> str:
     if not path.exists():
         return hashlib.sha256(b"").hexdigest()
-    return file_sha256(path, maximum=MAX_COMMAND_OUTPUT_BYTES, allow_empty=True)
+    return file_sha256(path, maximum=maximum, allow_empty=True)
 
 
 def _load_runtime_replay(root: Path, name: str, expected_command: str) -> dict[str, Any] | None:
@@ -1294,6 +1303,11 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             stderr_path=candidate_stderr,
             timeout_seconds=300,
             environment=_tool_environment(),
+            # `protect` writes every warning to stdout before it publishes the
+            # bounded JSON report. Keep the ordinary 1 MiB limit for other
+            # subprocesses, but allow this producer up to the same hard bound
+            # as its report so large ELF warning sets can finish and classify.
+            max_output_bytes=MAX_PRODUCER_PROCESS_OUTPUT_BYTES,
         )
         if candidate_path.is_file() and not candidate_path.is_symlink() and candidate_path.stat().st_size > 0:
             candidate_generated = True
@@ -1335,8 +1349,8 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
                 "urprotect.protect",
                 ["urprotect", "protect", "<SOURCE>", "--output", "<CANDIDATE>", "--function-id", selector, "--pass", *policy_row["passes"]],
                 candidate_status,
-                _hash_log(candidate_stdout),
-                _hash_log(candidate_stderr),
+                _hash_log(candidate_stdout, maximum=MAX_PRODUCER_PROCESS_OUTPUT_BYTES),
+                _hash_log(candidate_stderr, maximum=MAX_PRODUCER_PROCESS_OUTPUT_BYTES),
             )
             end_to_end["status"] = "rejected"
             end_to_end["firstFailure"] = _first_failure(
