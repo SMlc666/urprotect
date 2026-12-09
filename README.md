@@ -610,12 +610,13 @@ The artifact's Node.js row is blocked at source acquisition by the removed
 outcome. This is PR-tier evidence only; it does not qualify the Bionic lock.
 The historical `gnu-bash`
 `dynsym:2385` `main` selector is not active in that artifact; its current
-selected function is `dynsym:260` `test_binop`. The refreshed-binary run
-#48087701714 supersedes its selected-row totals with six validated positives
-and 28 terminal rejections across all 34 selected functions; see the current
-Bionic evidence above.
+selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
+binary run #48087701714 superseded the pre-refresh totals with six validated
+positives and 28 terminal rejections across all 34 selected functions. Run
+#48213475610 later recorded 8/26, and final run #48233350534 records 14/20 as
+described below.
 
-**Local Elimination Slice 6 producer replay (hosted confirmation pending).**
+**Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
 members. The producer now proves 25 selected-function `R_AARCH64_RELATIVE`
 owners through unique writable `.got` slots and exact allocated-section / load
@@ -640,17 +641,13 @@ and 28 terminal rejections. It was later superseded by the exact-head PR #59
 evidence below. Nightly and release remain open; the Bionic lock remains
 unqualified.
 
-**PR #59 hosted evidence and review follow-up.** Hosted run
+**PR #59 interim hosted evidence.** Run
 [#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
-passed the full PR verification at code/evidence head `11563be`, which was the
-PR head for that run. Its artifact records 8 validated positives (`gdb`,
-`gnu-bash`, `nmap`, `postgresql`, `python`, `traceroute`, `wget`, and `zip`)
-and 26 terminal rejections across all 34 selected functions. The branch now
-contains local review fixes after `11563be`; this run does not verify the
-current branch. Nightly and release remain open, and the Bionic lock remains
-unqualified.
+at code/evidence head `11563be` (then the PR head) recorded 8 validated
+positives and 26 terminal rejections across all 34 selected functions. That
+interim snapshot is superseded by the final hosted result below.
 
-The `nmap` `dynsym:539` positive is a same-tier change between code snapshots.
+The `nmap` `dynsym:539` positive in run `48213475610` is a same-tier change between code snapshots.
 The earlier `BL` +0x200/no-fallthrough note was a local diagnosis; run
 `48087701714` at `bfaf0db` retained only `CandidateUnavailable` / `Unknown`
 for the same selector and source. The prior artifact has no specific producer
@@ -670,12 +667,28 @@ artifact: baseline exit 0, transformed target signal 11. Its source branch at
 `0x28aba0` targets the exact FDE-owned function at `0x28ea70`; rehydration had
 left that external `Branch26` bound to the stale pre-placement address. The
 local fix re-derives the exact external owner and re-encodes the branch. The
-locked local CLI now publishes the PHP candidate, but same-runtime behavior
-remains pending hosted confirmation. A source-present GLOB_DAT claim now must
+locked local CLI now publishes the PHP candidate; the final hosted run below
+confirms PHP behavior passes. A source-present GLOB_DAT claim now must
 match an exact validated object-owner or typed dynamic-import contract; the
 orphan-claim regression and existing import workflows pass. Fresh hosted
-confirmation of the review fixes remains pending; no new hosted counts are
-claimed.
+confirmation is recorded below.
+
+**Final PR #59 hosted evidence.** The director-verified artifact for run
+[#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
+is fully green and bound to code/evidence head `edf2e9d`. It records **14
+validated positives and 20 rejections among the 34 selected rows**: `bind9`,
+`ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
+`postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
+positives. This documentation commit will become the new PR head; the evidence
+remains attributed to `edf2e9d`.
+
+The external `Branch26` rebind resolved the stale-branch behavior failures for
+`php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
+validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
+`Unknown`, while its precise local CLI unwind blockers remain
+`UnwindAddressMapMissing` at `3,458,019` and `UnwindMetadataUnsupported` at
+`3,457,980`. These are PR-tier results only; nightly and release remain open,
+and the Bionic lock remains unqualified.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

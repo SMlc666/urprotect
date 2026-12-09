@@ -613,14 +613,11 @@ VSTest host did not connect to its testhost within 30 seconds and is not counted
 as passing. The architecture-boundary check passed, as did the 37-test Python
 outcome suite.
 
-**PR #59 hosted evidence and review follow-up.** Run
+**PR #59 interim hosted evidence.** Run
 [#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
-passed full PR verification at code/evidence head `11563be`, the PR head for
-that run. Its artifact records 8 validated positives (`gdb`, `gnu-bash`,
-`nmap`, `postgresql`, `python`, `traceroute`, `wget`, and `zip`) and 26
-terminal rejections across all 34 selected functions. The current branch has
-local review fixes after `11563be`; fresh hosted confirmation is pending.
-Nightly and release remain open, and the Bionic lock remains unqualified.
+at code/evidence head `11563be` (then the PR head) recorded 8 validated
+positives and 26 terminal rejections among all 34 selected functions. This
+interim snapshot is superseded by the final hosted result below.
 
 The `nmap` `dynsym:539` positive is a same-PR-tier transition across code
 snapshots. The plan's earlier `BL` +0x200/no-fallthrough diagnosis was local;
@@ -645,12 +642,11 @@ artifact: baseline exit 0, transformed target signal 11 after successful
 handoff. The stale external `Branch26` in `sapi_startup` at `0x28aba0` failed
 to retain its exact FDE-owned target `0x28ea70` through rehydration placement.
 The local rehydrator now re-derives that owner and re-encodes the branch; the
-locked CLI publishes a transformed PHP candidate, but behavior is not
-established on this x86_64 host. A source-present orphan GLOB_DAT claim is now
+locked CLI publishes a transformed PHP candidate, and the final hosted run
+below confirms behavior passes. A source-present orphan GLOB_DAT claim is now
 rejected unless it matches an exact object-owner or typed dynamic-import
 contract. The new orphan regression and existing function/object import
-workflow tests pass. All current local fixes still await a fresh hosted run;
-no changed row count is claimed.
+workflow tests pass.
 
 Local review-fix verification passed: the Release test-project build had zero
 warnings/errors; direct invocation passed four external-tail tests and seven
@@ -658,4 +654,21 @@ GLOB_DAT owner tests. Python suites passed protection E2E 39/39, protection
 evidence 44/44, manifest 27/27, and retained sample evidence 49/49. The
 production architecture-boundary check and protection-policy, PR manifest,
 and runtime-closure validators passed. These x86_64 CLI replays do not execute
-the AArch64 targets, so same-runtime behavior remains pending hosted CI.
+the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
+
+**Final PR #59 hosted evidence.** The director-verified artifact for run
+[#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
+is fully green and bound to code/evidence head `edf2e9d`. It records **14
+validated positives and 20 rejections among the 34 selected rows**: `bind9`,
+`ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
+`postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
+positives. This documentation commit will become the new PR head; the evidence
+remains attributed to `edf2e9d`.
+
+The external `Branch26` rebind resolved the stale-branch behavior failures for
+`php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
+validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
+`Unknown`, while the local CLI retains `UnwindAddressMapMissing` at
+`3,458,019` and `UnwindMetadataUnsupported` at `3,457,980`. This is PR-tier
+evidence only; nightly and release remain open, and the Bionic lock remains
+unqualified.
