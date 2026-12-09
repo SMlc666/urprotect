@@ -456,6 +456,37 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordTableResolvesNegativeDisplacementAndRoundTripsSnapshot()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            negativeSignedHalfwordDisplacement: true);
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.True(table.IsSigned);
+        Assert.Equal(2, table.EntrySize);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(new VirtualAddress(0x1228), table.TargetBaseAddress);
+        Assert.Equal(-2, table.Entries[0].EncodedValue);
+        Assert.Equal(new VirtualAddress(0x1220), table.Entries[0].Target.SourceAddress);
+        Assert.True(table.Entries[0].Target.SourceAddress!.Value.Value < table.TargetBaseAddress!.Value.Value);
+
+        var decoded = SemanticPlanSnapshotCodec.Decode(result.Plan.SemanticSnapshot.CanonicalBytes!);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var roundTripped = Assert.Single(decoded.Snapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(table.TargetBaseAddress, roundTripped.TargetBaseAddress);
+        Assert.Equal(table.Entries, roundTripped.Entries);
+        Assert.Equal(table.Targets, roundTripped.Targets);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SignedHalfwordTableWithTakenInRangeGuardAndExplicitOutOfRangeBranchIsResolved()
     {
         var source = ElfFixture.RelativeJumpTableFunctionPie(
@@ -500,6 +531,50 @@ public sealed class FunctionProtectionTests
             && diagnostic.Message.Contains(
                 "out-of-range B.LS fallthrough reaches the indexed load",
                 StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordGuardRejectsReentryAtConditionalAfterNzcvClobber()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            reenterConditionalGuardAfterNzcvClobber: true);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("conditional guard without re-executing its comparison", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableBaseProducerMustDominateTheIndexedLoad()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            branchAroundTableBaseProducer: true);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("ADRP/ADD table-base producer does not dominate", StringComparison.Ordinal));
     }
 
     [Fact]

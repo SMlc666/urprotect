@@ -165,8 +165,13 @@ public static class Aarch64JumpTableResolver
     private const int MaximumExternalProofRelocations = 65536;
     private const int MaximumExternalProofStringTableBytes = 8 * 1024 * 1024;
     private const int MaximumSafeDefaultInstructions = 16;
+    private const int MaximumJumpTableControlFlowProofInstructions = 65536;
     private static readonly int[] RequiredProviderEntryIndices = { 0, 1, 2, 3 };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
+
+    private sealed record JumpTableControlFlowGraph(
+        int[][] Successors,
+        bool[] HasUnresolvedIndirectEdge);
 
     public static bool TryResolve(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
@@ -354,6 +359,21 @@ public static class Aarch64JumpTableResolver
             failure = "The jump-table default target is not an instruction in the selected function closure.";
             return false;
         }
+
+        if (!TryProveTableBaseProducerDominatesLoad(
+                instructions,
+                functionStart,
+                indexedLoadIndex,
+                branchIndex,
+                entries.Select(entry => entry.TargetAddress).ToArray(),
+                defaultTarget,
+                tableBaseRegister,
+                tableAddressProducerIndices,
+                out failure))
+        {
+            return false;
+        }
+
         if (!ValidateSelectedReferenceRelocations(
                 file,
                 referenceProducers,
@@ -1834,7 +1854,7 @@ public static class Aarch64JumpTableResolver
                         indexedLoadIndex,
                         allowedGuardBranchIndex: candidateIndex + 1))
                 {
-                    proof = "The out-of-range B.LS continuation can reenter the indexed load without passing through the unsigned guard again.";
+                    proof = "The out-of-range B.LS continuation can reenter the conditional guard without re-executing its comparison.";
                     continue;
                 }
 
@@ -2015,17 +2035,29 @@ public static class Aarch64JumpTableResolver
         {
             var instruction = instructions[index].Decode.Instruction;
             if (instruction?.DirectTarget is not { } target
-                || target <= startAddress
-                || target > endAddress
-                || index == allowedGuardBranchIndex && target >= startAddress && target <= endAddress)
+                || instruction.ControlFlow is not (Aarch64ControlFlowKind.DirectBranch or Aarch64ControlFlowKind.ConditionalBranch))
             {
                 continue;
             }
 
-            if (instruction.ControlFlow is Aarch64ControlFlowKind.DirectBranch or Aarch64ControlFlowKind.ConditionalBranch)
+            // Re-entering the conditional itself does not re-run the CMP. The
+            // intervening path may have replaced NZCV, including in a call.
+            if (target == startAddress)
             {
                 return true;
             }
+
+            if (target <= startAddress || target > endAddress)
+            {
+                continue;
+            }
+
+            if (index == allowedGuardBranchIndex && target > startAddress)
+            {
+                continue;
+            }
+
+            return true;
         }
 
         return false;
@@ -2052,7 +2084,23 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
-            if (address == compareAddress || address == conditionalAddress || !visited.Add(address))
+            if (address == compareAddress)
+            {
+                // The compare is immediately before the selected conditional,
+                // so reaching it executes a fresh NZCV definition. Calls and
+                // other flag writers on the path before this point are harmless
+                // only because this exact compare runs again.
+                continue;
+            }
+
+            if (address == conditionalAddress)
+            {
+                // The branch consumes NZCV. Re-entering here bypasses the
+                // compare and cannot be treated as a revalidated guard.
+                return false;
+            }
+
+            if (!visited.Add(address))
             {
                 continue;
             }
@@ -2525,6 +2573,420 @@ public static class Aarch64JumpTableResolver
             producerIndices = new[] { adrpIndex, addIndex };
             failure = string.Empty;
             return true;
+        }
+
+        return false;
+    }
+
+    private static bool TryProveTableBaseProducerDominatesLoad(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        ulong functionStart,
+        int indexedLoadIndex,
+        int dispatchBranchIndex,
+        IReadOnlyList<VirtualAddress> tableTargets,
+        ulong defaultTarget,
+        Aarch64RegisterView tableBaseRegister,
+        IReadOnlyList<int> producerIndices,
+        out string failure)
+    {
+        failure = "The indexed jump-table load does not have a proven ADRP/ADD producer on every function CFG path.";
+        if (instructions.Count is 0 or > MaximumJumpTableControlFlowProofInstructions
+            || instructions[0].Address != functionStart
+            || indexedLoadIndex <= 0
+            || indexedLoadIndex >= instructions.Count
+            || dispatchBranchIndex <= indexedLoadIndex
+            || dispatchBranchIndex >= instructions.Count
+            || producerIndices.Count < 2)
+        {
+            failure = $"The selected function exceeds the bounded jump-table CFG proof shape or its {MaximumJumpTableControlFlowProofInstructions}-instruction budget.";
+            return false;
+        }
+
+        var chain = producerIndices.Concat(new[] { indexedLoadIndex }).ToArray();
+        if (chain.Any(index => index < 0 || index >= instructions.Count)
+            || chain.Zip(chain.Skip(1), (left, right) => left < right).Any(isOrdered => !isOrdered))
+        {
+            failure = "The selected ADRP/ADD table-base producer chain is not ordered before the indexed load.";
+            return false;
+        }
+
+        if (!TryBuildJumpTableControlFlowGraph(
+                instructions,
+                functionStart,
+                dispatchBranchIndex,
+                tableTargets,
+                defaultTarget,
+                out var graph))
+        {
+            failure = "The selected function CFG contains an unmapped edge that prevents proving the table-base producer.";
+            return false;
+        }
+
+        for (var chainIndex = 0; chainIndex < chain.Length - 1; chainIndex++)
+        {
+            var producerIndex = chain[chainIndex];
+            var dependentIndex = chain[chainIndex + 1];
+            if (dependentIndex == indexedLoadIndex
+                && (instructions[producerIndex].Decode.Instruction is not { } finalProducer
+                    || !TryGetOutputRegister(finalProducer, out var producedTableBase)
+                    || !IsSameArchitecturalGpr(producedTableBase, tableBaseRegister)))
+            {
+                failure = "The final table-base producer does not write the indexed load's base register.";
+                return false;
+            }
+
+            if (!DominatesEveryModeledPathTo(graph, producerIndex, dependentIndex))
+            {
+                failure = "The ADRP/ADD table-base producer does not dominate every path to the indexed load in the function CFG.";
+                return false;
+            }
+
+            if (HasCallOrClobberOnPath(
+                    graph,
+                    instructions,
+                    producerIndex,
+                    dependentIndex))
+            {
+                failure = "A call or alternate register/stack write can invalidate the ADRP/ADD table-base producer before the indexed load.";
+                return false;
+            }
+        }
+
+        failure = string.Empty;
+        return true;
+    }
+
+    private static bool TryBuildJumpTableControlFlowGraph(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        ulong functionStart,
+        int dispatchBranchIndex,
+        IReadOnlyList<VirtualAddress> tableTargets,
+        ulong defaultTarget,
+        out JumpTableControlFlowGraph graph)
+    {
+        graph = new JumpTableControlFlowGraph(Array.Empty<int[]>(), Array.Empty<bool>());
+        var indicesByAddress = new Dictionary<ulong, int>(instructions.Count);
+        for (var index = 0; index < instructions.Count; index++)
+        {
+            var address = instructions[index].Address;
+            if (address % InstructionSize != 0 || !indicesByAddress.TryAdd(address, index))
+            {
+                return false;
+            }
+        }
+
+        var successors = new int[instructions.Count][];
+        var unresolvedIndirectEdges = new bool[instructions.Count];
+        if (instructions[^1].Address > ulong.MaxValue - InstructionSize)
+        {
+            return false;
+        }
+
+        var functionEnd = instructions[^1].Address + InstructionSize;
+
+        for (var index = 0; index < instructions.Count; index++)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null)
+            {
+                return false;
+            }
+
+            var edges = new List<int>(2);
+            var hasFallthrough = index + 1 < instructions.Count;
+            switch (instruction.ControlFlow)
+            {
+                case Aarch64ControlFlowKind.None:
+                case Aarch64ControlFlowKind.DirectCall:
+                    if (hasFallthrough)
+                    {
+                        edges.Add(index + 1);
+                    }
+
+                    break;
+                case Aarch64ControlFlowKind.ConditionalBranch:
+                    if (instruction.DirectTarget is not { } conditionalTarget
+                        || !indicesByAddress.TryGetValue(conditionalTarget, out var conditionalTargetIndex))
+                    {
+                        return false;
+                    }
+
+                    edges.Add(conditionalTargetIndex);
+                    if (hasFallthrough)
+                    {
+                        edges.Add(index + 1);
+                    }
+
+                    break;
+                case Aarch64ControlFlowKind.DirectBranch:
+                    if (instruction.DirectTarget is not { } directTarget)
+                    {
+                        return false;
+                    }
+
+                    if (directTarget >= functionStart && directTarget < functionEnd)
+                    {
+                        if (!indicesByAddress.TryGetValue(directTarget, out var directTargetIndex))
+                        {
+                            return false;
+                        }
+
+                        edges.Add(directTargetIndex);
+                    }
+
+                    break;
+                case Aarch64ControlFlowKind.IndirectBranch when index == dispatchBranchIndex:
+                    foreach (var target in tableTargets)
+                    {
+                        if (!indicesByAddress.TryGetValue(target.Value, out var targetIndex))
+                        {
+                            return false;
+                        }
+
+                        edges.Add(targetIndex);
+                    }
+
+                    if (!indicesByAddress.TryGetValue(defaultTarget, out var defaultTargetIndex))
+                    {
+                        return false;
+                    }
+
+                    edges.Add(defaultTargetIndex);
+                    break;
+                case Aarch64ControlFlowKind.IndirectBranch when
+                    instruction.Properties.HasFlag(Aarch64InstructionProperties.Call):
+                    if (hasFallthrough)
+                    {
+                        edges.Add(index + 1);
+                    }
+
+                    break;
+                case Aarch64ControlFlowKind.IndirectBranch:
+                    // An unclassified indirect jump can target any selected
+                    // instruction. Dominance queries treat this as an unknown
+                    // edge and fail closed when it lies on a relevant path.
+                    unresolvedIndirectEdges[index] = true;
+                    break;
+                case Aarch64ControlFlowKind.Return:
+                    break;
+                default:
+                    return false;
+            }
+
+            successors[index] = edges.Distinct().ToArray();
+        }
+
+        graph = new JumpTableControlFlowGraph(successors, unresolvedIndirectEdges);
+        return true;
+    }
+
+    private static bool DominatesEveryModeledPathTo(
+        JumpTableControlFlowGraph graph,
+        int dominatorIndex,
+        int targetIndex)
+    {
+        if (dominatorIndex < 0
+            || targetIndex < 0
+            || dominatorIndex >= graph.Successors.Length
+            || targetIndex >= graph.Successors.Length
+            || dominatorIndex == targetIndex)
+        {
+            return false;
+        }
+
+        if (!TryReachInstruction(
+                graph,
+                startIndex: 0,
+                targetIndex,
+                blockedIndex: -1,
+                out var targetReachable,
+                out var unknownBeforeTarget)
+            || !targetReachable
+            || unknownBeforeTarget)
+        {
+            return false;
+        }
+
+        if (!TryReachInstruction(
+                graph,
+                startIndex: 0,
+                targetIndex,
+                blockedIndex: dominatorIndex,
+                out var reachableWithoutProducer,
+                out var unknownWithoutProducer))
+        {
+            return false;
+        }
+
+        return !reachableWithoutProducer && !unknownWithoutProducer;
+    }
+
+    private static bool TryReachInstruction(
+        JumpTableControlFlowGraph graph,
+        int startIndex,
+        int targetIndex,
+        int blockedIndex,
+        out bool targetReachable,
+        out bool unknownBeforeTarget)
+    {
+        targetReachable = false;
+        unknownBeforeTarget = false;
+        var visited = new bool[graph.Successors.Length];
+        var pending = new Stack<int>();
+        pending.Push(startIndex);
+        while (pending.Count > 0)
+        {
+            var index = pending.Pop();
+            if (index == blockedIndex || visited[index])
+            {
+                continue;
+            }
+
+            visited[index] = true;
+            if (index == targetIndex)
+            {
+                targetReachable = true;
+                continue;
+            }
+
+            if (graph.HasUnresolvedIndirectEdge[index])
+            {
+                unknownBeforeTarget = true;
+                continue;
+            }
+
+            foreach (var successor in graph.Successors[index])
+            {
+                pending.Push(successor);
+            }
+        }
+
+        return true;
+    }
+
+    private static bool HasCallOrClobberOnPath(
+        JumpTableControlFlowGraph graph,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int producerIndex,
+        int dependentIndex)
+    {
+        var producer = instructions[producerIndex].Decode.Instruction;
+        var dependent = instructions[dependentIndex].Decode.Instruction;
+        if (producer is null || dependent is null)
+        {
+            return true;
+        }
+
+        var stackSlot = TryGetStackSlot(producer, out var producerStackOffset)
+            && string.Equals(producer.Mnemonic, "str", StringComparison.OrdinalIgnoreCase)
+            && TryGetStackSlot(dependent, out var dependentStackOffset)
+            && string.Equals(dependent.Mnemonic, "ldr", StringComparison.OrdinalIgnoreCase)
+            && producerStackOffset == dependentStackOffset
+                ? producerStackOffset
+                : (long?)null;
+        Aarch64RegisterView? protectedRegister = null;
+        if (stackSlot is null)
+        {
+            if (!TryGetOutputRegister(producer, out var outputRegister))
+            {
+                return true;
+            }
+
+            protectedRegister = outputRegister;
+        }
+
+        var stackPointer = new Aarch64RegisterView(
+            Aarch64RegisterClass.General,
+            31,
+            64,
+            Aarch64RegisterRole.StackPointer);
+        var pending = new Queue<(int Index, bool HazardSeen)>();
+        var visited = new HashSet<(int Index, bool HazardSeen)>();
+        pending.Enqueue((producerIndex, false));
+        while (pending.Count > 0)
+        {
+            var (index, hazardSeen) = pending.Dequeue();
+            if (index == dependentIndex)
+            {
+                if (hazardSeen)
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (graph.HasUnresolvedIndirectEdge[index])
+            {
+                return true;
+            }
+
+            if (!visited.Add((index, hazardSeen)))
+            {
+                continue;
+            }
+
+            foreach (var successor in graph.Successors[index])
+            {
+                if (successor == dependentIndex)
+                {
+                    if (hazardSeen)
+                    {
+                        return true;
+                    }
+
+                    continue;
+                }
+
+                var instruction = instructions[successor].Decode.Instruction;
+                if (instruction is null)
+                {
+                    return true;
+                }
+
+                var callClobber = instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                    || instruction.Properties.HasFlag(Aarch64InstructionProperties.Call);
+                var registerClobber = protectedRegister is { } register
+                    && WritesRegister(instruction, register);
+                var stackClobber = stackSlot is { } offset
+                    && (MayWriteTrackedStackSlot(instruction, offset)
+                        || WritesRegister(instruction, stackPointer));
+                pending.Enqueue((successor, hazardSeen || callClobber || registerClobber || stackClobber));
+            }
+        }
+
+        return false;
+    }
+
+    private static bool MayWriteTrackedStackSlot(Aarch64Instruction instruction, long trackedOffset)
+    {
+        foreach (var operand in instruction.Operands.Where(operand => operand.Kind == Aarch64OperandKind.Memory))
+        {
+            if (operand.Direction is not (Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput))
+            {
+                continue;
+            }
+
+            if (operand.Memory is not { } memory
+                || memory.Base.Role != Aarch64RegisterRole.StackPointer
+                || memory.Index is not null
+                || memory.WritesBack
+                || memory.Offset < 0
+                || memory.AccessSize <= 0
+                || trackedOffset > long.MaxValue - sizeof(ulong)
+                || memory.Offset > long.MaxValue - memory.AccessSize)
+            {
+                // A write through another base, indexed address, or writeback
+                // may alias the tracked slot and cannot be disproved here.
+                return true;
+            }
+
+            var trackedEnd = trackedOffset + sizeof(ulong);
+            var writeEnd = memory.Offset + memory.AccessSize;
+            if (memory.Offset < trackedEnd && trackedOffset < writeEnd)
+            {
+                return true;
+            }
         }
 
         return false;

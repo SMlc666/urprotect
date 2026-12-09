@@ -1157,11 +1157,43 @@ internal static partial class ElfFixture
         bool clobberCheckedIndexWithTableBase = false,
         bool outOfExecutableLoadRangeTableEntry = false,
         bool useSignedHalfwordScaledTable = false,
-        bool useGuardedBranchToHalfwordTable = false)
+        bool useGuardedBranchToHalfwordTable = false,
+        bool reenterConditionalGuardAfterNzcvClobber = false,
+        bool branchAroundTableBaseProducer = false,
+        bool negativeSignedHalfwordDisplacement = false)
     {
+        if (new[]
+            {
+                reenterConditionalGuardAfterNzcvClobber,
+                branchAroundTableBaseProducer,
+                negativeSignedHalfwordDisplacement,
+            }.Count(value => value) > 1)
+        {
+            throw new ArgumentException("Select only one jump-table control-flow regression fixture.");
+        }
+
+        if ((reenterConditionalGuardAfterNzcvClobber || branchAroundTableBaseProducer)
+            && (!useSignedHalfwordScaledTable || !useGuardedBranchToHalfwordTable))
+        {
+            throw new ArgumentException(
+                "The jump-table control-flow regression fixtures require a guarded signed-halfword table.");
+        }
+
+        if (negativeSignedHalfwordDisplacement
+            && (!useSignedHalfwordScaledTable
+                || useGuardedBranchToHalfwordTable
+                || malformedTableEntry
+                || outOfExecutableLoadRangeTableEntry))
+        {
+            throw new ArgumentException(
+                "The negative signed-halfword displacement fixture requires an unmodified signed-halfword table.");
+        }
+
         var bytes = ExactIndirectBranchFunctionPie();
         const int codeOffset = 0x200;
-        var codeSize = useGuardedBranchToHalfwordTable ? 0x4C : 0x48;
+        var codeSize = reenterConditionalGuardAfterNzcvClobber || branchAroundTableBaseProducer
+            ? 0x50
+            : useGuardedBranchToHalfwordTable ? 0x4C : 0x48;
         var tableOffset = codeOffset + codeSize;
         const int sectionHeaderStart = 0x300;
         const int symbolTableOffset = 0x500;
@@ -1185,7 +1217,55 @@ internal static partial class ElfFixture
             symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16,
             checked((ulong)codeSize));
 
-        var words = useGuardedBranchToHalfwordTable
+        var words = reenterConditionalGuardAfterNzcvClobber
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91094021, // ADD X1, X1, #0x250
+                0x71000C1F, // CMP W0, #3
+                0x54000069, // B.LS in-range table load
+                0x7100009F, // CMP W4, #0 clobbers the original guard NZCV
+                0x17FFFFFE, // B back to the B.LS without re-running CMP W0, #3
+                0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x52800220, // case0: MOV W0, #17
+                0xD65F03C0, // RET
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0xD503201F, // trailing alignment padding
+                0xD503201F,
+            }
+            : branchAroundTableBaseProducer
+            ? new uint[]
+            {
+                0x7100009F, // CMP W4, #0
+                0x54000060, // B.EQ directly to the checked CMP, bypassing ADRP/ADD
+                0x90000001, // ADRP X1, table page
+                0x91094021, // ADD X1, X1, #0x250
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x14000005, // B case0 for out-of-range index
+                0x78605822, // LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x52800220, // case0: MOV W0, #17
+                0xD65F03C0, // RET
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0xD503201F, // trailing alignment padding
+            }
+            : useGuardedBranchToHalfwordTable
             ? new uint[]
             {
                 0x90000001, // ADRP X1, table page
@@ -1217,7 +1297,9 @@ internal static partial class ElfFixture
                 useSignedHalfwordScaledTable
                     ? 0x78605822 // LDRH W2, [X1, W0, UXTW #1]
                     : 0xB8A05822, // LDRSW X2, [X1, W0, UXTW #2]
-                0x10000063, // ADR X3, case0
+                negativeSignedHalfwordDisplacement
+                    ? 0x100000A3u // ADR X3, case1; entry zero resolves backward to case0
+                    : 0x10000063u, // ADR X3, case0
                 useSignedHalfwordScaledTable
                     ? 0x8B22A861 // ADD X1, X3, W2, SXTH #2
                     : 0x8B020061, // ADD X1, X3, X2
@@ -1258,7 +1340,9 @@ internal static partial class ElfFixture
             : outOfExecutableLoadRangeTableEntry
                 ? new[] { 0x7FFFFFE0u, 8u, 16u, 24u }
                 : useSignedHalfwordScaledTable
-                    ? new[] { 0u, 2u, 4u, 6u }
+                    ? negativeSignedHalfwordDisplacement
+                        ? new[] { 0xFFFEu, 0u, 2u, 4u }
+                        : new[] { 0u, 2u, 4u, 6u }
                     : new[] { 0u, 8u, 16u, 24u };
         if (useSignedHalfwordScaledTable)
         {
