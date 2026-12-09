@@ -34,7 +34,10 @@ INDIRECT_NEGATIVES = {
     "negative-malformed-table": "A signed relative jump-table entry resolves outside the selected function closure.",
     "negative-out-of-range-target": "A signed relative jump-table entry resolves outside an executable PT_LOAD range.",
     "negative-index-clobber": "The bounded jump-table index aliases the table-base register.",
-    "negative-external-table": "The selected instruction does not match the promoted relative jump-table family.",
+    "negative-external-table": (
+        "The indexed-load base is not preserved from one exact selected ADRP/ADD producer "
+        "on the guarded path."
+    ),
 }
 INDIRECT_CHECKER_SPEC = importlib.util.spec_from_file_location(
     "rehydration_test_indirect_checker", INDIRECT_CHECKER
@@ -4127,6 +4130,19 @@ class IndirectControlEvidenceTests(unittest.TestCase):
         self.assertEqual(INDIRECT_NEGATIVES["negative-index-clobber"], expected)
         self.assertEqual(
             INDIRECT_PRIVATE_CHECKER.EXPECTED_NEGATIVES["negative-index-clobber"][0],
+            expected,
+        )
+        runner = INDIRECT_RUNNER.read_text(encoding="utf-8")
+        self.assertIn(f'  "{expected}" || exit 1', runner)
+
+    def test_external_table_negative_uses_precise_indexed_load_base_diagnostic(self) -> None:
+        expected = (
+            "The indexed-load base is not preserved from one exact selected ADRP/ADD producer "
+            "on the guarded path."
+        )
+        self.assertEqual(INDIRECT_NEGATIVES["negative-external-table"], expected)
+        self.assertEqual(
+            INDIRECT_PRIVATE_CHECKER.EXPECTED_NEGATIVES["negative-external-table"][0],
             expected,
         )
         runner = INDIRECT_RUNNER.read_text(encoding="utf-8")

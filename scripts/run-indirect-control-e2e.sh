@@ -404,7 +404,7 @@ run_negative \
 run_negative \
   negative-external-table \
   "$native_build_dir/host-context-external-jump-table-fixture.so" \
-  "The selected instruction does not match the promoted relative jump-table family." || exit 1
+  "The indexed-load base is not preserved from one exact selected ADRP/ADD producer on the guarded path." || exit 1
 
 (cd "$root" && find . -type f ! -name SHA256SUMS -printf '%P\n' | LC_ALL=C sort | xargs -r sha256sum) >"$root/SHA256SUMS" || exit 1
 python3 "$repo_root/scripts/check-indirect-control-evidence.py" "$root" --tier "$tier" --runtime "$runtime" --require-runtime-identity --unit "$unit"
