@@ -672,3 +672,31 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 `3,458,019` and `UnwindMetadataUnsupported` at `3,457,980`. This is PR-tier
 evidence only; nightly and release remain open, and the Bionic lock remains
 unqualified.
+
+### Elimination Slice 7: jump-table target resolution (local; hosted pending)
+
+The three historical `IndirectTargetUnresolved` rows from run `48233350534`
+were reacquired by their locked archive and ELF hashes and replayed through
+the Release CLI. Bounded signed-16-bit entries scaled by four now resolve for
+`apache2` `dynsym:3347` and `nginx` `dynsym:1073`; their decoded targets are
+inside the exact selected `main` extent and each out-of-range edge is shown to
+avoid the table load. Apache2 then remains rejected at a separate unresolved
+`BLR X2`; nginx remains rejected at `ProtectionUnsupportedInstruction` for
+`ADRP X2` at report offset 153,144.
+
+`neovim` `dynsym:2543` remains rejected at `IndirectTargetUnresolved`: its
+120-entry `[0,119]` table is signed 16-bit, scaled by four, and its 29 decoded
+destinations lie in `main`, but the out-of-range `B.LS` fallthrough calls
+`0x1eeb00` and can reach the indexed load without a proven no-return edge or
+another guard. The missing evidence is a bounded proof that the call cannot
+return (or a reviewed selector with a sound dispatch). No target is guessed.
+The resolver keeps ownership `Ambiguous`, routes supported rows through the
+existing clone-and-retarget path, and makes no whole-image code scan;
+`child.general-ownership` remains open and claims remain scoped to
+`ValidatedWithinScope`.
+
+All three CLI runs exited 4 without publishing a candidate. These are local
+producer outcomes, not validated positives or hosted row measurements. The
+14-positive / 20-rejection hosted snapshot remains attributed to run
+`48233350534` at code head `edf2e9d`; confirmation of this change is pending a
+new hosted run. Nightly and release remain open.

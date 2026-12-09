@@ -690,6 +690,19 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 `3,457,980`. These are PR-tier results only; nightly and release remain open,
 and the Bionic lock remains unqualified.
 
+**Local Elimination Slice 7 jump-table replay.** The three rows in hosted run
+`48233350534` (`apache2` `dynsym:3347`, `neovim` `dynsym:2543`, and `nginx`
+`dynsym:1073`) were reacquired from the registry locks and replayed through the
+CLI. The resolver now handles the bounded signed-16-bit, four-byte-scaled
+tables in apache2 and nginx using exact index guards and in-function targets;
+apache2 then stops at a separate unresolved `BLR X2`, while nginx stops at an
+unsupported `ADRP X2`. Neovim remains fail-closed because its out-of-range
+fallthrough can reach the indexed load after a call without a proven no-return
+edge or a second guard. No candidate was published for these rows. This is
+local producer evidence only; it does not alter the hosted snapshot of 14
+validated positives and 20 rejections at code head `edf2e9d`. Hosted
+confirmation is pending, and nightly/release evidence remains open.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible
