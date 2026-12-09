@@ -641,6 +641,51 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RehydratedExternalTailBranchStillTargetsItsSourceOwnedFunction()
+    {
+        var source = ElfFixture.DirectTailTransferToSymbolPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tail_selected") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var plan = new FunctionProtectionService().Plan(source, options);
+        Assert.True(plan.IsSuccess, string.Join(Environment.NewLine, plan.Diagnostics));
+        Assert.Contains(Assert.IsType<ProtectionPlan>(plan.Plan).SemanticSnapshot!.Plan.Fixups,
+            fixup => fixup.Kind == SemanticFixupKind.Branch26
+                && fixup.SourceAddress.Value == 0x1200
+                && fixup.Target.SourceAddress?.Value == 0x1240);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            options);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        var parsed = ElfParser.Parse(result.OutputBytes!);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var decoder = new AsmStoneAdapter();
+        var externalBranches = parsed.File!.ProgramHeaders
+            .Where(segment => segment.Type == ElfConstants.PtLoad
+                && (segment.Flags & ElfConstants.PfX) != 0
+                && segment.Offset >= (ulong)source.Length)
+            .SelectMany(segment => Enumerable.Range(0, checked((int)(segment.FileSize / sizeof(uint))))
+                .Select(index =>
+                {
+                    var fileOffset = checked((int)segment.Offset + index * sizeof(uint));
+                    var address = checked(segment.VirtualAddress + (ulong)index * sizeof(uint));
+                    var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                        result.OutputBytes!.AsSpan(fileOffset, sizeof(uint)));
+                    return decoder.Decode(encoding, address).Instruction;
+                }))
+            .Where(instruction => instruction?.ControlFlow == Aarch64ControlFlowKind.DirectBranch
+                && instruction.DirectTarget == 0x1240)
+            .ToArray();
+
+        Assert.Single(externalBranches);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void DirectTailBranchToUniqueFdeOwnedRangeIsFlattenedAsATerminalTransfer()
     {
         var source = ElfFixture.DirectTailTransferToFdeOwnedRangePie();
