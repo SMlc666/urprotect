@@ -591,7 +591,7 @@ validated positives and 30 terminal rejections. The Slice 3 artifact
 is historical for these five rows. This is PR-tier evidence only; nightly and
 release remain open, and the Bionic lock remains unqualified.
 
-Local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
+Pre-Slice-6 local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
 rows and gdb `xrealloc` beyond their former CFG errors. Two publish CLI
 candidates (`zip`, `gdb`); three reach later relocation/import failures
 (`ffmpeg`, `perl`, `traceroute`). These local runs establish no validated
@@ -614,6 +614,30 @@ selected function is `dynsym:260` `test_binop`. The refreshed-binary run
 #48087701714 supersedes its selected-row totals with six validated positives
 and 28 terminal rejections across all 34 selected functions; see the current
 Bionic evidence above.
+
+**Local Elimination Slice 6 producer replay (hosted confirmation pending).**
+Fresh Release CLI replays used the six exact policy-locked archives and ELF
+members. The producer now proves 25 selected-function `R_AARCH64_RELATIVE`
+owners through unique writable `.got` slots and exact allocated-section / load
+segment targets, and five versioned object `GLOB_DAT` imports: `stderr@GLIBC_2.17`
+from `libc.so.6` and `__stack_chk_guard@GLIBC_2.17` from
+`ld-linux-aarch64.so.1`. Source rehydration re-derives these owners and rejects
+missing or mismatched version facts.
+
+| Project / selector | Local Release CLI outcome |
+| --- | --- |
+| `bind9` `dynsym:372` | `main` transforms; candidate publishes |
+| `iproute2` `dynsym:716` | `main` transforms; candidate publishes |
+| `php` `dynsym:2339` | `sapi_startup` transforms; candidate publishes |
+| `ffmpeg` `dynsym:371` | `main` transforms; candidate publishes |
+| `perl` `dynsym:289` | `main` transforms, then publication fails closed on `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980 |
+| `traceroute` `dynsym:82` | `error` transforms; candidate publishes |
+
+Candidate publication is not independent row validation, so the hosted PR
+count remains six validated positives and 28 terminal rejections from run
+[#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
+until a fresh artifact passes the full gate. Nightly and release remain open;
+the Bionic lock remains unqualified.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
