@@ -143,11 +143,29 @@ internal static class SemanticGlobDatObjectImportOwnerContract
         ArgumentNullException.ThrowIfNull(unwindFdeOwnerEvidenceProvider);
         ArgumentNullException.ThrowIfNull(diagnostics);
 
-        var actualOwners = snapshot.Extensions
+        var globDatExtensions = snapshot.Extensions
             .OfType<SemanticRelocationBindingExtension>()
-            .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64GlobDat
-                && extension.Binding.Target.RuntimeBinding?.StartsWith(RuntimeBindingPrefix, StringComparison.Ordinal) == true)
+            .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64GlobDat)
             .ToArray();
+        var actualOwners = globDatExtensions
+            .Where(extension => extension.Binding.Target.RuntimeBinding?.StartsWith(RuntimeBindingPrefix, StringComparison.Ordinal) == true)
+            .ToArray();
+        if (!source.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64GlobDat))
+        {
+            if (globDatExtensions.Length > 0)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "The semantic plan claims GLOB_DAT relocation owners, but the source ELF has no R_AARCH64_GLOB_DAT rows.");
+                return false;
+            }
+
+            // No source GLOB_DAT relocation can own a selected object import.
+            // Keep this contract independent of unrelated selected-function
+            // control-flow facts such as host-context callback BLRs.
+            return !diagnostics.HasErrors;
+        }
+
         var dynamicCallSlots = snapshot.Extensions
             .OfType<SemanticDynamicImportCallExtension>()
             .Select(extension => extension.RelocationOffset)

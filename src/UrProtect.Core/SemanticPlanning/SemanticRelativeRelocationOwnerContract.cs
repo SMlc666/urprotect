@@ -120,6 +120,22 @@ internal static class SemanticRelativeRelocationOwnerContract
             .OfType<SemanticRelocationBindingExtension>()
             .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64Relative)
             .ToArray();
+        if (!source.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64Relative))
+        {
+            if (relativeExtensions.Length > 0)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "The semantic plan claims R_AARCH64_RELATIVE owners, but the source ELF has no R_AARCH64_RELATIVE rows.");
+                return false;
+            }
+
+            // No source relocation can have a selected-function RELATIVE owner.
+            // Avoid reanalyzing unrelated function behavior (for example a
+            // host-context callback BLR) when this owner contract has no work.
+            return !diagnostics.HasErrors;
+        }
+
         var expectedOwners = new Dictionary<ulong, (SemanticRelocationBindingExtension Extension, AddressMapEntry Map)>();
         var valid = true;
         var functionEntries = snapshot.AddressMap.Functions
