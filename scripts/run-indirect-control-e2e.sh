@@ -400,7 +400,7 @@ run_negative \
 run_negative \
   negative-index-clobber \
   "$native_build_dir/host-context-jump-table-index-clobber-fixture.so" \
-  "The checked jump-table index register W0/X0 is overwritten between B.HI and the indexed LDRSW." || exit 1
+  "The bounded jump-table index aliases the table-base register." || exit 1
 run_negative \
   negative-external-table \
   "$native_build_dir/host-context-external-jump-table-fixture.so" \

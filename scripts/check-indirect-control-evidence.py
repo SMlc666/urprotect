@@ -200,7 +200,7 @@ EXPECTED_NEGATIVES = {
         "A signed relative jump-table entry resolves outside an executable PT_LOAD range.",
     ),
     "negative-index-clobber": (
-        "The checked jump-table index register W0/X0 is overwritten between B.HI and the indexed LDRSW.",
+        "The bounded jump-table index aliases the table-base register.",
     ),
     "negative-external-table": (
         "The selected instruction does not match the promoted relative jump-table family.",
