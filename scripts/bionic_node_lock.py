@@ -20,9 +20,9 @@ LOCK_SCHEMA_VERSION = 2
 RUNTIME = "bionic"
 LOADER = "/system/bin/linker64"
 PACKAGE_REPOSITORY = "https://packages-cf.termux.dev/apt/termux-main"
-PACKAGE_INDEX_URL = "https://mirror.iscas.ac.cn/termux/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz"
-PACKAGE_INDEX_SHA256 = "0ec4e20104bdf9b54ae413c7a609acf4de10c30d3f08a9d183fe2ba1ac77bde3"
-PACKAGE_INDEX_SIZE_BYTES = 737617
+PACKAGE_INDEX_URL = PACKAGE_REPOSITORY + "/dists/stable/main/binary-aarch64/Packages.gz"
+PACKAGE_INDEX_SHA256 = "34b373c05d7e0a7ad84216fcddb21b8bbe51e0321168e2303afc8deb5d865709"
+PACKAGE_INDEX_SIZE_BYTES = 745372
 IMAGE_REF = "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4"
 IMAGE_ID = "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
 CANDIDATE_ARTIFACT_SHA256 = "ccd8022aef3671e4d0f33d9756adfbabd12bb057b1735732246887a155562f53"
@@ -96,13 +96,13 @@ EXPECTED_PACKAGES: dict[str, dict[str, Any]] = {
         },
     },
     "libsqlite": {
-        "version": "3.54.1-2",
+        "version": "3.55.0",
         "architecture": "aarch64",
-        "filename": "pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
-        "localFilename": "libsqlite_3.54.1-2_aarch64.deb",
-        "url": PACKAGE_REPOSITORY + "/pool/main/libs/libsqlite/libsqlite_3.54.1-2_aarch64.deb",
-        "sizeBytes": 679588,
-        "sha256": "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c",
+        "filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+        "localFilename": "libsqlite_3.55.0_aarch64.deb",
+        "url": PACKAGE_REPOSITORY + "/pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+        "sizeBytes": 691112,
+        "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a",
         "dependencies": {
             "Breaks": "libsqlite-dev",
             "Depends": "zlib",
@@ -157,7 +157,7 @@ EXPECTED_LOADER_DEPENDENCY_CLOSURE = {
     "directNeeded": [
         {"soname": "libz.so.1", "provider": {"kind": "base-package", "name": "zlib", "version": "1.3.2"}},
         {"soname": "libcares.so", "provider": {"kind": "locked-package", "name": "c-ares", "version": "1.34.9"}},
-        {"soname": "libsqlite3.so", "provider": {"kind": "locked-package", "name": "libsqlite", "version": "3.54.1-2"}},
+        {"soname": "libsqlite3.so", "provider": {"kind": "locked-package", "name": "libsqlite", "version": "3.55.0"}},
         {"soname": "libffi.so", "provider": {"kind": "base-package", "name": "libffi", "version": "3.8.0"}},
         {"soname": "libcrypto.so.3", "provider": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"}},
         {"soname": "libssl.so.3", "provider": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"}},

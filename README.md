@@ -405,16 +405,20 @@ the linker could not find `libicui18n.so.79`. Run
 [#48059085142](https://github.com/SMlc666/urprotect/actions/runs/48059085142)
 then recorded a missing libc++ symbol after setup and wrapper packing passed.
 Run [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
-used the refreshed closure: baseline and outer-wrapper both exited 0, printed
-`v26.14.0`, and were behavior-equivalent. This is PR-tier runtime evidence
-only; nightly/release remain open and the Bionic lock remains unqualified.
+passed baseline and outer-wrapper under the then-pinned libsqlite 3.54.1-2
+closure: both exited 0, printed `v26.14.0`, and were behavior-equivalent. That
+archive is now historical because it rotated out of the CF pool.
 
 The schema-2 lock records all 12 direct Node.js `DT_NEEDED` SONAMEs and their
 providers, plus all six GNU version-needs groups. It uses the exact Termux
 libc++ 30 archive over the image's libc++ 29 because the new archive exports
-the reported symbol; it also refreshes mirror-rotated c-ares 1.34.8 → 1.34.9,
-libsqlite 3.53.4 → 3.54.1-2, and npm 11.20.0 → 12.2.3. The package index
-digest and archive size/SHA-256 values are bound in the lock. A new runner
+the reported symbol; the earlier lock also refreshed c-ares 1.34.8 → 1.34.9,
+libsqlite 3.53.4 → 3.54.1-2, and npm 11.20.0 → 12.2.3. The libsqlite
+3.54.1-2 pin is historical and has since rotated out of the CF pool. The
+current lock pins libsqlite 3.55.0 at 691,112 bytes with SHA-256
+`0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a`; its
+downloaded bytes match the current CF `Packages.gz` index. The lock binds the
+index digest and archive sizes/SHA-256 values. A new runner
 preflight compares `readelf` output from the locked Node.js binary with the
 direct dependency closure and rejects missing providers or changed GNU version
 needs before running either target. The same run's function-protection replay
@@ -424,6 +428,15 @@ report for classification; the artifact projected `CandidateUnavailable` / `Unkn
 capture bound, not Bionic isolation: the `urprotect protect` CLI prints its
 diagnostics before writing its report, so the runner terminated it first. The
 candidate subprocess now has a 16 MiB bound matching the producer-report limit.
+Runs [#48349192649](https://github.com/SMlc666/urprotect/actions/runs/48349192649)
+and its rerun failed before Node.js execution because preflight could not
+acquire the historical `libsqlite` 3.54.1-2 archive. The lock now uses 3.55.0;
+hosted confirmation for that refreshed closure is pending. This dependency
+refresh does not change the locked Node.js ELF or its reviewed function-row
+result: `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920. Bionic
+remains unqualified and the function row remains rejected. Run #48349192649's
+retained function-protection report carries that same outcome and source hash,
+so the closure acquisition failure does not disagree with the candidate gate.
 The later run [#48080107831](https://github.com/SMlc666/urprotect/actions/runs/48080107831)
 retains producer exit 4 and the exact `InvalidInput` /
 `UnwindMetadataMalformed` outcome at offset 20,016,920. Its stage-level

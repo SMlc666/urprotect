@@ -74,13 +74,20 @@ locked packages. `libicu` 79.1 was already refreshed. This round adds the
 Termux `libc++` 30 archive as a data-only override of base-image `libc++` 29
 (its exported dynamic symbol table contains the missing symbol), and refreshes
 the mirror-rotated c-ares 1.34.8 → 1.34.9, libsqlite 3.53.4 → 3.54.1-2, and
-npm 11.20.0 → 12.2.3 archives. The exact package index digest and package
-hashes are recorded in the lock. A local preflight now re-reads the locked
-ELF and rejects any direct SONAME or version need not covered by that closure.
-Run #48070954614 records the required baseline and outer-wrapper results for
-the PR tier; nightly and release remain open. Bionic qualification remains
-`not-established` / `runtimeEvidence=false`; this runtime observation does not
-validate `nodejs` as transformed.
+npm 11.20.0 → 12.2.3 archives. The 3.54.1-2 libsqlite pin is historical; the
+CF pool has since rotated it out. The current lock pins libsqlite 3.55.0 from
+the current CF index (691,112 bytes, SHA-256
+`0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a`). Its
+downloaded bytes match the index size and digest. The index digest and archive
+hashes are recorded in the lock. A local preflight re-reads the locked ELF and
+rejects any direct SONAME or version need not covered by that closure. Run
+#48070954614 passed the PR-tier baseline and outer-wrapper checks with the
+previous 3.54.1-2 closure; the result is historical for that package set.
+Runs #48349192649 and its rerun failed during preflight archive acquisition
+for `libsqlite`, before Node.js execution. Hosted confirmation of the 3.55.0
+closure is pending. Nightly and release remain open. Bionic qualification
+remains `not-established` / `runtimeEvidence=false`; no transformed-function
+acceptance is claimed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -211,12 +218,20 @@ Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
 recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
 #48059085142 then recorded the libc++ 29/30 symbol mismatch. Run
 [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
-is the current PR-tier runtime evidence: baseline and outer-wrapper both
-exited 0, printed `v26.14.0`, and were behavior-equivalent with the refreshed
-closure. The lock pins libc++ 30 over image libc++ 29 and updates c-ares to
-1.34.9, libsqlite to 3.54.1-2, and npm to 12.2.3 from the captured mirror
-index; all direct Node.js SONAMEs and GNU version needs are bound by the local
-preflight. Nightly and release remain open, and Bionic remains unqualified.
+passed PR-tier baseline and outer-wrapper with the then-current 3.54.1-2
+libsqlite archive; that package pin is now historical. The current lock uses
+libc++ 30 over image libc++ 29, c-ares 1.34.9, libsqlite 3.55.0, and npm
+12.2.3. The Node.js binary's `DT_NEEDED` remains `libsqlite3.so`; the new
+archive supplies that path as a symlink to `libsqlite3.so.3.55.0`. Its
+transitive `DT_NEEDED` entries are covered by the existing closure, and the
+Node.js binary's 12 direct SONAMEs and six GNU version-needs groups are
+unchanged. Runs #48349192649 and its rerun failed before target execution at
+preflight acquisition of the old `libsqlite` archive, so hosted verification
+of the new archive is pending. Nightly and release remain open, and Bionic
+remains unqualified. The run's retained function-protection report still
+records `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920 for the
+same Node.js ELF hash, matching the existing reviewed candidate outcome; the
+runtime dependency refresh does not change that function-row result.
 The same run's function-protection candidate replay exited 125 with empty
 stderr and non-empty stdout. The producer report was not retained, so the row
 was projected as `Unknown` / `ProducerOutcomeUnavailable`; the local CLI's

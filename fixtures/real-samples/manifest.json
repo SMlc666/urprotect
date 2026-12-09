@@ -2854,7 +2854,21 @@
                 "sha256": "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17"
               }
             ],
-            "status": "accepted-pr-tier-only"
+            "status": "accepted-pr-tier-only",
+            "historical": true,
+            "supersededBy": {
+              "hostedRunIds": [48349192649],
+              "status": "pending-hosted-rerun",
+              "reason": "The hosted baseline and outer-wrapper preflight could not acquire the rotated libsqlite archive.",
+              "package": {
+                "package": "libsqlite",
+                "fromVersion": "3.54.1-2",
+                "toVersion": "3.55.0",
+                "filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+                "sizeBytes": 691112,
+                "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a"
+              }
+            }
           }
         }
       },
