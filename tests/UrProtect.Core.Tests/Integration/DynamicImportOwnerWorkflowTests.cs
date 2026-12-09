@@ -165,6 +165,64 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void SourcePresentGlobDatOwnerInventoryRejectsUnaccountedClaim()
+    {
+        var source = CreateVersionedObjectImportSource();
+        var scenario = CreateScenario(source);
+        var image = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decoded = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var parsedSource = ElfParser.Parse(source);
+        Assert.True(parsedSource.IsSuccess, string.Join(Environment.NewLine, parsedSource.Diagnostics));
+        Assert.Contains(parsedSource.File!.RelaRelocations, relocation =>
+            relocation.Type == ElfConstants.RArm64GlobDat);
+
+        var orphanClaim = new SemanticRelocationBindingExtension(
+            SemanticEntityId.RelocationSite("0xDEAD"),
+            new RelocationBinding(
+                Aarch64RelocationKind.GlobalData,
+                SemanticTarget.RuntimeResolved("aarch64:unvalidated-owner@0xDEAD"),
+                SymbolIndex: 1,
+                RelocationType: ElfConstants.RArm64GlobDat,
+                RelocationAddress: new VirtualAddress(0xDEAD)),
+            "source-present orphan GLOB_DAT claim");
+        var original = decoded.Snapshot!;
+        var forgedSnapshot = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            original.AddressMap,
+            original.Plan.Instructions,
+            original.Plan.Fixups,
+            original.Extensions.Append(orphanClaim),
+            original.Plan.Diagnostics));
+        Assert.True(forgedSnapshot.IsSuccess, string.Join(Environment.NewLine, forgedSnapshot.Diagnostics));
+        var operations = image.Image.Operations
+            .Select(candidate => candidate is ProtectedImageSemanticPlanSnapshot
+                ? new ProtectedImageSemanticPlanSnapshot(forgedSnapshot.Snapshot!)
+                : candidate)
+            .ToArray();
+        var forgedArtifact = ProtectedImageCodec.Encode(image.Image with { Operations = operations });
+        Assert.True(forgedArtifact.IsSuccess, string.Join(Environment.NewLine, forgedArtifact.Diagnostics));
+
+        var rehydrated = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            forgedArtifact.ArtifactBytes!,
+            scenario.RehydrationOptions);
+
+        Assert.False(rehydrated.IsSuccess);
+        Assert.Null(rehydrated.NativeImage);
+        Assert.Contains(rehydrated.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(
+                "GLOB_DAT claim not accounted for by an explicitly validated GLOB_DAT owner contract",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void VersionedObjectGlobDatOwnerRejectsARefreshedButForgedVersionBinding()
     {
         var source = CreateVersionedObjectImportSource();

@@ -147,9 +147,22 @@ internal static class SemanticGlobDatObjectImportOwnerContract
             .OfType<SemanticRelocationBindingExtension>()
             .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64GlobDat)
             .ToArray();
+        var dynamicImportOwners = snapshot.Extensions
+            .OfType<SemanticDynamicImportCallExtension>()
+            .ToArray();
         var actualOwners = globDatExtensions
             .Where(extension => extension.Binding.Target.RuntimeBinding?.StartsWith(RuntimeBindingPrefix, StringComparison.Ordinal) == true)
             .ToArray();
+        if (globDatExtensions.Any(extension =>
+                !actualOwners.Contains(extension)
+                && !IsBoundToDynamicImportOwner(extension, dynamicImportOwners)))
+        {
+            diagnostics.Error(
+                DiagnosticCode.SemanticPlanMalformed,
+                "The semantic plan contains a GLOB_DAT claim not accounted for by an explicitly validated GLOB_DAT owner contract.");
+            return false;
+        }
+
         if (!source.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64GlobDat))
         {
             if (globDatExtensions.Length > 0)
@@ -390,6 +403,26 @@ internal static class SemanticGlobDatObjectImportOwnerContract
             && left.RelocationAddress == right.RelocationAddress
             && left.RelocationTableAddress == right.RelocationTableAddress
             && left.RawInfo == right.RawInfo;
+    }
+
+    private static bool IsBoundToDynamicImportOwner(
+        SemanticRelocationBindingExtension extension,
+        IReadOnlyList<SemanticDynamicImportCallExtension> dynamicImportOwners)
+    {
+        var binding = extension.Binding;
+        return dynamicImportOwners.Any(import =>
+            extension.RelocationSite == import.RelocationSiteIdentity
+            && binding.Kind == Aarch64RelocationKind.GlobalData
+            && binding.Target.Resolution == SemanticTargetResolution.RuntimeResolved
+            && string.Equals(binding.Target.RuntimeBinding, import.RuntimeBinding, StringComparison.Ordinal)
+            && binding.Addend == import.RelocationAddend
+            && binding.SymbolIndex == import.SymbolIndex
+            && !binding.IsPlt
+            && string.Equals(binding.SymbolName, import.SymbolName, StringComparison.Ordinal)
+            && binding.RelocationType == ElfConstants.RArm64GlobDat
+            && binding.RelocationAddress == new VirtualAddress(import.RelocationOffset)
+            && binding.RelocationTableAddress == import.RelocationTableAddress
+            && binding.RawInfo == import.RelocationInfo);
     }
 
     private static string BuildRuntimeBinding(
