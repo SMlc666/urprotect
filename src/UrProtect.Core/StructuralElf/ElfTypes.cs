@@ -38,6 +38,8 @@ public static class ElfConstants
     public const byte SttTls = 6;
     public const ushort PnXnum = ushort.MaxValue;
     public const ushort ShnXindex = ushort.MaxValue;
+    public const ulong ShfWrite = 0x1;
+    public const ulong ShfAlloc = 0x2;
 
     public const uint PtNull = 0;
     public const uint PtLoad = 1;

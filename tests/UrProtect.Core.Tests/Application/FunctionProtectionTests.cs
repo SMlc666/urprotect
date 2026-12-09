@@ -242,6 +242,112 @@ public sealed class FunctionProtectionTests
     }
 
     [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Protect")]
+    public void RelativeGotAddressReferenceRetainsExactDynamicOwner(bool bssTarget)
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(bssTarget: bssTarget);
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var parsedRelocation = Assert.Single(parse.File!.RelaRelocations);
+        Assert.Equal(ElfConstants.RArm64Relative, parsedRelocation.Type);
+        var selected = Assert.Single(parse.File.FunctionSymbols, function => function.Value == 0x1200);
+
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        var ownerReference = Assert.Single(
+            analysis.AddressReferences,
+            reference => reference.LoadProducerAddress == 0x1204);
+        Assert.True(ownerReference.RelocationOwner.HasValue);
+        var relocationOwner = ownerReference.RelocationOwner.Value;
+        Assert.Equal(ElfConstants.RArm64Relative, relocationOwner.Type);
+        Assert.Equal(0U, relocationOwner.SymbolIndex);
+        Assert.False(relocationOwner.IsPlt);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var relocation = Assert.Single(
+            result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticRelocationBindingExtension>());
+        Assert.Equal(SemanticEntityId.RelocationSite("0x2000"), relocation.RelocationSite);
+        Assert.Equal(Aarch64RelocationKind.Relative, relocation.Binding.Kind);
+        Assert.Equal(ElfConstants.RArm64Relative, relocation.Binding.RelocationType);
+        Assert.Equal(0UL, relocation.Binding.SymbolIndex);
+        Assert.Equal(0x2100L, relocation.Binding.Addend);
+        Assert.Equal(SemanticTargetResolution.Exact, relocation.Binding.Target.Resolution);
+        Assert.Equal(new VirtualAddress(0x2100), relocation.Binding.Target.SourceAddress);
+        Assert.True(result.Plan.SemanticSnapshot.AddressMap.TryGet(relocation.RelocationSite, out var site));
+        Assert.Equal(new SemanticSourceRange(new FileOffset(0x1000), new VirtualAddress(0x2000), sizeof(ulong)), site.SourceRange);
+        Assert.Equal(site.SourceRange, site.OutputRange);
+        Assert.False(result.Plan.SemanticSnapshot.AddressMap.TryMapSourceAddress(
+            new VirtualAddress(0x2000), out _));
+        Assert.True(result.Plan.SemanticSnapshot.AddressMap.TryMapSourceAddress(
+            new VirtualAddress(0x2000),
+            SemanticEntityKind.RelocationTarget,
+            out var mappedGotTarget));
+        Assert.Equal(new VirtualAddress(0x2000), mappedGotTarget);
+
+        var sourceDiagnostics = new DiagnosticBag();
+        Assert.True(SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+            parse.File,
+            result.Plan.SemanticSnapshot,
+            new UnwindFdeOwnerEvidenceProvider(parse.File),
+            sourceDiagnostics), string.Join(Environment.NewLine, sourceDiagnostics.ToArray()));
+
+        var changedSource = source.ToArray();
+        BinaryPrimitives.WriteInt64LittleEndian(changedSource.AsSpan(0x800 + 16), 0x2200);
+        var changedParse = ElfParser.Parse(changedSource);
+        Assert.True(changedParse.IsSuccess, string.Join(Environment.NewLine, changedParse.Diagnostics));
+        var changedDiagnostics = new DiagnosticBag();
+        Assert.False(SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+            changedParse.File!,
+            result.Plan.SemanticSnapshot,
+            new UnwindFdeOwnerEvidenceProvider(changedParse.File!),
+            changedDiagnostics));
+        Assert.Contains(
+            changedDiagnostics.ToArray(),
+            diagnostic => diagnostic.Code == DiagnosticCode.SemanticPlanMalformed);
+    }
+
+    [Theory]
+    [InlineData(0x9000UL, false, true)]
+    [InlineData(0x2100UL, true, true)]
+    [InlineData(0x2100UL, false, false)]
+    [Trait("Category", "Protect")]
+    public void RelativeGotAddressReferenceWithoutUniqueWritableOwnerFailsClosed(
+        ulong relativeAddend,
+        bool duplicateRelocation,
+        bool writableGotSection)
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend,
+            duplicateRelocation,
+            writableGotSection);
+        var parse = ElfParser.Parse(source);
+        if (parse.IsSuccess)
+        {
+            var result = new FunctionProtectionService().Plan(
+                source,
+                new FunctionProtectionOptions(
+                    new[] { FunctionSelector.ByAddress(0x1200) },
+                    new[] { ProtectionPass.ControlFlowFlattening }));
+
+            Assert.False(result.IsSuccess);
+            Assert.Null(result.Plan);
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.IsError);
+        }
+        else
+        {
+            Assert.Contains(parse.Diagnostics, diagnostic => diagnostic.IsError);
+        }
+    }
+
+    [Theory]
     [InlineData(0xB4000040u)]
     [InlineData(0x36000040u)]
     [Trait("Category", "Protect")]
@@ -535,6 +641,51 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RehydratedExternalTailBranchStillTargetsItsSourceOwnedFunction()
+    {
+        var source = ElfFixture.DirectTailTransferToSymbolPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tail_selected") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var plan = new FunctionProtectionService().Plan(source, options);
+        Assert.True(plan.IsSuccess, string.Join(Environment.NewLine, plan.Diagnostics));
+        Assert.Contains(Assert.IsType<ProtectionPlan>(plan.Plan).SemanticSnapshot!.Plan.Fixups,
+            fixup => fixup.Kind == SemanticFixupKind.Branch26
+                && fixup.SourceAddress.Value == 0x1200
+                && fixup.Target.SourceAddress?.Value == 0x1240);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            options);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        var parsed = ElfParser.Parse(result.OutputBytes!);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+
+        var decoder = new AsmStoneAdapter();
+        var externalBranches = parsed.File!.ProgramHeaders
+            .Where(segment => segment.Type == ElfConstants.PtLoad
+                && (segment.Flags & ElfConstants.PfX) != 0
+                && segment.Offset >= (ulong)source.Length)
+            .SelectMany(segment => Enumerable.Range(0, checked((int)(segment.FileSize / sizeof(uint))))
+                .Select(index =>
+                {
+                    var fileOffset = checked((int)segment.Offset + index * sizeof(uint));
+                    var address = checked(segment.VirtualAddress + (ulong)index * sizeof(uint));
+                    var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                        result.OutputBytes!.AsSpan(fileOffset, sizeof(uint)));
+                    return decoder.Decode(encoding, address).Instruction;
+                }))
+            .Where(instruction => instruction?.ControlFlow == Aarch64ControlFlowKind.DirectBranch
+                && instruction.DirectTarget == 0x1240)
+            .ToArray();
+
+        Assert.Single(externalBranches);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void DirectTailBranchToUniqueFdeOwnedRangeIsFlattenedAsATerminalTransfer()
     {
         var source = ElfFixture.DirectTailTransferToFdeOwnedRangePie();
@@ -561,6 +712,12 @@ public sealed class FunctionProtectionTests
         var planResult = new FunctionProtectionService().Plan(source, options);
         Assert.True(planResult.IsSuccess, string.Join(Environment.NewLine, planResult.Diagnostics));
         AssertExternalTailTarget(Assert.IsType<ProtectionPlan>(planResult.Plan), 0x1400);
+        var ownerDiagnostics = new DiagnosticBag();
+        Assert.True(SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+            parsed.File,
+            planResult.Plan.SemanticSnapshot!,
+            new UnwindFdeOwnerEvidenceProvider(parsed.File),
+            ownerDiagnostics), string.Join(Environment.NewLine, ownerDiagnostics.ToArray()));
 
         var result = new ProtectionWorkflow().ExecuteFinal(
             source,

@@ -591,7 +591,7 @@ validated positives and 30 terminal rejections. The Slice 3 artifact
 is historical for these five rows. This is PR-tier evidence only; nightly and
 release remain open, and the Bionic lock remains unqualified.
 
-Local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
+Pre-Slice-6 local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
 rows and gdb `xrealloc` beyond their former CFG errors. Two publish CLI
 candidates (`zip`, `gdb`); three reach later relocation/import failures
 (`ffmpeg`, `perl`, `traceroute`). These local runs establish no validated
@@ -610,10 +610,85 @@ The artifact's Node.js row is blocked at source acquisition by the removed
 outcome. This is PR-tier evidence only; it does not qualify the Bionic lock.
 The historical `gnu-bash`
 `dynsym:2385` `main` selector is not active in that artifact; its current
-selected function is `dynsym:260` `test_binop`. The refreshed-binary run
-#48087701714 supersedes its selected-row totals with six validated positives
-and 28 terminal rejections across all 34 selected functions; see the current
-Bionic evidence above.
+selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
+binary run #48087701714 superseded the pre-refresh totals with six validated
+positives and 28 terminal rejections across all 34 selected functions. Run
+#48213475610 later recorded 8/26, and final run #48233350534 records 14/20 as
+described below.
+
+**Local Elimination Slice 6 producer replay.**
+Fresh Release CLI replays used the six exact policy-locked archives and ELF
+members. The producer now proves 25 selected-function `R_AARCH64_RELATIVE`
+owners through unique writable `.got` slots and exact allocated-section / load
+segment targets, and five versioned object `GLOB_DAT` imports: `stderr@GLIBC_2.17`
+from `libc.so.6` and `__stack_chk_guard@GLIBC_2.17` from
+`ld-linux-aarch64.so.1`. Source rehydration re-derives these owners and rejects
+missing or mismatched version facts.
+
+| Project / selector | Local Release CLI outcome |
+| --- | --- |
+| `bind9` `dynsym:372` | `main` transforms; candidate publishes |
+| `iproute2` `dynsym:716` | `main` transforms; candidate publishes |
+| `php` `dynsym:2339` | `sapi_startup` transforms; candidate publishes |
+| `ffmpeg` `dynsym:371` | `main` transforms; candidate publishes |
+| `perl` `dynsym:289` | `main` transforms, then publication fails closed on `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980 |
+| `traceroute` `dynsym:82` | `error` transforms; candidate publishes |
+
+Candidate publication is not independent row validation. At that earlier
+checkpoint, run [#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
+at code/evidence head `bfaf0db` was the hosted record: six validated positives
+and 28 terminal rejections. It was later superseded by the exact-head PR #59
+evidence below. Nightly and release remain open; the Bionic lock remains
+unqualified.
+
+**PR #59 interim hosted evidence.** Run
+[#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
+at code/evidence head `11563be` (then the PR head) recorded 8 validated
+positives and 26 terminal rejections across all 34 selected functions. That
+interim snapshot is superseded by the final hosted result below.
+
+The `nmap` `dynsym:539` positive in run `48213475610` is a same-tier change between code snapshots.
+The earlier `BL` +0x200/no-fallthrough note was a local diagnosis; run
+`48087701714` at `bfaf0db` retained only `CandidateUnavailable` / `Unknown`
+for the same selector and source. The prior artifact has no specific producer
+diagnostic, so the transition is not attributed to that local BL diagnosis or
+a tier change.
+
+Run `48213475610` has four Slice 6 behavior-stage failures. `bind9`
+`dynsym:372`, `iproute2` `dynsym:716`, and `ffmpeg` `dynsym:371` failed under
+invalid version-probe argv even though the PR project-baseline layer was
+not-applicable; baseline and target statuses/streams matched at status 1,
+255, and 1, respectively. Their runtime-closure argv are `/usr/bin/dig -v`,
+`/sbin/ip -V`, and `/usr/bin/ffmpeg -version`. The local policy and runner now bind
+those same commands as tier-scoped selected-function probes and require the
+probe, manifest, and closure argv to agree. The project-baseline layer remains
+not-applicable for PR. `php` `dynsym:2339` is a real behavior failure in that
+artifact: baseline exit 0, transformed target signal 11. Its source branch at
+`0x28aba0` targets the exact FDE-owned function at `0x28ea70`; rehydration had
+left that external `Branch26` bound to the stale pre-placement address. The
+local fix re-derives the exact external owner and re-encodes the branch. The
+locked local CLI now publishes the PHP candidate; the final hosted run below
+confirms PHP behavior passes. A source-present GLOB_DAT claim now must
+match an exact validated object-owner or typed dynamic-import contract; the
+orphan-claim regression and existing import workflows pass. Fresh hosted
+confirmation is recorded below.
+
+**Final PR #59 hosted evidence.** The director-verified artifact for run
+[#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
+is fully green and bound to code/evidence head `edf2e9d`. It records **14
+validated positives and 20 rejections among the 34 selected rows**: `bind9`,
+`ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
+`postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
+positives. This documentation commit will become the new PR head; the evidence
+remains attributed to `edf2e9d`.
+
+The external `Branch26` rebind resolved the stale-branch behavior failures for
+`php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
+validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
+`Unknown`, while its precise local CLI unwind blockers remain
+`UnwindAddressMapMissing` at `3,458,019` and `UnwindMetadataUnsupported` at
+`3,457,980`. These are PR-tier results only; nightly and release remain open,
+and the Bionic lock remains unqualified.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

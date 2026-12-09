@@ -1,11 +1,14 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.ElfLayout;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.Application.Rehydration;
 using UrProtect.Core.Infrastructure.Rehydration;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.Tests.Structural;
 
 namespace UrProtect.Core.Tests.Integration;
@@ -18,6 +21,110 @@ public sealed class GenericRehydrationTests
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void HostContextIndirectCallbackWithoutRelocationOwnersPassesOwnerRevalidation()
+    {
+        var source = ElfFixture.HostContextJoinCallbackIntactPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Empty(parsed.File!.RelaRelocations);
+        var entry = Assert.Single(parsed.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer().Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                sourceHash,
+                requestHash));
+
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+        Assert.Contains(producer.Functions, function =>
+            function.Function.Table == entry.Table
+            && function.Function.TableIndex == entry.TableIndex
+            && function.Transformed);
+
+        var decodedArtifact = ProtectedImageCodec.Decode(
+            producer.ArtifactBytes!,
+            sourceHash,
+            producer.Role!.RequestSha256);
+        Assert.True(decodedArtifact.IsSuccess, string.Join(Environment.NewLine, decodedArtifact.Diagnostics));
+        var snapshotOperation = Assert.Single(
+            decodedArtifact.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(decodedSnapshot.IsSuccess, string.Join(Environment.NewLine, decodedSnapshot.Diagnostics));
+        var unwindEvidence = new UnwindFdeOwnerEvidenceProvider(parsed.File);
+
+        var relativeDiagnostics = new DiagnosticBag();
+        Assert.True(
+            SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+                parsed.File,
+                decodedSnapshot.Snapshot!,
+                unwindEvidence,
+                relativeDiagnostics),
+            string.Join(Environment.NewLine, relativeDiagnostics.ToArray()));
+
+        var globDatDiagnostics = new DiagnosticBag();
+        Assert.True(
+            SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
+                parsed.File,
+                decodedSnapshot.Snapshot!,
+                unwindEvidence,
+                globDatDiagnostics),
+            string.Join(Environment.NewLine, globDatDiagnostics.ToArray()));
+
+        var ownerlessRelativeClaim = new SemanticRelocationBindingExtension(
+            SemanticEntityId.RelocationSite("0x2000"),
+            new RelocationBinding(
+                Aarch64RelocationKind.Relative,
+                SemanticTarget.Exact(new VirtualAddress(0x2100)),
+                Addend: 0x2100,
+                RelocationType: ElfConstants.RArm64Relative,
+                RelocationAddress: new VirtualAddress(0x2000)),
+            "fixture claim without a source relocation");
+        var forgedRelativeSnapshot = CreateSnapshotWithExtension(decodedSnapshot.Snapshot!, ownerlessRelativeClaim);
+        var forgedRelativeDiagnostics = new DiagnosticBag();
+        Assert.False(SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+            parsed.File,
+            forgedRelativeSnapshot,
+            unwindEvidence,
+            forgedRelativeDiagnostics));
+        Assert.Contains(forgedRelativeDiagnostics.ToArray(), diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("claims R_AARCH64_RELATIVE owners", StringComparison.Ordinal));
+
+        var ownerlessGlobDatClaim = new SemanticRelocationBindingExtension(
+            SemanticEntityId.RelocationSite("0x3000"),
+            new RelocationBinding(
+                Aarch64RelocationKind.GlobalData,
+                SemanticTarget.RuntimeResolved(
+                    $"aarch64:elf-data-import:glob-dat@0x3000:facts-sha256={new string('0', 64)}"),
+                SymbolIndex: 1,
+                RelocationType: ElfConstants.RArm64GlobDat,
+                RelocationAddress: new VirtualAddress(0x3000)),
+            "fixture claim without a source relocation");
+        var forgedGlobDatSnapshot = CreateSnapshotWithExtension(decodedSnapshot.Snapshot!, ownerlessGlobDatClaim);
+        var forgedGlobDatDiagnostics = new DiagnosticBag();
+        Assert.False(SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
+            parsed.File,
+            forgedGlobDatSnapshot,
+            unwindEvidence,
+            forgedGlobDatDiagnostics));
+        Assert.Contains(forgedGlobDatDiagnostics.ToArray(), diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("claims GLOB_DAT relocation owners", StringComparison.Ordinal));
+    }
 
     [Fact]
     [Trait("Category", "Rehydration")]
@@ -491,6 +598,20 @@ public sealed class GenericRehydrationTests
         ProducerBuild,
         ConsumerId,
         ConsumerBuild);
+
+    private static SemanticPlanSnapshot CreateSnapshotWithExtension(
+        SemanticPlanSnapshot snapshot,
+        ISemanticPlanExtension extension)
+    {
+        var result = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            snapshot.AddressMap,
+            snapshot.Plan.Instructions,
+            snapshot.Plan.Fixups,
+            snapshot.Extensions.Append(extension),
+            snapshot.Plan.Diagnostics));
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        return result.Snapshot!;
+    }
 
     private static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 

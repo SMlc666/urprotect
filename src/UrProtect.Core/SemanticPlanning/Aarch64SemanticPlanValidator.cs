@@ -911,6 +911,15 @@ public static class Aarch64SemanticPlanValidator
             return SemanticEntityKind.RelocationTarget;
         }
 
+        if (fixup.Kind == SemanticFixupKind.AdrPrelPgHi21)
+        {
+            // An ADRP data reference can target the same address as a relocation
+            // site (for example, a RELATIVE-owned GOT slot). Prefer the typed
+            // target mapping so the site's write-owner mapping does not make the
+            // address target ambiguous.
+            return SemanticEntityKind.RelocationTarget;
+        }
+
         return fixup.Kind == SemanticFixupKind.Literal19
             || fixup.Relocation?.Kind == Aarch64RelocationKind.Literal19
             ? SemanticEntityKind.Literal

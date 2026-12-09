@@ -384,6 +384,64 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E._normalized_producer_outcome({**function, "transformed": False}, producer_report),
         )
 
+    def test_semantic_plan_projection_requires_one_homogeneous_validated_owner_failure(self) -> None:
+        function = {
+            "selected": True,
+            "transformed": True,
+            "diagnostics": [],
+        }
+        message = "The selected-function GLOB_DAT data reference lacks a matching validated dynamic-symbol import owner."
+        producer_report = {
+            "success": False,
+            "firstFailureStage": "SemanticPlan",
+            "output": {"published": False},
+            "diagnostics": [
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": 786304},
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": 786160},
+            ],
+        }
+
+        self.assertEqual(
+            {
+                "classification": "CandidateNeedsValidation",
+                "diagnostic": {"code": "IndirectTargetUnresolved", "message": message},
+            },
+            E2E._normalized_producer_outcome(function, producer_report),
+        )
+
+        mixed_errors = {
+            **producer_report,
+            "diagnostics": [
+                *producer_report["diagnostics"],
+                {
+                    "severity": "Error",
+                    "code": "SemanticPlanMalformed",
+                    "message": "The selected-function ADRP/LDR chain reaches unsupported relocation owner type 1027.",
+                    "offset": 786312,
+                },
+            ],
+        }
+        duplicate_offsets = {
+            **producer_report,
+            "diagnostics": [
+                producer_report["diagnostics"][0],
+                {**producer_report["diagnostics"][1], "offset": 786304},
+            ],
+        }
+        malformed_offset = {
+            **producer_report,
+            "diagnostics": [
+                *producer_report["diagnostics"],
+                {"severity": "Error", "code": "IndirectTargetUnresolved", "message": message, "offset": True},
+            ],
+        }
+        for report in (mixed_errors, duplicate_offsets, malformed_offset):
+            with self.subTest(report=report):
+                self.assertEqual(
+                    E2E.UNKNOWN_PRODUCER_OUTCOME,
+                    E2E._normalized_producer_outcome(function, report),
+                )
+
     def test_indirect_target_diagnostic_projection_keeps_specific_code_offset_and_summary(self) -> None:
         register_states = (
             "x1=Unknown:0:0:0,x9=InvalidOwner:0:0:0,x10=Constant:0:0:0,x11=Constant:0:0:0",
@@ -1015,6 +1073,60 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             baseline,
             E2E.select_behavior_argv("gnu-bash", "dynsym:2385", policy["projects"]["gnu-bash"], baseline),
         )
+
+    def test_slice6_selected_behavior_probes_match_manifest_and_runtime_closure_commands(self) -> None:
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        closures = json.loads((ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8"))
+        projects = {row["projectId"]: row for row in manifest["corpus"]["projects"]}
+        expected = {
+            "bind9": ["/usr/bin/dig", "-v"],
+            "iproute2": ["/sbin/ip", "-V"],
+            "ffmpeg": ["/usr/bin/ffmpeg", "-version"],
+        }
+
+        for project_id, argv in expected.items():
+            with self.subTest(project_id=project_id):
+                project = projects[project_id]
+                policy_row = policy["projects"][project_id]
+                closure_argv = closures["projects"][project_id]["baseline"]["command"]
+                self.assertEqual(argv, closure_argv)
+                self.assertEqual(argv, project["executionPolicy"]["baseline"]["command"])
+                self.assertFalse(
+                    REAL_SAMPLE_SCHEMA.effective_execution_policy(project, "pr")["baseline"]["applicable"]
+                )
+                self.assertEqual(
+                    ["pr", "nightly", "release"],
+                    policy_row["selectedFunctionBehaviorProbe"]["tiers"],
+                )
+                self.assertEqual(
+                    argv,
+                    E2E.select_behavior_argv(
+                        project_id,
+                        policy_row["selectors"][0],
+                        policy_row,
+                        project["executionPolicy"]["baseline"]["command"],
+                        tier="pr",
+                    ),
+                )
+
+    def test_selected_function_behavior_probe_rejects_unlocked_tier_or_argv(self) -> None:
+        policy_row = {
+            "selectedFunctionBehaviorProbe": {
+                "tiers": ["pr"],
+                "argv": ["/usr/bin/dig", "-v"],
+                "purpose": "locked test probe",
+            },
+        }
+
+        with self.assertRaisesRegex(E2E.RowError, "not locked for tier"):
+            E2E.select_behavior_argv(
+                "bind9", "dynsym:372", policy_row, ["/usr/bin/dig", "-v"], tier="nightly"
+            )
+        with self.assertRaisesRegex(E2E.RowError, "does not match the manifest and runtime-closure lock"):
+            E2E.select_behavior_argv(
+                "bind9", "dynsym:372", policy_row, ["/usr/bin/dig", "--version"], tier="pr"
+            )
 
     def test_row_runner_binds_rehydration_to_the_exact_protected_unit_root(self) -> None:
         source = RUNNER.read_text(encoding="utf-8")

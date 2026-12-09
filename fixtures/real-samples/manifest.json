@@ -2399,7 +2399,7 @@
             "mode": "runtime-closure",
             "command": [
               "/usr/bin/ffmpeg",
-              "--version"
+              "-version"
             ],
             "invocation": "declared-artifact-version",
             "expectedStatus": 0
@@ -8838,7 +8838,7 @@
             "mode": "runtime-closure",
             "command": [
               "/usr/bin/dig",
-              "--version"
+              "-v"
             ],
             "invocation": "declared-artifact-version",
             "expectedStatus": 0
@@ -10548,7 +10548,7 @@
             "mode": "runtime-closure",
             "command": [
               "/sbin/ip",
-              "--version"
+              "-V"
             ],
             "invocation": "declared-artifact-version",
             "expectedStatus": 0

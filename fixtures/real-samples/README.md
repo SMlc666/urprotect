@@ -349,12 +349,12 @@ a direct `BL` without an in-function fallthrough successor; `redis` stops at a
 conditional branch with NZCV state not produced in its block; `bind9` and
 `iproute2` reach `R_AARCH64_RELATIVE` type 1027 without a typed semantic owner,
 and `iproute2` also reaches `GLOB_DAT` data imports without a validated
-object-data owner. The CLI returns the seven instruction/CFG diagnostics on
-their function results and the Bind9/iproute2 relocation/import diagnostics at
-the report top level. The matrix projection currently reads producer
-diagnostics from the function result, so those two hosted rows remain
-`Unknown` / `ProducerOutcomeUnavailable` pending a sound per-function
-association.
+object-data owner. In the historical run at code/evidence head `72d2469`, the
+CLI returned those relocation/import diagnostics at report top level and the
+matrix projection retained `bind9` and `iproute2` as `Unknown` /
+`ProducerOutcomeUnavailable`. The projection gap was fixed separately; the
+local Elimination Slice 6 record below documents the subsequently added exact
+owner model. The historical hosted report remains unchanged.
 
 Hosted PR run [#47753481165](https://github.com/SMlc666/urprotect/actions/runs/47753481165)
 is bound to code/evidence head `72d2469`; its artifact independently passed all
@@ -423,13 +423,13 @@ value cannot override them. Before Protected Image `SHA256SUMS` is closed,
 stage and role evidence paths are normalized to unit-relative paths so the
 checksummed child evidence remains relocatable.
 
-Local Elimination Slice 5 CLI replays advance the four bounded-CFG no-return
+Pre-Slice-6 local CLI replays advance the four bounded-CFG no-return
 rows and gdb `xrealloc` beyond their earlier producer diagnostics. Exact
 function/FDE extents and versioned PLT ownership close the reported paths;
 `zip` and `gdb` publish CLI candidates, while `ffmpeg`, `perl`, and `traceroute`
-stop later on unowned relocation/import semantics. These are local producer
-observations, not independent end-to-end positives. Run #47830336270 is
-historical for these rows. Hosted PR artifact
+then stop on relocation/import semantics. Those pre-Slice-6 CLI results are
+local producer observations, not independent end-to-end positives. Run
+#47830336270 is historical for these rows. Hosted PR artifact
 [#47981487618](https://github.com/SMlc666/urprotect/actions/runs/47981487618)
 is a historical pre-refresh snapshot bound to code/evidence head `500a007`.
 It records six
@@ -571,3 +571,104 @@ A real observation never widens a product compatibility claim by itself. A new
 support claim still requires controlled positive and nearest-negative fixtures,
 stable diagnostics, an appropriate oracle, and synchronized contract and
 documentation evidence.
+
+### Elimination Slice 6: RELATIVE / GLOB_DAT owners
+
+Fresh local Release CLI replays used the six locked archive/member pairs for
+`bind9` `dynsym:372`, `iproute2` `dynsym:716`, `php` `dynsym:2339`, `ffmpeg`
+`dynsym:371`, `perl` `dynsym:289`, and `traceroute` `dynsym:82`. The source
+evidence gives 25 unique `R_AARCH64_RELATIVE` slots and five selected
+object-import `GLOB_DAT` slots. Each RELATIVE slot is aligned and owned by one
+writable file-backed `.got` section and writable PT_LOAD; each addend has one
+allocated section and load-segment target. The producer does not widen any
+symbol extent or guess ownership. The GLOB_DAT slots are undefined global
+default-visible `STT_OBJECT` symbols with unique exact `DT_VERSYM` /
+`DT_VERNEED` facts. `stderr@GLIBC_2.17` names `libc.so.6`, and
+`__stack_chk_guard@GLIBC_2.17` names `ld-linux-aarch64.so.1`; the source
+contract and rehydration verifier bind those facts to the relocation slot and
+source image. The neighbor `traceroute` `__stack_chk_guard` slot is not read by
+selected `error` and is not included among its owner references.
+
+| Project / selector | Fresh local Release CLI result |
+| --- | --- |
+| `bind9` `dynsym:372` | `main` transforms and the candidate publishes |
+| `iproute2` `dynsym:716` | `main` transforms and the candidate publishes |
+| `php` `dynsym:2339` | `sapi_startup` transforms and the candidate publishes |
+| `ffmpeg` `dynsym:371` | `main` transforms and the candidate publishes |
+| `perl` `dynsym:289` | `main` transforms; publication remains rejected by `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980 |
+| `traceroute` `dynsym:82` | `error` transforms and the candidate publishes |
+
+These CLI results do not execute the AArch64 binaries or satisfy the
+independent same-runtime behavior contract. Hosted run
+[#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
+at code/evidence head `bfaf0db` was the hosted record at that earlier
+checkpoint: six validated positives and 28 terminal rejections. It was later
+superseded by the exact-head PR #59 evidence below. Nightly and release remain
+open; the Bionic lock remains unqualified.
+
+For local verification, the Release test project built with zero warnings and
+errors; twelve focused owner, tamper-rejection, fail-closed, mixed-import-edge,
+external-provider, FDE-provider, and CLI test methods passed by direct invocation. The standard
+VSTest host did not connect to its testhost within 30 seconds and is not counted
+as passing. The architecture-boundary check passed, as did the 37-test Python
+outcome suite.
+
+**PR #59 interim hosted evidence.** Run
+[#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
+at code/evidence head `11563be` (then the PR head) recorded 8 validated
+positives and 26 terminal rejections among all 34 selected functions. This
+interim snapshot is superseded by the final hosted result below.
+
+The `nmap` `dynsym:539` positive is a same-PR-tier transition across code
+snapshots. The plan's earlier `BL` +0x200/no-fallthrough diagnosis was local;
+the prior hosted run `48087701714` at `bfaf0db` retained only
+`CandidateUnavailable` / `Unknown` for the same selector and source. That
+artifact has no specific producer diagnostic, so the transition is not
+attributed to the local BL diagnosis or a tier difference.
+
+In run `48213475610`, `bind9` `dynsym:372`, `iproute2` `dynsym:716`, and
+`ffmpeg` `dynsym:371` failed at `baseline-target-behavior` after their
+baseline and target invocations returned matching nonzero outcomes: status 1
+for `bind9`, 255 for `iproute2`, and 1 for `ffmpeg`. The PR
+project-baseline layer was not-applicable, the selected-function runner
+required status zero, and the manifest used invalid `--version` argv instead
+of the runtime-closure commands `/usr/bin/dig -v`, `/sbin/ip -V`, and
+`/usr/bin/ffmpeg -version`. These are invalid behavior oracles on that
+artifact, not demonstrated transformation mismatches. The current policy
+binds each selected-function probe to that same argv for PR, nightly, and
+release, and the runner checks agreement with both locks; the project baseline
+remains not-applicable in PR. `php` `dynsym:2339` is a real failure in the
+artifact: baseline exit 0, transformed target signal 11 after successful
+handoff. The stale external `Branch26` in `sapi_startup` at `0x28aba0` failed
+to retain its exact FDE-owned target `0x28ea70` through rehydration placement.
+The local rehydrator now re-derives that owner and re-encodes the branch; the
+locked CLI publishes a transformed PHP candidate, and the final hosted run
+below confirms behavior passes. A source-present orphan GLOB_DAT claim is now
+rejected unless it matches an exact object-owner or typed dynamic-import
+contract. The new orphan regression and existing function/object import
+workflow tests pass.
+
+Local review-fix verification passed: the Release test-project build had zero
+warnings/errors; direct invocation passed four external-tail tests and seven
+GLOB_DAT owner tests. Python suites passed protection E2E 39/39, protection
+evidence 44/44, manifest 27/27, and retained sample evidence 49/49. The
+production architecture-boundary check and protection-policy, PR manifest,
+and runtime-closure validators passed. These x86_64 CLI replays do not execute
+the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
+
+**Final PR #59 hosted evidence.** The director-verified artifact for run
+[#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
+is fully green and bound to code/evidence head `edf2e9d`. It records **14
+validated positives and 20 rejections among the 34 selected rows**: `bind9`,
+`ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
+`postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
+positives. This documentation commit will become the new PR head; the evidence
+remains attributed to `edf2e9d`.
+
+The external `Branch26` rebind resolved the stale-branch behavior failures for
+`php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
+validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
+`Unknown`, while the local CLI retains `UnwindAddressMapMissing` at
+`3,458,019` and `UnwindMetadataUnsupported` at `3,457,980`. This is PR-tier
+evidence only; nightly and release remain open, and the Bionic lock remains
+unqualified.

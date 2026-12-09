@@ -425,7 +425,18 @@ public static class GenericRehydrationEngine
             return null;
         }
 
-        if (!SemanticDynamicImportCallContract.ValidateSourceElf(
+        var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
+        if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                unwindFdeOwnerEvidenceProvider,
+                diagnostics)
+            || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                unwindFdeOwnerEvidenceProvider,
+                diagnostics)
+            || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics)
@@ -1561,6 +1572,7 @@ public static class GenericRehydrationEngine
         var instructionFixedRegions = BuildSemanticPcRelativeFixupRegions(
             semanticSnapshot,
             image,
+            sourceFile,
             initialPlanning.Plan,
             regionRequests,
             diagnostics);
@@ -1829,20 +1841,48 @@ public static class GenericRehydrationEngine
     private static IReadOnlyList<ElfLayoutRegionRequest> BuildSemanticPcRelativeFixupRegions(
         SemanticPlanSnapshot? snapshot,
         ProtectedImageDocument image,
+        ElfFile sourceFile,
         ElfLayoutPlan layoutPlan,
         IReadOnlyList<ElfLayoutRegionRequest> regions,
         DiagnosticBag diagnostics)
     {
-        var fixups = snapshot?.Plan.Fixups
-            .Where(fixup => fixup.Kind is SemanticFixupKind.AdrPrelPgHi21 or SemanticFixupKind.Call26)
-            .ToArray() ?? Array.Empty<SemanticFixup>();
-        if (fixups.Length == 0 || snapshot is null)
+        if (snapshot is null)
         {
             return regions;
         }
 
         var addressMap = BuildPhysicalSemanticAddressMap(snapshot, image, layoutPlan, diagnostics);
         if (addressMap is null)
+        {
+            return regions;
+        }
+
+        var externalTailFixupTargets = RevalidateExternalTailFixups(
+            snapshot,
+            image,
+            sourceFile,
+            diagnostics);
+        if (diagnostics.HasErrors)
+        {
+            return regions;
+        }
+
+        addressMap = AddUnmappedExternalTailTargets(
+            addressMap,
+            externalTailFixupTargets.Values,
+            sourceFile,
+            diagnostics);
+        if (addressMap is null || diagnostics.HasErrors)
+        {
+            return regions;
+        }
+
+        var fixups = snapshot.Plan.Fixups
+            .Where(fixup => fixup.Kind is SemanticFixupKind.AdrPrelPgHi21 or SemanticFixupKind.Call26
+                || fixup.Kind == SemanticFixupKind.Branch26
+                    && externalTailFixupTargets.ContainsKey(fixup.SourceAddress.Value))
+            .ToArray();
+        if (fixups.Length == 0)
         {
             return regions;
         }
@@ -1953,6 +1993,151 @@ public static class GenericRehydrationEngine
                 region.Permissions,
                 region.Alignment))
             .ToArray();
+    }
+
+    private static Dictionary<ulong, ulong> RevalidateExternalTailFixups(
+        SemanticPlanSnapshot snapshot,
+        ProtectedImageDocument image,
+        ElfFile sourceFile,
+        DiagnosticBag diagnostics)
+    {
+        var sourceBranchFixups = snapshot.Plan.Fixups
+            .Where(fixup => fixup.Kind == SemanticFixupKind.Branch26)
+            .ToArray();
+        var externalTailFixupTargets = new Dictionary<ulong, ulong>();
+        var unwindOwnerEvidence = new UnwindFdeOwnerEvidenceProvider(sourceFile);
+
+        foreach (var region in image.Operations.OfType<ProtectedImageEmitRegion>())
+        {
+            var candidateFixups = sourceBranchFixups
+                .Where(fixup => ContainsRange(
+                        region.SourceAddress.Value,
+                        region.SourceSize,
+                        fixup.SourceAddress.Value,
+                        sizeof(uint))
+                    && fixup.Target.SourceAddress is { } target
+                    && !ContainsRange(
+                        region.SourceAddress.Value,
+                        region.SourceSize,
+                        target.Value,
+                        sizeof(uint)))
+                .ToArray();
+            if (candidateFixups.Length == 0)
+            {
+                continue;
+            }
+
+            var sourceFunctions = sourceFile.FunctionSymbols
+                .Where(function => function.Value == region.SourceAddress.Value
+                    && function.Size == region.SourceSize)
+                .DistinctBy(function => (function.Value, function.Size))
+                .ToArray();
+            if (sourceFunctions.Length != 1)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticAddressMapMissing,
+                    "An emitted function with an out-of-range direct branch has no unique exact source function symbol.",
+                    region.SourceAddress.Value);
+                continue;
+            }
+
+            var analysis = new Aarch64FunctionAnalyzer(
+                new AsmStoneAdapter(),
+                unwindOwnerEvidence).Analyze(sourceFile, sourceFunctions[0]);
+            if (!analysis.IsComplete)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticFixupMalformed,
+                    "An emitted function with an out-of-range direct branch no longer has a complete source CFG for external-tail ownership revalidation.",
+                    region.SourceAddress.Value);
+                continue;
+            }
+
+            foreach (var candidate in candidateFixups)
+            {
+                var target = candidate.Target.SourceAddress!.Value.Value;
+                var matchingTransfers = analysis.ExternalTailTransfers
+                    .Where(transfer => transfer.SourceAddress == candidate.SourceAddress.Value
+                        && transfer.TargetAddress == target)
+                    .ToArray();
+                if (matchingTransfers.Length != 1)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticFixupMalformed,
+                        "An out-of-range direct branch fixup is not bound to one revalidated symbol- or FDE-owned external tail transfer.",
+                        candidate.SourceFileOffset.Value);
+                    continue;
+                }
+
+                if (!externalTailFixupTargets.TryAdd(candidate.SourceAddress.Value, target))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticFixupMalformed,
+                        "An emitted external tail transfer has duplicate source branch fixups.",
+                        candidate.SourceFileOffset.Value);
+                }
+            }
+        }
+
+        return externalTailFixupTargets;
+    }
+
+    private static AddressMap? AddUnmappedExternalTailTargets(
+        AddressMap addressMap,
+        IEnumerable<ulong> targetAddresses,
+        ElfFile sourceFile,
+        DiagnosticBag diagnostics)
+    {
+        var targets = targetAddresses.Distinct().OrderBy(address => address).ToArray();
+        if (targets.Length == 0)
+        {
+            return addressMap;
+        }
+
+        var entries = addressMap.Entries.ToList();
+        foreach (var targetAddress in targets)
+        {
+            if (addressMap.TryMapSourceAddress(new VirtualAddress(targetAddress), out _))
+            {
+                continue;
+            }
+
+            if (targetAddress > ulong.MaxValue - sizeof(uint)
+                || entries.Any(entry => RangesOverlap(
+                    entry.SourceRange.VirtualAddress.Value,
+                    entry.SourceRange.Size,
+                    targetAddress,
+                    sizeof(uint)))
+                || !sourceFile.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(targetAddress),
+                    sizeof(uint),
+                    out var fileOffset))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticAddressMapMalformed,
+                    "A revalidated external-tail target cannot be added as one unchanged file-backed source instruction range.",
+                    targetAddress);
+                continue;
+            }
+
+            var range = new SemanticSourceRange(
+                fileOffset,
+                new VirtualAddress(targetAddress),
+                sizeof(uint));
+            entries.Add(new AddressMapEntry(
+                SemanticEntityId.RelocationTarget($"external-tail:0x{targetAddress:X}"),
+                range,
+                range));
+        }
+
+        if (diagnostics.HasErrors)
+        {
+            return null;
+        }
+
+        var result = AddressMap.Create(entries);
+        diagnostics.AddRange(result.Diagnostics);
+        return result.Map;
     }
 
     private static IReadOnlyList<ElfLayoutRegionRequest> BuildJumpTableReferenceFixupRegions(
@@ -2339,6 +2524,11 @@ public static class GenericRehydrationEngine
         innerStart >= outerStart
         && innerStart - outerStart <= outerSize
         && innerSize <= outerSize - (innerStart - outerStart);
+
+    private static bool RangesOverlap(ulong firstStart, ulong firstSize, ulong secondStart, ulong secondSize) =>
+        firstStart <= secondStart
+            ? secondStart - firstStart < firstSize
+            : firstStart - secondStart < secondSize;
 
     private static bool HaveSamePlacements(ElfLayoutPlan first, ElfLayoutPlan second) =>
         first.Placements.Count == second.Placements.Count

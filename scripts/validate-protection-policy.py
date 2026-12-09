@@ -15,7 +15,13 @@ from real_sample_symbol_inventory import validate_protection_selectors
 
 PASSES = {"control-flow-flattening", "register-permutation"}
 RUNTIMES = {"glibc", "musl", "bionic"}
+TIERS = ("pr", "nightly", "release")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+REQUIRED_SELECTED_FUNCTION_PROBES = {
+    "bind9": ["/usr/bin/dig", "-v"],
+    "iproute2": ["/sbin/ip", "-V"],
+    "ffmpeg": ["/usr/bin/ffmpeg", "-version"],
+}
 INDEX_SELECTOR = re.compile(r"^(symtab|dynsym):(0|[1-9][0-9]*)$")
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST_PATH = REPOSITORY_ROOT / "fixtures/real-samples/manifest.json"
@@ -129,6 +135,62 @@ def validate_selector_review(project_id: str, selectors: list[str], reviews: obj
             fail(f"{label} must include a bounded review reason")
 
 
+def validate_selected_function_behavior_probe(
+    project_id: str,
+    policy_row: dict,
+    manifest_projects: dict[str, dict],
+    closure_projects: dict[str, dict],
+) -> None:
+    probe = policy_row.get("selectedFunctionBehaviorProbe")
+    required_argv = REQUIRED_SELECTED_FUNCTION_PROBES.get(project_id)
+    if required_argv is not None and probe is None:
+        fail(f"{project_id}: selected-function behavior probe is required by the reviewed locked argv")
+    if probe is None:
+        return
+    label = f"{project_id}: selectedFunctionBehaviorProbe"
+    if not isinstance(probe, dict) or set(probe) != {"tiers", "argv", "purpose"}:
+        fail(f"{label} must contain exactly tiers, argv, and purpose")
+    if probe.get("tiers") != list(TIERS):
+        fail(f"{label} must explicitly apply to PR, nightly, and release")
+    argv = probe.get("argv")
+    if (
+        not isinstance(argv, list)
+        or not argv
+        or len(argv) > 32
+        or any(
+            not isinstance(argument, str)
+            or not argument
+            or len(argument.encode("utf-8")) > 4096
+            or any(ord(character) < 0x20 or ord(character) == 0x7F for character in argument)
+            for argument in argv
+        )
+    ):
+        fail(f"{label} argv must be a bounded list of non-empty control-free strings")
+    if required_argv is not None and argv != required_argv:
+        fail(f"{label} argv differs from the reviewed selected-function probe")
+    purpose = probe.get("purpose")
+    if not isinstance(purpose, str) or not purpose.strip() or len(purpose.encode("utf-8")) > 1024:
+        fail(f"{label} must explain the reviewed selected-function probe")
+
+    project = manifest_projects.get(project_id)
+    provenance = project.get("provenance") if isinstance(project, dict) else None
+    artifact_path = provenance.get("artifactPath") if isinstance(provenance, dict) else None
+    execution_policy = project.get("executionPolicy") if isinstance(project, dict) else None
+    baseline = execution_policy.get("baseline") if isinstance(execution_policy, dict) else None
+    manifest_argv = baseline.get("command") if isinstance(baseline, dict) else None
+    closure = closure_projects.get(project_id)
+    closure_baseline = closure.get("baseline") if isinstance(closure, dict) else None
+    closure_argv = closure_baseline.get("command") if isinstance(closure_baseline, dict) else None
+    if (
+        not isinstance(artifact_path, str)
+        or not artifact_path
+        or argv[0] != "/" + artifact_path.lstrip("/")
+        or argv != manifest_argv
+        or argv != closure_argv
+    ):
+        fail(f"{label} argv must match the manifest artifact and exact runtime-closure baseline command")
+
+
 def validate(policy: dict) -> None:
     if policy.get("schemaVersion") != 1:
         fail("protection policy schemaVersion must be 1")
@@ -140,6 +202,22 @@ def validate(policy: dict) -> None:
     projects = policy.get("projects")
     if not isinstance(projects, dict):
         fail("protection policy projects must be an object")
+    try:
+        manifest_document = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
+        closure_document = json.loads(
+            (REPOSITORY_ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8")
+        )
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        fail(f"could not load manifest/runtime-closure locks for behavior-probe validation: {error}")
+    manifest_rows = manifest_document.get("corpus", {}).get("projects", [])
+    manifest_projects = {
+        row["projectId"]: row
+        for row in manifest_rows
+        if isinstance(row, dict) and isinstance(row.get("projectId"), str)
+    }
+    closure_projects = closure_document.get("projects", {})
+    if not isinstance(closure_projects, dict):
+        fail("runtime-closure projects must be an object for behavior-probe validation")
     pilots = policy.get("pilotCandidates")
     expected_candidates = expected_candidate_rows()
     if not isinstance(pilots, dict) or set(pilots) != set(expected_candidates):
@@ -151,6 +229,9 @@ def validate(policy: dict) -> None:
             fail("protection policy project IDs must be non-empty strings")
         if not isinstance(entry, dict):
             fail(f"{project_id}: protection policy entry must be an object")
+        validate_selected_function_behavior_probe(
+            project_id, entry, manifest_projects, closure_projects
+        )
         selectors = entry.get("selectors")
         passes = entry.get("passes")
         runtime = entry.get("runtime")

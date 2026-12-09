@@ -77,6 +77,9 @@ PRODUCER_CLASSIFICATIONS = frozenset({
 SEMANTIC_PLAN_DIAGNOSTIC_CLASSIFICATIONS = {
     "UnwindMetadataMalformed": "InvalidInput",
 }
+GLOBDAT_OWNER_UNRESOLVED_MESSAGE = (
+    "The selected-function GLOB_DAT data reference lacks a matching validated dynamic-symbol import owner."
+)
 UNKNOWN_PRODUCER_OUTCOME = {
     "classification": "Unknown",
     "diagnostic": {
@@ -932,6 +935,31 @@ def _normalized_semantic_plan_producer_outcome(
         diagnostic for diagnostic in diagnostics
         if diagnostic.get("severity") == "Error"
     ]
+    if not error_diagnostics:
+        return None
+
+    if all(
+        diagnostic.get("code") == "IndirectTargetUnresolved"
+        and diagnostic.get("message") == GLOBDAT_OWNER_UNRESOLVED_MESSAGE
+        and isinstance(diagnostic.get("offset"), int)
+        and not isinstance(diagnostic.get("offset"), bool)
+        and 0 <= diagnostic["offset"] <= 0xFFFFFFFFFFFFFFFF
+        for diagnostic in error_diagnostics
+    ):
+        offsets = [diagnostic["offset"] for diagnostic in error_diagnostics]
+        if len(offsets) != len(set(offsets)):
+            return None
+        diagnostic = {
+            "code": "IndirectTargetUnresolved",
+            "message": GLOBDAT_OWNER_UNRESOLVED_MESSAGE,
+        }
+        if len(offsets) == 1:
+            diagnostic["offset"] = offsets[0]
+        return {
+            "classification": "CandidateNeedsValidation",
+            "diagnostic": diagnostic,
+        }
+
     if len(error_diagnostics) != 1:
         return None
 
@@ -1021,6 +1049,8 @@ def select_behavior_argv(
     selector: str,
     policy_row: dict[str, Any],
     locked_baseline_command: list[str],
+    *,
+    tier: str | None = None,
 ) -> list[str]:
     if project_id == "gnu-bash" and selector == "dynsym:260":
         amendment = policy_row.get("selectorAmendment")
@@ -1030,6 +1060,20 @@ def select_behavior_argv(
         ):
             raise RowError("gnu-bash test_binop behavior probe is not locked to the reviewed command")
         return list(BASH_TEST_BINOP_BEHAVIOR_PROBE["argv"])
+    probe = policy_row.get("selectedFunctionBehaviorProbe")
+    if probe is not None:
+        # The selected-function baseline/target comparison is its own tiered
+        # probe. It remains explicit even when the separate project runtime
+        # baseline layer is not applicable for a tier.
+        tiers = probe.get("tiers") if isinstance(probe, dict) else None
+        argv = probe.get("argv") if isinstance(probe, dict) else None
+        if not isinstance(tiers, list) or tier not in tiers:
+            raise RowError(f"{project_id} selected-function behavior probe is not locked for tier {tier}")
+        if not isinstance(argv, list) or not argv or argv != locked_baseline_command:
+            raise RowError(
+                f"{project_id} selected-function behavior probe does not match the manifest and runtime-closure lock"
+            )
+        return list(argv)
     return list(locked_baseline_command)
 
 
@@ -1399,7 +1443,9 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             baseline_command = project.get("executionPolicy", {}).get("baseline", {}).get("command")
             if not isinstance(baseline_command, list) or not baseline_command:
                 raise RowError("locked baseline argv is missing for the selected pilot")
-            baseline_command = select_behavior_argv(project_id, selector, policy_row, baseline_command)
+            baseline_command = select_behavior_argv(
+                project_id, selector, policy_row, baseline_command, tier=tier
+            )
             argv_json = json.dumps(baseline_command, separators=(",", ":"))
             runner_env = _tool_environment()
             runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(unit_root)
