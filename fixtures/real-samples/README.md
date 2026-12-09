@@ -675,27 +675,33 @@ unqualified.
 
 ### Elimination Slice 7: jump-table target resolution
 
-Hosted run [#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
-passed at code/evidence head `b2d5fca`. It records **14 validated positives
-and 20 rejections**, unchanged from PR #59. Its three Slice 7 rows remain
-rejections: `apache2` `dynsym:3347` is `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at offset 262,048 (later `BLR X2`, target provenance
-not proven); `neovim` `dynsym:2543` is `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at 554,460 (the out-of-range `B.LS` path can reach
-the indexed load without a proven exit or revalidated guard); and `nginx`
-`dynsym:1073` is `PassUnsupported` / `ProtectionUnsupportedInstruction` at
-153,144 (later `ADRP X2`). Run `48233350534` at code head `edf2e9d` remains the
-historical PR #59 snapshot and input for the original local investigation.
+The latest hosted evidence is run
+[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597),
+bound to code/evidence head `9ebc3ac`. It passed with **14 validated positives
+and 20 rejections**. `apache2` `dynsym:3347` is `Unknown` /
+`ProducerOutcomeUnavailable` with no diagnostic offset retained; `neovim`
+`dynsym:2543` is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+554,460; and `nginx` `dynsym:1073` is `PassUnsupported` /
+`ProtectionUnsupportedInstruction` at 153,144. Run
+[#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
+at code head `b2d5fca` is historical pre-fix evidence. Run `48233350534` at
+code head `edf2e9d` remains the historical PR #59 snapshot.
 
-The review fixes reject conditional re-entry that bypasses the CMP and prove
-the ADRP/ADD table-base producer dominates the indexed load across modeled CFG
-paths. Post-fix locked Release CLI replays still reject all three rows. Apache2
-now fails earlier at `IndirectTargetUnresolved` offset 260,672 because a call
-or alternate register/stack write can invalidate the table-base producer
-before the load; no candidate is published. Neovim remains
-`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460, and nginx
-remains `PassUnsupported` / `ProtectionUnsupportedInstruction` at 153,144.
-These local outcomes are producer results, not validated positives. The hosted
-run predates the review fixes, so confirmation of their current outcomes and
-the 14/20 totals is pending the next hosted run. Nightly and release remain
-open.
+The resolver rejects conditional re-entry that bypasses the CMP, proves the
+ADRP/ADD table-base producer dominates the indexed load across modeled CFG
+paths, and checks the producer invariant across dispatch cycles. Each resolved
+table/default destination is treated as if target calculation invalidated the
+base; the complete producer chain must run before a later indexed load on every
+modeled route from those destinations. Fresh locked Release CLI replays reject
+all three rows with no candidate published. Apache2's precise local result is
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 because a
+call or alternate register/stack write can invalidate the producer; the hosted
+artifact instead projects `Unknown` / `ProducerOutcomeUnavailable` without an
+offset. Neovim remains `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 554,460 both locally and in the hosted run.
+Nginx now fails locally at `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 because a resolved dispatch target can
+reach the load without rebuilding the producer. This differs from the hosted
+`PassUnsupported` at 153,144, so confirmation is pending the next hosted run.
+The 14/20 count is still the hosted record for `9ebc3ac`; nightly and release
+remain open.

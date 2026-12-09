@@ -614,8 +614,9 @@ selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
 binary run #48087701714 superseded the pre-refresh totals with six validated
 positives and 28 terminal rejections across all 34 selected functions. Run
 #48213475610 later recorded 8/26, and PR #59's final run #48233350534 records
-14/20. PR #60's exact-head run #48311229433 supplies the latest hosted Slice 7
-snapshot below.
+14/20. PR #60's run #48332112597 at code head `9ebc3ac` supplies the latest
+hosted Slice 7 snapshot below; run #48311229433 at `b2d5fca` is historical
+pre-fix evidence.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -692,28 +693,35 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 and the Bionic lock remains unqualified.
 
 **Elimination Slice 7 hosted evidence and review-fix replay.** Hosted run
+[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597)
+passed at code/evidence head `9ebc3ac`, with **14 validated positives and 20
+rejections**. It records `apache2` `dynsym:3347` as `Unknown` /
+`ProducerOutcomeUnavailable` with no diagnostic offset retained; `neovim`
+`dynsym:2543` as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+554,460; and `nginx` `dynsym:1073` as `PassUnsupported` /
+`ProtectionUnsupportedInstruction` at 153,144. The earlier run
 [#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
-is successful and bound to code/evidence head `b2d5fca`. Its totals are
-unchanged at **14 validated positives and 20 rejections**. The hosted Slice 7
-outcomes are `apache2` `dynsym:3347` `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at offset 262,048 (the later `BLR X2` lacks proven
-target provenance); `neovim` `dynsym:2543` `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at offset 554,460 (the out-of-range `B.LS` path can
-reach the indexed load without a proven exit or revalidated guard); and `nginx`
-`dynsym:1073` `PassUnsupported` / `ProtectionUnsupportedInstruction` at offset
-153,144 (later `ADRP X2`). None became a validated positive.
+at code head `b2d5fca` is historical pre-fix evidence.
 
-After that run, review fixes reject conditional-guard re-entry that skips its
-comparison and require the ADRP/ADD table-base producer to dominate the indexed
-load on every modeled CFG path. Fresh local Release CLI replays still reject all
-three rows, but apache2 now fails closed earlier at `IndirectTargetUnresolved`
-offset 260,672 because a call or alternate register/stack write can invalidate
-the table-base producer before the load. Neovim remains
-`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460, and nginx
-remains `PassUnsupported` / `ProtectionUnsupportedInstruction` at 153,144.
-These post-review local results are producer evidence only; none publishes a
-candidate or changes the hosted 14/20 record. Confirmation of the stricter
-resolver is pending the next hosted run. Nightly and release remain open.
+The resolver rejects conditional-guard re-entry that skips its comparison,
+proves the ADRP/ADD table-base producer dominates the indexed load on modeled
+CFG paths, and checks the invariant across dispatch cycles. For the cycle proof,
+each resolved dispatch/default destination is treated as having an invalid
+table base; every producer in the chain must then dominate the next dependent
+step and any later indexed load reachable from those destinations. This
+rejects a backedge that reaches the load after target calculation overwrote
+the base register. Fresh locked Release CLI replays reject all three rows and
+publish no candidate. Apache2's local producer reports
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 (a call or
+alternate register/stack write can invalidate the producer); its hosted
+projection is the distinct `Unknown` / `ProducerOutcomeUnavailable` with no
+offset. Neovim remains `CandidateNeedsValidation` / `IndirectTargetUnresolved`
+at 554,460 both locally and in the hosted artifact. Nginx now fails locally at
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 153,140 because a
+resolved dispatch target can reach the load without rebuilding the producer;
+this differs from the hosted `PassUnsupported` at 153,144, so confirmation is
+pending the next hosted run. The hosted 14/20 totals remain evidence for
+`9ebc3ac`; nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
