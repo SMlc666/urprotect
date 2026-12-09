@@ -1160,13 +1160,15 @@ internal static partial class ElfFixture
         bool useGuardedBranchToHalfwordTable = false,
         bool reenterConditionalGuardAfterNzcvClobber = false,
         bool branchAroundTableBaseProducer = false,
-        bool negativeSignedHalfwordDisplacement = false)
+        bool negativeSignedHalfwordDisplacement = false,
+        bool dispatchTargetBackedgeClobbersTableBase = false)
     {
         if (new[]
             {
                 reenterConditionalGuardAfterNzcvClobber,
                 branchAroundTableBaseProducer,
                 negativeSignedHalfwordDisplacement,
+                dispatchTargetBackedgeClobbersTableBase,
             }.Count(value => value) > 1)
         {
             throw new ArgumentException("Select only one jump-table control-flow regression fixture.");
@@ -1177,6 +1179,13 @@ internal static partial class ElfFixture
         {
             throw new ArgumentException(
                 "The jump-table control-flow regression fixtures require a guarded signed-halfword table.");
+        }
+
+        if (dispatchTargetBackedgeClobbersTableBase
+            && (!useSignedHalfwordScaledTable || !useGuardedBranchToHalfwordTable))
+        {
+            throw new ArgumentException(
+                "The dispatch-backedge regression fixture requires a guarded signed-halfword table.");
         }
 
         if (negativeSignedHalfwordDisplacement
@@ -1277,8 +1286,12 @@ internal static partial class ElfFixture
                 0x10000063, // ADR X3, case0
                 0x8B22A861, // ADD X1, X3, W2, SXTH #2
                 0xD61F0020, // BR X1
-                0x52800220, // case0: MOV W0, #17
-                0xD65F03C0, // RET
+                dispatchTargetBackedgeClobbersTableBase
+                    ? 0x17FFFFF9u // case0: B back to CMP W0, #3 after target computation overwrote X1
+                    : 0x52800220u, // case0: MOV W0, #17
+                dispatchTargetBackedgeClobbersTableBase
+                    ? 0x14000001u // case0+4: B to case1 so every fixture instruction remains reachable
+                    : 0xD65F03C0u, // RET
                 0x52800CE0, // case1: MOV W0, #103
                 0xD65F03C0, // RET
                 0x128000C0, // case2: MOV W0, #-7
@@ -1342,7 +1355,9 @@ internal static partial class ElfFixture
                 : useSignedHalfwordScaledTable
                     ? negativeSignedHalfwordDisplacement
                         ? new[] { 0xFFFEu, 0u, 2u, 4u }
-                        : new[] { 0u, 2u, 4u, 6u }
+                        : dispatchTargetBackedgeClobbersTableBase
+                            ? new[] { 0u, 1u, 4u, 6u }
+                            : new[] { 0u, 2u, 4u, 6u }
                     : new[] { 0u, 8u, 16u, 24u };
         if (useSignedHalfwordScaledTable)
         {

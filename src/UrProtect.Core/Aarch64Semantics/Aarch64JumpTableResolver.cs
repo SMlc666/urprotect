@@ -171,7 +171,8 @@ public static class Aarch64JumpTableResolver
 
     private sealed record JumpTableControlFlowGraph(
         int[][] Successors,
-        bool[] HasUnresolvedIndirectEdge);
+        bool[] HasUnresolvedIndirectEdge,
+        Dictionary<ulong, int> InstructionIndicesByAddress);
 
     public static bool TryResolve(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
@@ -2622,6 +2623,16 @@ public static class Aarch64JumpTableResolver
             return false;
         }
 
+        // A resolved target calculation may overwrite the table-base register.
+        // Treat each dispatch destination as starting with an invalid base and
+        // require the complete producer chain to run again before any later
+        // indexed load. This inductive check covers every subsequent cycle.
+        var dispatchTargetIndices = tableTargets
+            .Select(target => graph.InstructionIndicesByAddress[target.Value])
+            .Append(graph.InstructionIndicesByAddress[defaultTarget])
+            .Distinct()
+            .ToArray();
+
         for (var chainIndex = 0; chainIndex < chain.Length - 1; chainIndex++)
         {
             var producerIndex = chain[chainIndex];
@@ -2650,6 +2661,16 @@ public static class Aarch64JumpTableResolver
                 failure = "A call or alternate register/stack write can invalidate the ADRP/ADD table-base producer before the indexed load.";
                 return false;
             }
+
+            if (!ProducerDominatesEveryDispatchRouteToDependent(
+                    graph,
+                    dispatchTargetIndices,
+                    producerIndex,
+                    dependentIndex))
+            {
+                failure = "A resolved dispatch target can reach the indexed load without rebuilding the table-base producer.";
+                return false;
+            }
         }
 
         failure = string.Empty;
@@ -2664,7 +2685,10 @@ public static class Aarch64JumpTableResolver
         ulong defaultTarget,
         out JumpTableControlFlowGraph graph)
     {
-        graph = new JumpTableControlFlowGraph(Array.Empty<int[]>(), Array.Empty<bool>());
+        graph = new JumpTableControlFlowGraph(
+            Array.Empty<int[]>(),
+            Array.Empty<bool>(),
+            new Dictionary<ulong, int>());
         var indicesByAddress = new Dictionary<ulong, int>(instructions.Count);
         for (var index = 0; index < instructions.Count; index++)
         {
@@ -2776,8 +2800,45 @@ public static class Aarch64JumpTableResolver
             successors[index] = edges.Distinct().ToArray();
         }
 
-        graph = new JumpTableControlFlowGraph(successors, unresolvedIndirectEdges);
+        graph = new JumpTableControlFlowGraph(successors, unresolvedIndirectEdges, indicesByAddress);
         return true;
+    }
+
+    private static bool ProducerDominatesEveryDispatchRouteToDependent(
+        JumpTableControlFlowGraph graph,
+        IReadOnlyList<int> dispatchTargetIndices,
+        int producerIndex,
+        int dependentIndex)
+    {
+        if (!TryReachAnyInstruction(
+                graph,
+                dispatchTargetIndices,
+                dependentIndex,
+                blockedIndex: -1,
+                out var dependentReachable,
+                out var unknownBeforeDependent)
+            || unknownBeforeDependent)
+        {
+            return false;
+        }
+
+        if (!dependentReachable)
+        {
+            return true;
+        }
+
+        if (!TryReachAnyInstruction(
+                graph,
+                dispatchTargetIndices,
+                dependentIndex,
+                producerIndex,
+                out var reachableWithoutProducer,
+                out var unknownWithoutProducer))
+        {
+            return false;
+        }
+
+        return !reachableWithoutProducer && !unknownWithoutProducer;
     }
 
     private static bool DominatesEveryModeledPathTo(
@@ -2828,12 +2889,39 @@ public static class Aarch64JumpTableResolver
         int blockedIndex,
         out bool targetReachable,
         out bool unknownBeforeTarget)
+        => TryReachAnyInstruction(
+            graph,
+            new[] { startIndex },
+            targetIndex,
+            blockedIndex,
+            out targetReachable,
+            out unknownBeforeTarget);
+
+    private static bool TryReachAnyInstruction(
+        JumpTableControlFlowGraph graph,
+        IReadOnlyList<int> startIndices,
+        int targetIndex,
+        int blockedIndex,
+        out bool targetReachable,
+        out bool unknownBeforeTarget)
     {
         targetReachable = false;
         unknownBeforeTarget = false;
+        if (startIndices.Count == 0
+            || targetIndex < 0
+            || targetIndex >= graph.Successors.Length
+            || startIndices.Any(startIndex => startIndex < 0 || startIndex >= graph.Successors.Length))
+        {
+            return false;
+        }
+
         var visited = new bool[graph.Successors.Length];
         var pending = new Stack<int>();
-        pending.Push(startIndex);
+        foreach (var startIndex in startIndices)
+        {
+            pending.Push(startIndex);
+        }
+
         while (pending.Count > 0)
         {
             var index = pending.Pop();

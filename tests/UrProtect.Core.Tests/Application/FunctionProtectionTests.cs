@@ -579,6 +579,39 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchBackedgeMustRebuildClobberedTableBaseBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetBackedgeClobbersTableBase: true);
+        File.WriteAllBytes(inputPath, source);
+
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                new FunctionProtectionOptions(
+                    new[] { FunctionSelector.ByAddress(0x1200) },
+                    new[] { ProtectionPass.ControlFlowFlattening })));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "dispatch target can reach the indexed load without rebuilding the table-base producer",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RelativeJumpTableWithCheckedIndexClobberedByTableBaseFailsClosedBeforePublication()
     {
         using var temporary = new TemporaryDirectory();
