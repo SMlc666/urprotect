@@ -425,7 +425,18 @@ public static class GenericRehydrationEngine
             return null;
         }
 
-        if (!SemanticDynamicImportCallContract.ValidateSourceElf(
+        var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
+        if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                unwindFdeOwnerEvidenceProvider,
+                diagnostics)
+            || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                unwindFdeOwnerEvidenceProvider,
+                diagnostics)
+            || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics)

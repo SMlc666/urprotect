@@ -282,6 +282,7 @@ public sealed partial class FunctionProtectionService
                 file,
                 analysis,
                 projected.Plan.AddressMap,
+                ownerExtensions,
                 diagnostics);
             plannedEntries.AddRange(projected.Plan.AddressMap.Entries.Select(entry =>
                 MapIndirectEntry(entry, analysis, patch, functionFileOffset, diagnostics)));
@@ -335,8 +336,29 @@ public sealed partial class FunctionProtectionService
                 continue;
             }
 
-            if (reference.RelocationOwner is not { } relocation
-                || !emittedRelocations.Add(relocation.Offset))
+            if (reference.RelocationOwner is not { } relocation)
+            {
+                if (reference.PageProducerAddress == reference.LoadProducerAddress)
+                {
+                    continue;
+                }
+
+                var ambiguousOwnerRows = file.RelaRelocations
+                    .Where(candidate => candidate.Offset == reference.TargetAddress.Value
+                        && candidate.Type is ElfConstants.RArm64Relative or ElfConstants.RArm64GlobDat)
+                    .ToArray();
+                if (ambiguousOwnerRows.Length > 0)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected-function ADRP/LDR data reference does not have exactly one parsed dynamic RELA owner.",
+                        reference.TargetAddress.Value);
+                }
+
+                continue;
+            }
+
+            if (!emittedRelocations.Add(relocation.Offset))
             {
                 continue;
             }
@@ -389,6 +411,31 @@ public sealed partial class FunctionProtectionService
 
             if (relocation.Type == ElfConstants.RArm64GlobDat)
             {
+                var symbolIsObject = relocation.SymbolIndex < (uint)file.DynamicSymbols.Count
+                    && (byte)(file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Info & 0x0F) == ElfConstants.SttObject;
+                if (symbolIsObject)
+                {
+                    if (!SemanticGlobDatObjectImportOwnerContract.TryCreateSourceOwner(
+                            file,
+                            reference,
+                            relocation,
+                            out var objectOwner,
+                            out var objectFailure)
+                        || objectOwner is null)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.IndirectTargetUnresolved,
+                            objectFailure.Length == 0
+                                ? "The selected GLOB_DAT object import could not be proven from the source ELF."
+                                : objectFailure,
+                            relocation.Offset);
+                        continue;
+                    }
+
+                    extensions.Add(objectOwner);
+                    continue;
+                }
+
                 if (reference.ImportOwner is not { } import
                     || import.Relocation != relocation)
                 {
@@ -406,6 +453,30 @@ public sealed partial class FunctionProtectionService
                     SemanticEntityId.RelocationSite($"0x{relocation.Offset:X}"),
                     binding,
                     "The dynamic import owner is one undefined global/weak default-visible function-or-NOTYPE symbol in a writable, file-backed, aligned GLOB_DAT slot."));
+                continue;
+            }
+
+            if (relocation.Type == ElfConstants.RArm64Relative)
+            {
+                if (!SemanticRelativeRelocationOwnerContract.TryCreateSourceOwner(
+                        file,
+                        reference,
+                        relocation,
+                        out var extension,
+                        out _,
+                        out var failure)
+                    || extension is null)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        failure.Length == 0
+                            ? "The selected-function R_AARCH64_RELATIVE owner could not be proven from the source ELF."
+                            : failure,
+                        relocation.Offset);
+                    continue;
+                }
+
+                extensions.Add(extension);
                 continue;
             }
 
@@ -504,6 +575,7 @@ public sealed partial class FunctionProtectionService
         ElfFile file,
         Aarch64FunctionAnalysis analysis,
         AddressMap existingMap,
+        IReadOnlyList<ISemanticPlanExtension> ownerExtensions,
         DiagnosticBag diagnostics)
     {
         var requiredRanges = new SortedDictionary<ulong, ulong>();
@@ -676,6 +748,67 @@ public sealed partial class FunctionProtectionService
                 sizeof(ulong));
             entries.Add(new AddressMapEntry(
                 SemanticEntityId.RelocationSite($"0x{import.Relocation.Offset:X}"),
+                siteRange,
+                siteRange));
+        }
+
+        foreach (var relocation in ownerExtensions
+                     .OfType<SemanticRelocationBindingExtension>()
+                     .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64Relative)
+                     .GroupBy(extension => extension.Binding.RelocationAddress?.Value ?? ulong.MaxValue)
+                     .Select(group => group.First()))
+        {
+            if (relocation.Binding.RelocationAddress is not { } relocationAddress
+                || !TryGetMappedSourceRange(file, relocationAddress.Value, sizeof(ulong), out var gotFileOffset))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticAddressMapMissing,
+                    "A selected R_AARCH64_RELATIVE owner has no exact file-backed relocation-site mapping.",
+                    relocation.Binding.RelocationAddress?.Value);
+                continue;
+            }
+
+            var siteRange = new SemanticSourceRange(
+                gotFileOffset,
+                relocationAddress,
+                sizeof(ulong));
+            entries.Add(new AddressMapEntry(
+                relocation.RelocationSite,
+                siteRange,
+                siteRange));
+        }
+
+        var dynamicCallSlots = analysis.RuntimeIndirectCallResolutions
+            .Where(resolution => resolution.ImportBinding is not null)
+            .Select(resolution => resolution.ImportBinding!.Relocation.Offset)
+            .ToHashSet();
+        foreach (var relocation in ownerExtensions
+                     .OfType<SemanticRelocationBindingExtension>()
+                     .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64GlobDat
+                         && extension.Binding.Target.RuntimeBinding?.StartsWith(
+                             "aarch64:elf-data-import:glob-dat",
+                             StringComparison.Ordinal) == true
+                         && extension.Binding.RelocationAddress is { } address
+                         && !dynamicCallSlots.Contains(address.Value))
+                     .GroupBy(extension => extension.Binding.RelocationAddress!.Value.Value)
+                     .Select(group => group.First()))
+        {
+            if (relocation.Binding.RelocationAddress is not { } relocationAddress
+                || !TryGetMappedSourceRange(file, relocationAddress.Value, sizeof(ulong), out var gotFileOffset))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticAddressMapMissing,
+                    "A selected GLOB_DAT object import has no exact file-backed relocation-site mapping.",
+                    relocation.Binding.RelocationAddress?.Value);
+                continue;
+            }
+
+            var siteRange = new SemanticSourceRange(
+                gotFileOffset,
+                relocationAddress,
+                sizeof(ulong));
+            entries.Add(new AddressMapEntry(
+                relocation.RelocationSite,
                 siteRange,
                 siteRange));
         }
@@ -866,6 +999,7 @@ public sealed partial class FunctionProtectionService
             file,
             indirectAnalyses[0],
             result.Plan.AddressMap,
+            ownerExtensions,
             diagnostics);
         var plannedEntries = result.Plan.AddressMap.Entries
             .Select(entry => MapIndirectEntry(
@@ -969,6 +1103,7 @@ public sealed partial class FunctionProtectionService
             file,
             analysis,
             projected.Plan.AddressMap,
+            ownerExtensions,
             diagnostics);
         var plannedEntries = projected.Plan.AddressMap.Entries
             .Select(entry =>

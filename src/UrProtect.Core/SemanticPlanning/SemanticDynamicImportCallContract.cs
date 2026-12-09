@@ -341,6 +341,16 @@ internal static class SemanticDynamicImportCallContract
             .OfType<SemanticExternalJumpTableConsumerExtension>()
             .Select(extension => extension.ConsumerProof.GotPageProducerAddress)
             .ToHashSet();
+        var validatedObjectImportSlots = snapshot.Extensions
+            .OfType<SemanticRelocationBindingExtension>()
+            .Where(extension => extension.Binding.RelocationType == ElfConstants.RArm64GlobDat
+                && extension.Binding.Target.RuntimeBinding?.StartsWith(
+                    "aarch64:elf-data-import:glob-dat",
+                    StringComparison.Ordinal) == true)
+            .Select(extension => extension.Binding.RelocationAddress?.Value)
+            .Where(address => address is not null)
+            .Select(address => address!.Value)
+            .ToHashSet();
         var dynamicGotOffsets = source.RelaRelocations
             .Where(relocation => !relocation.IsPlt && relocation.Type == ElfConstants.RArm64GlobDat)
             .Select(relocation => relocation.Offset)
@@ -478,7 +488,13 @@ internal static class SemanticDynamicImportCallContract
 
                 if (instruction.ControlFlow != Aarch64ControlFlowKind.None)
                 {
-                    if (state.Count > 0)
+                    var pendingGotOwnerSlots = state.Values
+                        .Where(provenance => provenance.Kind == SourceImportProvenanceKind.Got)
+                        .Select(provenance => provenance.Address);
+                    var reachesValidatedObjectImport = AllPendingGotOwnersAreValidatedObjectImports(
+                        pendingGotOwnerSlots,
+                        validatedObjectImportSlots);
+                    if (state.Count > 0 && !reachesValidatedObjectImport)
                     {
                         Error(
                             diagnostics,
@@ -544,6 +560,26 @@ internal static class SemanticDynamicImportCallContract
         }
 
         return valid;
+    }
+
+    internal static bool AllPendingGotOwnersAreValidatedObjectImports(
+        IEnumerable<ulong> pendingGotOwnerSlots,
+        IReadOnlySet<ulong> validatedObjectImportSlots)
+    {
+        ArgumentNullException.ThrowIfNull(pendingGotOwnerSlots);
+        ArgumentNullException.ThrowIfNull(validatedObjectImportSlots);
+
+        var hasPendingGotOwner = false;
+        foreach (var slot in pendingGotOwnerSlots)
+        {
+            hasPendingGotOwner = true;
+            if (!validatedObjectImportSlots.Contains(slot))
+            {
+                return false;
+            }
+        }
+
+        return hasPendingGotOwner;
     }
 
     private static bool TryFindContainingSourceRange(
