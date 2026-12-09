@@ -662,8 +662,8 @@ is fully green and bound to code/evidence head `edf2e9d`. It records **14
 validated positives and 20 rejections among the 34 selected rows**: `bind9`,
 `ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
 `postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
-positives. This documentation commit will become the new PR head; the evidence
-remains attributed to `edf2e9d`.
+positives. This remains the PR #59 evidence of record at code/evidence head
+`edf2e9d`; the later PR #60 result is recorded separately below.
 
 The external `Branch26` rebind resolved the stale-branch behavior failures for
 `php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
@@ -673,30 +673,29 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 evidence only; nightly and release remain open, and the Bionic lock remains
 unqualified.
 
-### Elimination Slice 7: jump-table target resolution (local; hosted pending)
+### Elimination Slice 7: jump-table target resolution
 
-The three historical `IndirectTargetUnresolved` rows from run `48233350534`
-were reacquired by their locked archive and ELF hashes and replayed through
-the Release CLI. Bounded signed-16-bit entries scaled by four now resolve for
-`apache2` `dynsym:3347` and `nginx` `dynsym:1073`; their decoded targets are
-inside the exact selected `main` extent and each out-of-range edge is shown to
-avoid the table load. Apache2 then remains rejected at a separate unresolved
-`BLR X2`; nginx remains rejected at `ProtectionUnsupportedInstruction` for
-`ADRP X2` at report offset 153,144.
+Hosted run [#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
+passed at code/evidence head `b2d5fca`. It records **14 validated positives
+and 20 rejections**, unchanged from PR #59. Its three Slice 7 rows remain
+rejections: `apache2` `dynsym:3347` is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at offset 262,048 (later `BLR X2`, target provenance
+not proven); `neovim` `dynsym:2543` is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 554,460 (the out-of-range `B.LS` path can reach
+the indexed load without a proven exit or revalidated guard); and `nginx`
+`dynsym:1073` is `PassUnsupported` / `ProtectionUnsupportedInstruction` at
+153,144 (later `ADRP X2`). Run `48233350534` at code head `edf2e9d` remains the
+historical PR #59 snapshot and input for the original local investigation.
 
-`neovim` `dynsym:2543` remains rejected at `IndirectTargetUnresolved`: its
-120-entry `[0,119]` table is signed 16-bit, scaled by four, and its 29 decoded
-destinations lie in `main`, but the out-of-range `B.LS` fallthrough calls
-`0x1eeb00` and can reach the indexed load without a proven no-return edge or
-another guard. The missing evidence is a bounded proof that the call cannot
-return (or a reviewed selector with a sound dispatch). No target is guessed.
-The resolver keeps ownership `Ambiguous`, routes supported rows through the
-existing clone-and-retarget path, and makes no whole-image code scan;
-`child.general-ownership` remains open and claims remain scoped to
-`ValidatedWithinScope`.
-
-All three CLI runs exited 4 without publishing a candidate. These are local
-producer outcomes, not validated positives or hosted row measurements. The
-14-positive / 20-rejection hosted snapshot remains attributed to run
-`48233350534` at code head `edf2e9d`; confirmation of this change is pending a
-new hosted run. Nightly and release remain open.
+The review fixes reject conditional re-entry that bypasses the CMP and prove
+the ADRP/ADD table-base producer dominates the indexed load across modeled CFG
+paths. Post-fix locked Release CLI replays still reject all three rows. Apache2
+now fails earlier at `IndirectTargetUnresolved` offset 260,672 because a call
+or alternate register/stack write can invalidate the table-base producer
+before the load; no candidate is published. Neovim remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460, and nginx
+remains `PassUnsupported` / `ProtectionUnsupportedInstruction` at 153,144.
+These local outcomes are producer results, not validated positives. The hosted
+run predates the review fixes, so confirmation of their current outcomes and
+the 14/20 totals is pending the next hosted run. Nightly and release remain
+open.

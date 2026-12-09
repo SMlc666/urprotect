@@ -613,8 +613,9 @@ The historical `gnu-bash`
 selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
 binary run #48087701714 superseded the pre-refresh totals with six validated
 positives and 28 terminal rejections across all 34 selected functions. Run
-#48213475610 later recorded 8/26, and final run #48233350534 records 14/20 as
-described below.
+#48213475610 later recorded 8/26, and PR #59's final run #48233350534 records
+14/20. PR #60's exact-head run #48311229433 supplies the latest hosted Slice 7
+snapshot below.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -679,8 +680,8 @@ is fully green and bound to code/evidence head `edf2e9d`. It records **14
 validated positives and 20 rejections among the 34 selected rows**: `bind9`,
 `ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
 `postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
-positives. This documentation commit will become the new PR head; the evidence
-remains attributed to `edf2e9d`.
+positives. This remains the PR #59 evidence of record at code/evidence head
+`edf2e9d`; the later PR #60 result is recorded separately below.
 
 The external `Branch26` rebind resolved the stale-branch behavior failures for
 `php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
@@ -690,18 +691,29 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 `3,457,980`. These are PR-tier results only; nightly and release remain open,
 and the Bionic lock remains unqualified.
 
-**Local Elimination Slice 7 jump-table replay.** The three rows in hosted run
-`48233350534` (`apache2` `dynsym:3347`, `neovim` `dynsym:2543`, and `nginx`
-`dynsym:1073`) were reacquired from the registry locks and replayed through the
-CLI. The resolver now handles the bounded signed-16-bit, four-byte-scaled
-tables in apache2 and nginx using exact index guards and in-function targets;
-apache2 then stops at a separate unresolved `BLR X2`, while nginx stops at an
-unsupported `ADRP X2`. Neovim remains fail-closed because its out-of-range
-fallthrough can reach the indexed load after a call without a proven no-return
-edge or a second guard. No candidate was published for these rows. This is
-local producer evidence only; it does not alter the hosted snapshot of 14
-validated positives and 20 rejections at code head `edf2e9d`. Hosted
-confirmation is pending, and nightly/release evidence remains open.
+**Elimination Slice 7 hosted evidence and review-fix replay.** Hosted run
+[#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
+is successful and bound to code/evidence head `b2d5fca`. Its totals are
+unchanged at **14 validated positives and 20 rejections**. The hosted Slice 7
+outcomes are `apache2` `dynsym:3347` `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at offset 262,048 (the later `BLR X2` lacks proven
+target provenance); `neovim` `dynsym:2543` `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at offset 554,460 (the out-of-range `B.LS` path can
+reach the indexed load without a proven exit or revalidated guard); and `nginx`
+`dynsym:1073` `PassUnsupported` / `ProtectionUnsupportedInstruction` at offset
+153,144 (later `ADRP X2`). None became a validated positive.
+
+After that run, review fixes reject conditional-guard re-entry that skips its
+comparison and require the ADRP/ADD table-base producer to dominate the indexed
+load on every modeled CFG path. Fresh local Release CLI replays still reject all
+three rows, but apache2 now fails closed earlier at `IndirectTargetUnresolved`
+offset 260,672 because a call or alternate register/stack write can invalidate
+the table-base producer before the load. Neovim remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460, and nginx
+remains `PassUnsupported` / `ProtectionUnsupportedInstruction` at 153,144.
+These post-review local results are producer evidence only; none publishes a
+candidate or changes the hosted 14/20 record. Confirmation of the stricter
+resolver is pending the next hosted run. Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
