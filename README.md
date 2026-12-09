@@ -633,11 +633,49 @@ missing or mismatched version facts.
 | `perl` `dynsym:289` | `main` transforms, then publication fails closed on `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980 |
 | `traceroute` `dynsym:82` | `error` transforms; candidate publishes |
 
-Candidate publication is not independent row validation, so the hosted PR
-count remains six validated positives and 28 terminal rejections from run
-[#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
-until a fresh artifact passes the full gate. Nightly and release remain open;
-the Bionic lock remains unqualified.
+Candidate publication is not independent row validation. At that earlier
+checkpoint, run [#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
+at code/evidence head `bfaf0db` was the hosted record: six validated positives
+and 28 terminal rejections. It was later superseded by the exact-head PR #59
+evidence below. Nightly and release remain open; the Bionic lock remains
+unqualified.
+
+**PR #59 hosted evidence and review follow-up.** Hosted run
+[#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
+passed the full PR verification at code/evidence head `11563be`, which was the
+PR head for that run. Its artifact records 8 validated positives (`gdb`,
+`gnu-bash`, `nmap`, `postgresql`, `python`, `traceroute`, `wget`, and `zip`)
+and 26 terminal rejections across all 34 selected functions. The branch now
+contains local review fixes after `11563be`; this run does not verify the
+current branch. Nightly and release remain open, and the Bionic lock remains
+unqualified.
+
+The `nmap` `dynsym:539` positive is a same-tier change between code snapshots.
+The earlier `BL` +0x200/no-fallthrough note was a local diagnosis; run
+`48087701714` at `bfaf0db` retained only `CandidateUnavailable` / `Unknown`
+for the same selector and source. The prior artifact has no specific producer
+diagnostic, so the transition is not attributed to that local BL diagnosis or
+a tier change.
+
+Run `48213475610` has four Slice 6 behavior-stage failures. `bind9`
+`dynsym:372`, `iproute2` `dynsym:716`, and `ffmpeg` `dynsym:371` failed under
+invalid version-probe argv even though the PR project-baseline layer was
+not-applicable; baseline and target statuses/streams matched at status 1,
+255, and 1, respectively. Their runtime-closure argv are `/usr/bin/dig -v`,
+`/sbin/ip -V`, and `/usr/bin/ffmpeg -version`. The local policy and runner now bind
+those same commands as tier-scoped selected-function probes and require the
+probe, manifest, and closure argv to agree. The project-baseline layer remains
+not-applicable for PR. `php` `dynsym:2339` is a real behavior failure in that
+artifact: baseline exit 0, transformed target signal 11. Its source branch at
+`0x28aba0` targets the exact FDE-owned function at `0x28ea70`; rehydration had
+left that external `Branch26` bound to the stale pre-placement address. The
+local fix re-derives the exact external owner and re-encodes the branch. The
+locked local CLI now publishes the PHP candidate, but same-runtime behavior
+remains pending hosted confirmation. A source-present GLOB_DAT claim now must
+match an exact validated object-owner or typed dynamic-import contract; the
+orphan-claim regression and existing import workflows pass. Fresh hosted
+confirmation of the review fixes remains pending; no new hosted counts are
+claimed.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

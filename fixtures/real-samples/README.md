@@ -601,12 +601,10 @@ selected `error` and is not included among its owner references.
 These CLI results do not execute the AArch64 binaries or satisfy the
 independent same-runtime behavior contract. Hosted run
 [#48087701714](https://github.com/SMlc666/urprotect/actions/runs/48087701714)
-at head `bfaf0db` remains the evidence of record: six validated positives and
-28 terminal rejections across 34 selected functions. The hosted totals do not
-change from local candidate generation. A fresh PR artifact must confirm the
-updated row outcomes and pass all child and aggregate evidence checks before
-reclassifying those historical rejections. Nightly and release remain open;
-the Bionic lock remains unqualified.
+at code/evidence head `bfaf0db` was the hosted record at that earlier
+checkpoint: six validated positives and 28 terminal rejections. It was later
+superseded by the exact-head PR #59 evidence below. Nightly and release remain
+open; the Bionic lock remains unqualified.
 
 For local verification, the Release test project built with zero warnings and
 errors; twelve focused owner, tamper-rejection, fail-closed, mixed-import-edge,
@@ -614,3 +612,50 @@ external-provider, FDE-provider, and CLI test methods passed by direct invocatio
 VSTest host did not connect to its testhost within 30 seconds and is not counted
 as passing. The architecture-boundary check passed, as did the 37-test Python
 outcome suite.
+
+**PR #59 hosted evidence and review follow-up.** Run
+[#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610)
+passed full PR verification at code/evidence head `11563be`, the PR head for
+that run. Its artifact records 8 validated positives (`gdb`, `gnu-bash`,
+`nmap`, `postgresql`, `python`, `traceroute`, `wget`, and `zip`) and 26
+terminal rejections across all 34 selected functions. The current branch has
+local review fixes after `11563be`; fresh hosted confirmation is pending.
+Nightly and release remain open, and the Bionic lock remains unqualified.
+
+The `nmap` `dynsym:539` positive is a same-PR-tier transition across code
+snapshots. The plan's earlier `BL` +0x200/no-fallthrough diagnosis was local;
+the prior hosted run `48087701714` at `bfaf0db` retained only
+`CandidateUnavailable` / `Unknown` for the same selector and source. That
+artifact has no specific producer diagnostic, so the transition is not
+attributed to the local BL diagnosis or a tier difference.
+
+In run `48213475610`, `bind9` `dynsym:372`, `iproute2` `dynsym:716`, and
+`ffmpeg` `dynsym:371` failed at `baseline-target-behavior` after their
+baseline and target invocations returned matching nonzero outcomes: status 1
+for `bind9`, 255 for `iproute2`, and 1 for `ffmpeg`. The PR
+project-baseline layer was not-applicable, the selected-function runner
+required status zero, and the manifest used invalid `--version` argv instead
+of the runtime-closure commands `/usr/bin/dig -v`, `/sbin/ip -V`, and
+`/usr/bin/ffmpeg -version`. These are invalid behavior oracles on that
+artifact, not demonstrated transformation mismatches. The current policy
+binds each selected-function probe to that same argv for PR, nightly, and
+release, and the runner checks agreement with both locks; the project baseline
+remains not-applicable in PR. `php` `dynsym:2339` is a real failure in the
+artifact: baseline exit 0, transformed target signal 11 after successful
+handoff. The stale external `Branch26` in `sapi_startup` at `0x28aba0` failed
+to retain its exact FDE-owned target `0x28ea70` through rehydration placement.
+The local rehydrator now re-derives that owner and re-encodes the branch; the
+locked CLI publishes a transformed PHP candidate, but behavior is not
+established on this x86_64 host. A source-present orphan GLOB_DAT claim is now
+rejected unless it matches an exact object-owner or typed dynamic-import
+contract. The new orphan regression and existing function/object import
+workflow tests pass. All current local fixes still await a fresh hosted run;
+no changed row count is claimed.
+
+Local review-fix verification passed: the Release test-project build had zero
+warnings/errors; direct invocation passed four external-tail tests and seven
+GLOB_DAT owner tests. Python suites passed protection E2E 39/39, protection
+evidence 44/44, manifest 27/27, and retained sample evidence 49/49. The
+production architecture-boundary check and protection-policy, PR manifest,
+and runtime-closure validators passed. These x86_64 CLI replays do not execute
+the AArch64 targets, so same-runtime behavior remains pending hosted CI.
