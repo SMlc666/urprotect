@@ -1049,6 +1049,8 @@ def select_behavior_argv(
     selector: str,
     policy_row: dict[str, Any],
     locked_baseline_command: list[str],
+    *,
+    tier: str | None = None,
 ) -> list[str]:
     if project_id == "gnu-bash" and selector == "dynsym:260":
         amendment = policy_row.get("selectorAmendment")
@@ -1058,6 +1060,20 @@ def select_behavior_argv(
         ):
             raise RowError("gnu-bash test_binop behavior probe is not locked to the reviewed command")
         return list(BASH_TEST_BINOP_BEHAVIOR_PROBE["argv"])
+    probe = policy_row.get("selectedFunctionBehaviorProbe")
+    if probe is not None:
+        # The selected-function baseline/target comparison is its own tiered
+        # probe. It remains explicit even when the separate project runtime
+        # baseline layer is not applicable for a tier.
+        tiers = probe.get("tiers") if isinstance(probe, dict) else None
+        argv = probe.get("argv") if isinstance(probe, dict) else None
+        if not isinstance(tiers, list) or tier not in tiers:
+            raise RowError(f"{project_id} selected-function behavior probe is not locked for tier {tier}")
+        if not isinstance(argv, list) or not argv or argv != locked_baseline_command:
+            raise RowError(
+                f"{project_id} selected-function behavior probe does not match the manifest and runtime-closure lock"
+            )
+        return list(argv)
     return list(locked_baseline_command)
 
 
@@ -1427,7 +1443,9 @@ def run_row(arguments: argparse.Namespace) -> dict[str, Any]:
             baseline_command = project.get("executionPolicy", {}).get("baseline", {}).get("command")
             if not isinstance(baseline_command, list) or not baseline_command:
                 raise RowError("locked baseline argv is missing for the selected pilot")
-            baseline_command = select_behavior_argv(project_id, selector, policy_row, baseline_command)
+            baseline_command = select_behavior_argv(
+                project_id, selector, policy_row, baseline_command, tier=tier
+            )
             argv_json = json.dumps(baseline_command, separators=(",", ":"))
             runner_env = _tool_environment()
             runner_env["PROTECTED_IMAGE_ARTIFACT_ROOT"] = str(unit_root)

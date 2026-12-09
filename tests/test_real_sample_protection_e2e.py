@@ -1074,6 +1074,60 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             E2E.select_behavior_argv("gnu-bash", "dynsym:2385", policy["projects"]["gnu-bash"], baseline),
         )
 
+    def test_slice6_selected_behavior_probes_match_manifest_and_runtime_closure_commands(self) -> None:
+        manifest = json.loads((ROOT / "fixtures/real-samples/manifest.json").read_text(encoding="utf-8"))
+        policy = json.loads((ROOT / "fixtures/real-samples/protection-policy.json").read_text(encoding="utf-8"))
+        closures = json.loads((ROOT / "fixtures/real-samples/runtime-closures.json").read_text(encoding="utf-8"))
+        projects = {row["projectId"]: row for row in manifest["corpus"]["projects"]}
+        expected = {
+            "bind9": ["/usr/bin/dig", "-v"],
+            "iproute2": ["/sbin/ip", "-V"],
+            "ffmpeg": ["/usr/bin/ffmpeg", "-version"],
+        }
+
+        for project_id, argv in expected.items():
+            with self.subTest(project_id=project_id):
+                project = projects[project_id]
+                policy_row = policy["projects"][project_id]
+                closure_argv = closures["projects"][project_id]["baseline"]["command"]
+                self.assertEqual(argv, closure_argv)
+                self.assertEqual(argv, project["executionPolicy"]["baseline"]["command"])
+                self.assertFalse(
+                    REAL_SAMPLE_SCHEMA.effective_execution_policy(project, "pr")["baseline"]["applicable"]
+                )
+                self.assertEqual(
+                    ["pr", "nightly", "release"],
+                    policy_row["selectedFunctionBehaviorProbe"]["tiers"],
+                )
+                self.assertEqual(
+                    argv,
+                    E2E.select_behavior_argv(
+                        project_id,
+                        policy_row["selectors"][0],
+                        policy_row,
+                        project["executionPolicy"]["baseline"]["command"],
+                        tier="pr",
+                    ),
+                )
+
+    def test_selected_function_behavior_probe_rejects_unlocked_tier_or_argv(self) -> None:
+        policy_row = {
+            "selectedFunctionBehaviorProbe": {
+                "tiers": ["pr"],
+                "argv": ["/usr/bin/dig", "-v"],
+                "purpose": "locked test probe",
+            },
+        }
+
+        with self.assertRaisesRegex(E2E.RowError, "not locked for tier"):
+            E2E.select_behavior_argv(
+                "bind9", "dynsym:372", policy_row, ["/usr/bin/dig", "-v"], tier="nightly"
+            )
+        with self.assertRaisesRegex(E2E.RowError, "does not match the manifest and runtime-closure lock"):
+            E2E.select_behavior_argv(
+                "bind9", "dynsym:372", policy_row, ["/usr/bin/dig", "--version"], tier="pr"
+            )
+
     def test_row_runner_binds_rehydration_to_the_exact_protected_unit_root(self) -> None:
         source = RUNNER.read_text(encoding="utf-8")
         rehydration = (ROOT / "scripts/run-rehydration-e2e.sh").read_text(encoding="utf-8")

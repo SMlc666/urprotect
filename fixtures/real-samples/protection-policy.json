@@ -498,7 +498,19 @@
           },
           "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
         }
-      ]
+      ],
+      "selectedFunctionBehaviorProbe": {
+        "tiers": [
+          "pr",
+          "nightly",
+          "release"
+        ],
+        "argv": [
+          "/usr/bin/ffmpeg",
+          "-version"
+        ],
+        "purpose": "Run the selected main function against the valid locked ffmpeg version probe; the PR-tier runtime baseline layer remains not-applicable."
+      }
     },
     "nginx": {
       "archiveSha256": "c50ba73501e353702a748a57aab4817bfe7d1e8d6cc7a2e24c97248bd91462de",
@@ -1506,7 +1518,19 @@
           },
           "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
         }
-      ]
+      ],
+      "selectedFunctionBehaviorProbe": {
+        "tiers": [
+          "pr",
+          "nightly",
+          "release"
+        ],
+        "argv": [
+          "/usr/bin/dig",
+          "-v"
+        ],
+        "purpose": "Run the selected main function against the valid locked dig version probe; the PR-tier runtime baseline layer remains not-applicable."
+      }
     },
     "bison": {
       "archiveSha256": "00301cacacd98f2bece7cfc1d2eaf133596bfba4c5fd89d6bf5f8c3d51d62755",
@@ -1733,7 +1757,19 @@
           },
           "reason": "The exact exported main entrypoint was reviewed in the registry-locked ELF inventory."
         }
-      ]
+      ],
+      "selectedFunctionBehaviorProbe": {
+        "tiers": [
+          "pr",
+          "nightly",
+          "release"
+        ],
+        "argv": [
+          "/sbin/ip",
+          "-V"
+        ],
+        "purpose": "Run the selected main function against the valid locked ip version probe; the PR-tier runtime baseline layer remains not-applicable."
+      }
     },
     "irssi": {
       "archiveSha256": "a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44",
