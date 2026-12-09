@@ -412,6 +412,98 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordScaledRelativeJumpTableFlowsThroughBoundedResolutionAndSnapshot()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(useSignedHalfwordScaledTable: true);
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(
+            parse.File!.FunctionSymbols,
+            function => function.Table == ElfSymbolTableKind.Static
+                && function.Value == 0x1200);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(4, table.Entries.Count);
+        Assert.Equal(2, table.EntrySize);
+        Assert.True(table.IsSigned);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(0, table.LowerBound);
+        Assert.Equal(3, table.UpperBound);
+        Assert.Equal("relative-signed16-scaled4", table.Encoding);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
+        Assert.Equal(2, table.TableReferenceProducers.Count);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.NotEqual(table.TableRange.VirtualAddress, table.OutputRange!.Value.VirtualAddress);
+
+        var decoded = SemanticPlanSnapshotCodec.Decode(result.Plan.SemanticSnapshot.CanonicalBytes!);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var roundTripped = Assert.Single(decoded.Snapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(2, roundTripped.EntrySize);
+        Assert.Equal(4, roundTripped.Scale);
+        Assert.Equal(table.Entries, roundTripped.Entries);
+        Assert.Equal(table.TableReferenceProducers, roundTripped.TableReferenceProducers);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, roundTripped.Ownership);
+        Assert.False(roundTripped.OwnerInventoryComplete);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableWithTakenInRangeGuardAndExplicitOutOfRangeBranchIsResolved()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(2, table.EntrySize);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(0x124CUL, table.TableRange.VirtualAddress.Value);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableRejectsOutOfRangeFallthroughIntoTheIndexedLoad()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(0x200 + (4 * sizeof(uint)), sizeof(uint)),
+            0xD503201Fu); // NOP replaces the out-of-range branch, so OOR falls through to LDRH.
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "out-of-range B.LS fallthrough reaches the indexed load",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RelativeJumpTableWithCheckedIndexClobberedByTableBaseFailsClosedBeforePublication()
     {
         using var temporary = new TemporaryDirectory();
@@ -435,7 +527,7 @@ public sealed class FunctionProtectionTests
         Assert.False(File.Exists(outputPath));
         var diagnostic = Assert.Single(result.Diagnostics, candidate =>
             candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
-        Assert.Contains("overwritten between B.HI and the indexed LDRSW", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("aliases the table-base register", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -514,7 +606,7 @@ public sealed class FunctionProtectionTests
         Assert.False(result.IsSuccess);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("overwritten", StringComparison.Ordinal));
+            && diagnostic.Message.Contains("aliases the table-base register", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -522,7 +614,7 @@ public sealed class FunctionProtectionTests
     [InlineData("target-add-index-alias")]
     [InlineData("adr-overwrites-displacement")]
     [Trait("Category", "Protect")]
-    public void RelativeJumpTableRejectsPostLoadArchitecturalRegisterAliases(string mutation)
+    public void RelativeJumpTableChecksArchitecturalRegisterAliasesAtTheirUsePoint(string mutation)
     {
         var source = ElfFixture.RelativeJumpTableFunctionPie();
         switch (mutation)
@@ -567,11 +659,19 @@ public sealed class FunctionProtectionTests
                 new[] { FunctionSelector.ByAddress(0x1200) },
                 new[] { ProtectionPass.ControlFlowFlattening }));
 
-        Assert.False(result.IsSuccess);
-        Assert.Null(result.Plan);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("overwrit", StringComparison.OrdinalIgnoreCase));
+        if (mutation == "adr-overwrites-displacement")
+        {
+            Assert.False(result.IsSuccess);
+            Assert.Null(result.Plan);
+            Assert.Contains(result.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+                && diagnostic.Message.Contains("overwrites the loaded signed displacement", StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(4, table.Entries.Count);
     }
 
     [Fact]

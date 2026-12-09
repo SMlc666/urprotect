@@ -3218,6 +3218,8 @@ public static class ElfLayoutPlanner
     {
         foreach (var request in requests)
         {
+            var supportedEncoding = request.EntryWidth == sizeof(int) && request.Scale == 1
+                || request.EntryWidth == sizeof(short) && request.Scale == 4;
             if (!Enum.IsDefined(request.RewritePolicy)
                 || request.EntryWidth is not (1 or 2 or 4 or 8)
                 || request.Scale <= 0
@@ -3234,9 +3236,8 @@ public static class ElfLayoutPlanner
             }
 
             if (request.RewritePolicy != SemanticJumpTableRewritePolicy.CopiedAndRetargeted
-                || request.EntryWidth != sizeof(int)
+                || !supportedEncoding
                 || !request.IsSigned
-                || request.Scale != 1
                 || request.RequestedOutputRange is not { } requestedOutput
                 || requestedOutput.Size != request.TableRange.Size
                 || requestedOutput.VirtualAddress == request.TableRange.VirtualAddress
@@ -3260,7 +3261,7 @@ public static class ElfLayoutPlanner
             {
                 diagnostics.Error(
                     DiagnosticCode.ElfLayoutUnsupported,
-                    "The shared-copy layout slice requires a signed-32 copied table, distinct requested range, two selected base producers, and ambiguous/shared bounded owner evidence.",
+                    "The shared-copy layout slice requires a signed-32 or signed-16-scaled-4 copied table, distinct requested range, two selected base producers, and ambiguous/shared bounded owner evidence.",
                     request.TableRange.FileOffset.Value);
             }
 

@@ -186,7 +186,7 @@ public static class Aarch64JumpTableResolver
         resolution = null;
         failure = "The selected instruction does not match the promoted relative jump-table family.";
         recognized = false;
-        if (branchIndex < 5 || branchIndex >= instructions.Count)
+        if (branchIndex < 3 || branchIndex >= instructions.Count)
         {
             return false;
         }
@@ -195,14 +195,10 @@ public static class Aarch64JumpTableResolver
         var addTarget = instructions[branchIndex - 1].Decode.Instruction;
         var adr = instructions[branchIndex - 2].Decode.Instruction;
         var load = instructions[branchIndex - 3].Decode.Instruction;
-        var addTable = instructions[branchIndex - 4].Decode.Instruction;
-        var adrp = instructions[branchIndex - 5].Decode.Instruction;
         if (branch is null
             || addTarget is null
             || adr is null
             || load is null
-            || addTable is null
-            || adrp is null
             || !string.Equals(branch.Mnemonic, "br", StringComparison.OrdinalIgnoreCase))
         {
             return false;
@@ -211,32 +207,33 @@ public static class Aarch64JumpTableResolver
         if (!TryGetInputRegister(branch, out var branchRegister)
             || !TryGetOutputRegister(addTarget, out var addTargetRegister)
             || branchRegister != addTargetRegister
-            || !TryGetRegisterAdd(addTarget, out var targetBaseRegister, out var loadedRegister)
+            || !TryGetRelativeTargetAdd(
+                addTarget,
+                out var targetBaseRegister,
+                out var loadedRegister,
+                out var entryWidth,
+                out var scale)
             || !TryGetOutputRegister(adr, out var adrRegister)
             || !TryGetDirectTarget(adr, out var targetBaseAddress)
             || adrRegister != targetBaseRegister
             || !TryGetOutputRegister(load, out var loadedOutputRegister)
             || loadedRegister != loadedOutputRegister
-            || !TryGetIndexedLoad(load, out var tableBaseRegister, out var indexRegister)
-            || !TryGetOutputRegister(addTable, out var tableOutputRegister)
-            || tableOutputRegister != tableBaseRegister
-            || !TryGetImmediateAdd(addTable, tableBaseRegister, out var tableLow12)
-            || !TryGetOutputRegister(adrp, out var pageRegister)
-            || pageRegister != tableBaseRegister
-            || !TryGetDirectTarget(adrp, out var pageAddress))
+            || !TryGetIndexedJumpTableLoad(
+                load,
+                entryWidth,
+                out var tableBaseRegister,
+                out var indexRegister))
         {
             return false;
         }
 
         recognized = true;
-        // The CMP/B.HI proof remains valid only while its architectural GPR survives
-        // every producer through BR. Wn and Xn are aliases, and the flattened
-        // dispatcher consumes the live index at BR rather than the stale CMP value.
-        if (loadedOutputRegister.Index == indexRegister.Index
-            || targetBaseRegister.Index == indexRegister.Index
-            || addTargetRegister.Index == indexRegister.Index)
+        // The indexed load reads its W index before writing the loaded displacement.
+        // The target ADD then runs after the load, so its destination may reuse the
+        // index GPR. Only the table base must remain distinct from the checked index.
+        if (tableBaseRegister.Index == indexRegister.Index)
         {
-            failure = "The bounded jump-table index is overwritten between CMP/B.HI and BR.";
+            failure = "The bounded jump-table index aliases the table-base register.";
             return false;
         }
 
@@ -246,49 +243,56 @@ public static class Aarch64JumpTableResolver
             return false;
         }
 
-        var dispatchStart = branchIndex - 5;
-        if (!TryGetBoundedUnsignedSwitch(
+        if (!TryGetBoundedJumpTableDispatch(
                 instructions,
-                dispatchStart,
+                branchIndex - 3,
+                branchIndex,
                 indexRegister,
                 functionStart,
                 functionEnd,
                 out var lowerBound,
                 out var upperBound,
                 out var defaultTarget,
-                out var boundsProof))
+                out var boundsProof,
+                out var compareIndex))
         {
-            failure = "The jump-table index does not have one adjacent unsigned CMP/B.HI bounds proof.";
+            failure = string.IsNullOrEmpty(boundsProof)
+                ? "The jump-table index has no unique in-range dispatch edge with a bounded unsigned CMP guard."
+                : boundsProof;
             return false;
         }
 
         var indexedLoadIndex = branchIndex - 3;
-        if (HasInterveningIndexWrite(instructions, dispatchStart, indexedLoadIndex, indexRegister))
+        if (HasInterveningIndexWrite(instructions, compareIndex + 1, indexedLoadIndex, indexRegister))
         {
             failure = $"The checked jump-table index register W{indexRegister.Index}/X{indexRegister.Index} is overwritten "
-                + "between B.HI and the indexed LDRSW.";
+                + "between its successful bounds check and the indexed load.";
+            return false;
+        }
+
+        if (!TryResolveJumpTableAddress(
+                instructions,
+                indexedLoadIndex,
+                tableBaseRegister,
+                compareIndex,
+                out var tableAddress,
+                out var referenceProducers,
+                out var tableAddressProducerIndices,
+                out failure))
+        {
             return false;
         }
 
         if (lowerBound != 0
             || upperBound < lowerBound
-            || upperBound - lowerBound >= MaximumTableEntries
-            || tableLow12 > 0xFFF)
+            || upperBound - lowerBound >= MaximumTableEntries)
         {
             failure = "The jump-table bounds exceed the configured bounded target-set limit.";
             return false;
         }
 
-        var pageBase = pageAddress.Value & ~0xFFFUL;
-        if (pageBase > ulong.MaxValue - tableLow12)
-        {
-            failure = "The jump-table base calculation overflowed.";
-            return false;
-        }
-
-        var tableAddress = pageBase + tableLow12;
         var entryCount = checked((ulong)(upperBound - lowerBound + 1));
-        var tableSize = checked(entryCount * sizeof(int));
+        var tableSize = checked(entryCount * (ulong)entryWidth);
         if (!file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(tableAddress),
                 tableSize,
@@ -303,12 +307,18 @@ public static class Aarch64JumpTableResolver
         var entries = new List<Aarch64JumpTableEntry>(checked((int)entryCount));
         for (var index = lowerBound; index <= upperBound; index++)
         {
-            var delta = checked((ulong)(index - lowerBound) * sizeof(int));
+            var delta = checked((ulong)(index - lowerBound) * (ulong)entryWidth);
             var sourceFileOffset = checked(tableFileOffset.Value + delta);
             var sourceAddress = checked(tableAddress + delta);
-            var encodedValue = BinaryPrimitives.ReadInt32LittleEndian(
-                file.Bytes.Span.Slice(checked((int)sourceFileOffset), sizeof(int)));
-            if (!TryAddSigned(targetBaseAddress.Value, encodedValue, out var targetAddress))
+            var entryBytes = file.Bytes.Span.Slice(checked((int)sourceFileOffset), entryWidth);
+            var encodedValue = entryWidth switch
+            {
+                sizeof(short) => BinaryPrimitives.ReadInt16LittleEndian(entryBytes),
+                sizeof(int) => BinaryPrimitives.ReadInt32LittleEndian(entryBytes),
+                _ => throw new InvalidOperationException("The selected jump-table width was not admitted by its decoder."),
+            };
+            var scaledValue = checked((long)encodedValue * scale);
+            if (!TryAddSigned(targetBaseAddress.Value, scaledValue, out var targetAddress))
             {
                 failure = "A signed relative jump-table entry target calculation overflows the ELF64 address range.";
                 return false;
@@ -344,16 +354,6 @@ public static class Aarch64JumpTableResolver
             failure = "The jump-table default target is not an instruction in the selected function closure.";
             return false;
         }
-
-        var referenceProducers = new[]
-        {
-            new Aarch64JumpTableReferenceProducer(
-                instructions[branchIndex - 5].Address,
-                Aarch64JumpTableReferenceKind.AdrpPage),
-            new Aarch64JumpTableReferenceProducer(
-                instructions[branchIndex - 4].Address,
-                Aarch64JumpTableReferenceKind.AddLow12),
-        };
         if (!ValidateSelectedReferenceRelocations(
                 file,
                 referenceProducers,
@@ -385,23 +385,28 @@ public static class Aarch64JumpTableResolver
             new VirtualAddress(tableAddress),
             targetBaseAddress,
             tableFileOffset,
-            sizeof(int),
+            entryWidth,
             indexRegister,
             isSigned: true,
-            scale: 1,
+            scale,
             addend: 0,
             lowerBound,
             upperBound,
             new VirtualAddress(defaultTarget),
             entries,
-            instructions
-                .Skip(branchIndex - 5)
-                .Take(5)
-                .Select(instruction => instruction.Address),
+            tableAddressProducerIndices
+                .Select(index => instructions[index].Address)
+                .Concat(new[]
+                {
+                    instructions[indexedLoadIndex].Address,
+                    instructions[branchIndex - 2].Address,
+                    instructions[branchIndex - 1].Address,
+                })
+                .Distinct(),
             referenceProducers,
             ownerReferences,
             hasObservedAdditionalOwner,
-            $"signed 32-bit relative table; {boundsProof}; source table range is file-backed; ownership is {(hasObservedAdditionalOwner ? "observed shared" : "ambiguous")}");
+            $"signed {entryWidth * 8}-bit relative table scaled by {scale}; {boundsProof}; source table range is file-backed; ownership is {(hasObservedAdditionalOwner ? "observed shared" : "ambiguous")}");
         return true;
     }
 
@@ -1712,6 +1717,406 @@ public static class Aarch64JumpTableResolver
         && right.Role == Aarch64RegisterRole.None
         && left.Index == right.Index;
 
+    private static bool TryGetBoundedJumpTableDispatch(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int indexedLoadIndex,
+        int indirectBranchIndex,
+        Aarch64RegisterView indexRegister,
+        ulong functionStart,
+        ulong functionEnd,
+        out int lowerBound,
+        out int upperBound,
+        out ulong defaultTarget,
+        out string proof,
+        out int compareIndex)
+    {
+        lowerBound = 0;
+        upperBound = 0;
+        defaultTarget = default;
+        proof = string.Empty;
+        compareIndex = -1;
+        if (indexedLoadIndex <= 1
+            || indexedLoadIndex >= indirectBranchIndex
+            || indirectBranchIndex >= instructions.Count)
+        {
+            return false;
+        }
+
+        var instructionIndices = instructions
+            .Select((instruction, index) => (instruction.Address, Index: index))
+            .ToDictionary(pair => pair.Address, pair => pair.Index);
+        var firstCandidate = Math.Max(0, indexedLoadIndex - 64);
+        var matches = new List<(int CompareIndex, int UpperBound, ulong DefaultTarget, string Proof)>();
+        for (var candidateIndex = indexedLoadIndex - 2; candidateIndex >= firstCandidate; candidateIndex--)
+        {
+            var compare = instructions[candidateIndex].Decode.Instruction;
+            var conditional = instructions[candidateIndex + 1].Decode.Instruction;
+            if (compare is null
+                || conditional is null
+                || !string.Equals(compare.Mnemonic, "cmp", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(compare.Mnemonic, "subs", StringComparison.OrdinalIgnoreCase)
+                || !compare.Properties.HasFlag(Aarch64InstructionProperties.WritesNzcv)
+                || conditional.ControlFlow != Aarch64ControlFlowKind.ConditionalBranch
+                || conditional.DirectTarget is not { } conditionalTarget
+                || !TryGetUnsignedCompareUpperBound(compare, indexRegister, out var candidateUpperBound)
+                || !TryGetConditionCode(conditional, out var conditionCode)
+                || conditionCode is not (8 or 9))
+            {
+                continue;
+            }
+
+            ulong candidateDefaultTarget;
+            string candidateProof;
+            if (conditionCode == 8)
+            {
+                // B.HI takes the out-of-range edge; the successful edge must be
+                // the straight-line fallthrough into the indexed load.
+                if (!IsStraightLineRange(instructions, candidateIndex + 2, indexedLoadIndex)
+                    || !CanReachOnlyAfterRechecking(
+                        instructions,
+                        instructionIndices,
+                        conditionalTarget,
+                        instructions[indexedLoadIndex].Address,
+                        instructions[candidateIndex].Address,
+                        conditional.Address,
+                        functionStart,
+                        functionEnd)
+                    || HasUnexpectedJumpTableEntry(
+                        instructions,
+                        candidateIndex + 1,
+                        indexedLoadIndex,
+                        allowedGuardBranchIndex: -1))
+                {
+                    proof = "The out-of-range B.HI edge can reach the indexed load without passing through the unsigned guard again.";
+                    continue;
+                }
+
+                candidateDefaultTarget = conditionalTarget;
+                candidateProof = $"unsigned index x{indexRegister.Index} in [0,{candidateUpperBound}] from CMP/B.HI; out-of-range edge rechecks or exits before the table load";
+            }
+            else
+            {
+                // B.LS may enter at the load itself or at its straight-line
+                // table-base producer. The out-of-range fallthrough must leave
+                // that entire interval before reaching the indexed load.
+                if (!instructionIndices.TryGetValue(conditionalTarget, out var inRangeStartIndex)
+                    || inRangeStartIndex < candidateIndex + 2
+                    || inRangeStartIndex > indexedLoadIndex
+                    || !IsStraightLineRange(instructions, inRangeStartIndex, indexedLoadIndex))
+                {
+                    continue;
+                }
+
+                if (!TryFindOutOfRangeContinuation(
+                        instructions,
+                        candidateIndex + 2,
+                        indexedLoadIndex,
+                        functionStart,
+                        functionEnd,
+                        out candidateDefaultTarget))
+                {
+                    proof = "The out-of-range B.LS fallthrough reaches the indexed load before an explicit branch, return, or revalidated unsigned guard.";
+                    continue;
+                }
+
+                if (!CanReachOnlyAfterRechecking(
+                        instructions,
+                        instructionIndices,
+                        candidateDefaultTarget,
+                        instructions[indexedLoadIndex].Address,
+                        instructions[candidateIndex].Address,
+                        conditional.Address,
+                        functionStart,
+                        functionEnd)
+                    || HasUnexpectedJumpTableEntry(
+                        instructions,
+                        candidateIndex + 1,
+                        indexedLoadIndex,
+                        allowedGuardBranchIndex: candidateIndex + 1))
+                {
+                    proof = "The out-of-range B.LS continuation can reenter the indexed load without passing through the unsigned guard again.";
+                    continue;
+                }
+
+                candidateProof = $"unsigned index x{indexRegister.Index} in [0,{candidateUpperBound}] from CMP/B.LS; out-of-range fallthrough exits before the table load";
+            }
+
+            if (candidateDefaultTarget < functionStart
+                || candidateDefaultTarget >= functionEnd
+                || candidateDefaultTarget % InstructionSize != 0
+                || !instructionIndices.ContainsKey(candidateDefaultTarget))
+            {
+                continue;
+            }
+
+            // The checked index is used unchanged on the in-range edge. Calls
+            // or branch-shaped paths in this interval are rejected by the edge
+            // checks above; this register check additionally covers Wn/Xn aliasing.
+            if (HasInterveningIndexWrite(instructions, candidateIndex, indexedLoadIndex, indexRegister))
+            {
+                continue;
+            }
+
+            matches.Add((candidateIndex, candidateUpperBound, candidateDefaultTarget, candidateProof));
+        }
+
+        if (matches.Count != 1)
+        {
+            if (matches.Count > 1)
+            {
+                proof = "More than one bounded unsigned CMP guard can reach the selected jump-table load.";
+            }
+
+            return false;
+        }
+
+        var match = matches[0];
+        lowerBound = 0;
+        upperBound = match.UpperBound;
+        defaultTarget = match.DefaultTarget;
+        proof = match.Proof;
+        compareIndex = match.CompareIndex;
+        return true;
+    }
+
+    private static bool TryGetUnsignedCompareUpperBound(
+        Aarch64Instruction compare,
+        Aarch64RegisterView indexRegister,
+        out int upperBound)
+    {
+        upperBound = default;
+        var compareZeroDestinations = compare.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register
+                && operand.Direction is Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput
+                && operand.Register is { Class: Aarch64RegisterClass.General, Role: Aarch64RegisterRole.Zero })
+            .Select(operand => operand.Register!.Value)
+            .ToArray();
+        var compareWritesIndex = compare.Operands.Any(operand =>
+            operand.Kind == Aarch64OperandKind.Register
+            && operand.Direction is Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput
+            && operand.Register is { } register
+            && IsSameArchitecturalGpr(register, indexRegister));
+        var compareRegisters = compare.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register
+                && operand.Direction is Aarch64OperandDirection.Input or Aarch64OperandDirection.InputOutput
+                && operand.Register is { } register
+                && register.Class == Aarch64RegisterClass.General
+                && register.Role == Aarch64RegisterRole.None)
+            .Select(operand => operand.Register!.Value)
+            .ToArray();
+        var compareImmediate = compare.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Immediate)
+            .Select(operand => operand.Immediate)
+            .ToArray();
+        if (compareZeroDestinations.Length != 1
+            || compareZeroDestinations[0].Width != indexRegister.Width
+            || compareWritesIndex
+            || compareRegisters.Length != 1
+            || compareRegisters[0].Index != indexRegister.Index
+            || compareRegisters[0].Width != indexRegister.Width
+            || compareImmediate.Length != 1
+            || compareImmediate[0] is not >= 0 or > 65535)
+        {
+            return false;
+        }
+
+        upperBound = checked((int)compareImmediate[0]!.Value);
+        return true;
+    }
+
+    private static bool TryGetConditionCode(Aarch64Instruction conditional, out int conditionCode)
+    {
+        var conditions = conditional.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Immediate)
+            .Select(operand => operand.Immediate)
+            .ToArray();
+        if (conditions.Length != 1 || conditions[0] is not { } condition)
+        {
+            conditionCode = default;
+            return false;
+        }
+
+        conditionCode = checked((int)condition);
+        return true;
+    }
+
+    private static bool IsStraightLineRange(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int startIndex,
+        int endIndex)
+    {
+        for (var index = startIndex; index < endIndex; index++)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null
+                || instruction.ControlFlow != Aarch64ControlFlowKind.None)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryFindOutOfRangeContinuation(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int startIndex,
+        int loadIndex,
+        ulong functionStart,
+        ulong functionEnd,
+        out ulong defaultTarget)
+    {
+        defaultTarget = default;
+        var maximumInstructions = Math.Min(loadIndex, startIndex + MaximumSafeDefaultInstructions);
+        for (var index = startIndex; index < maximumInstructions; index++)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null || instructions[index].Address == instructions[loadIndex].Address)
+            {
+                return false;
+            }
+
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.None
+                || instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+            {
+                continue;
+            }
+
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectBranch
+                && instruction.DirectTarget is { } target
+                && target >= functionStart
+                && target < functionEnd)
+            {
+                defaultTarget = target;
+                return true;
+            }
+
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.Return)
+            {
+                defaultTarget = instruction.Address;
+                return true;
+            }
+
+            return false;
+        }
+
+        return false;
+    }
+
+    private static bool HasUnexpectedJumpTableEntry(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int guardBranchIndex,
+        int indexedLoadIndex,
+        int allowedGuardBranchIndex)
+    {
+        var startAddress = instructions[guardBranchIndex].Address;
+        var endAddress = instructions[indexedLoadIndex].Address;
+        for (var index = 0; index < instructions.Count; index++)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction?.DirectTarget is not { } target
+                || target <= startAddress
+                || target > endAddress
+                || index == allowedGuardBranchIndex && target >= startAddress && target <= endAddress)
+            {
+                continue;
+            }
+
+            if (instruction.ControlFlow is Aarch64ControlFlowKind.DirectBranch or Aarch64ControlFlowKind.ConditionalBranch)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool CanReachOnlyAfterRechecking(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        Dictionary<ulong, int> instructionIndices,
+        ulong startAddress,
+        ulong indexedLoadAddress,
+        ulong compareAddress,
+        ulong conditionalAddress,
+        ulong functionStart,
+        ulong functionEnd)
+    {
+        var pending = new Queue<ulong>();
+        var visited = new HashSet<ulong>();
+        pending.Enqueue(startAddress);
+        while (pending.Count > 0)
+        {
+            var address = pending.Dequeue();
+            if (address == indexedLoadAddress)
+            {
+                return false;
+            }
+
+            if (address == compareAddress || address == conditionalAddress || !visited.Add(address))
+            {
+                continue;
+            }
+
+            if (!instructionIndices.TryGetValue(address, out var index)
+                || instructions[index].Decode.Instruction is not { } instruction)
+            {
+                return false;
+            }
+
+            var next = address <= ulong.MaxValue - InstructionSize
+                ? address + InstructionSize
+                : ulong.MaxValue;
+            switch (instruction.ControlFlow)
+            {
+                case Aarch64ControlFlowKind.None:
+                case Aarch64ControlFlowKind.DirectCall:
+                    if (next < functionEnd)
+                    {
+                        pending.Enqueue(next);
+                    }
+                    break;
+                case Aarch64ControlFlowKind.IndirectBranch when
+                    string.Equals(instruction.Mnemonic, "blr", StringComparison.OrdinalIgnoreCase):
+                    // BLR transfers to a call target and resumes at the next
+                    // selected instruction if it returns. Its target does not
+                    // create a local branch edge to the table load.
+                    if (next < functionEnd)
+                    {
+                        pending.Enqueue(next);
+                    }
+                    break;
+                case Aarch64ControlFlowKind.ConditionalBranch:
+                    if (instruction.DirectTarget is not { } branchTarget)
+                    {
+                        return false;
+                    }
+
+                    pending.Enqueue(branchTarget);
+                    if (next < functionEnd)
+                    {
+                        pending.Enqueue(next);
+                    }
+                    break;
+                case Aarch64ControlFlowKind.DirectBranch:
+                    if (instruction.DirectTarget is { } directTarget
+                        && directTarget >= functionStart
+                        && directTarget < functionEnd)
+                    {
+                        pending.Enqueue(directTarget);
+                    }
+                    break;
+                case Aarch64ControlFlowKind.Return:
+                    break;
+                case Aarch64ControlFlowKind.IndirectBranch:
+                    return false;
+                default:
+                    return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool TryGetBoundedUnsignedSwitch(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int dispatchStart,
@@ -1826,6 +2231,454 @@ public static class Aarch64JumpTableResolver
         indexRegister = index;
         return true;
     }
+
+    private static bool TryGetRelativeTargetAdd(
+        Aarch64Instruction instruction,
+        out Aarch64RegisterView targetBaseRegister,
+        out Aarch64RegisterView displacementRegister,
+        out int entryWidth,
+        out int scale)
+    {
+        targetBaseRegister = default;
+        displacementRegister = default;
+        entryWidth = 0;
+        scale = 0;
+        if (TryGetRegisterAdd(instruction, out targetBaseRegister, out displacementRegister))
+        {
+            entryWidth = sizeof(int);
+            scale = 1;
+            return targetBaseRegister.Width == 64 && displacementRegister.Width == 64;
+        }
+
+        if (!string.Equals(instruction.Mnemonic, "add", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var inputs = instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register
+                && operand.Direction is Aarch64OperandDirection.Input or Aarch64OperandDirection.InputOutput
+                && operand.Register is { Class: Aarch64RegisterClass.General, Role: Aarch64RegisterRole.None })
+            .ToArray();
+        var outputs = instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register
+                && operand.Direction is Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput
+                && operand.Register is { Class: Aarch64RegisterClass.General, Role: Aarch64RegisterRole.None })
+            .ToArray();
+        if (inputs.Length != 2
+            || outputs.Length != 1
+            || outputs[0].Register is not { Width: 64 } output
+            || inputs[0].Register is not { Width: 64 } targetBase
+            || inputs[1].Register is not { Width: 32 } displacement
+            || !HasIdentityRegisterModifier(inputs[0])
+            || inputs[1].RegisterModifierKind != "Sxth"
+            || inputs[1].RegisterModifierAmount != 2
+            || instruction.Operands.Any(operand => operand.RegisterModifierKind is not null
+                && !ReferenceEquals(operand, inputs[1])
+                && !HasIdentityRegisterModifier(operand)))
+        {
+            return false;
+        }
+
+        targetBaseRegister = targetBase;
+        displacementRegister = displacement;
+        entryWidth = sizeof(short);
+        scale = 4;
+        return true;
+    }
+
+    private static bool TryGetIndexedJumpTableLoad(
+        Aarch64Instruction instruction,
+        int expectedEntryWidth,
+        out Aarch64RegisterView baseRegister,
+        out Aarch64RegisterView indexRegister)
+    {
+        baseRegister = default;
+        indexRegister = default;
+        var memory = instruction.Operands
+            .Select(operand => operand.Memory)
+            .FirstOrDefault(candidate => candidate is not null && candidate.Index is not null);
+        var expectedShift = expectedEntryWidth switch
+        {
+            sizeof(short) => 1,
+            sizeof(int) => 2,
+            _ => -1,
+        };
+        if (memory?.Index is not { } index
+            || memory.AccessSize != expectedEntryWidth
+            || memory.AccessSize is not (sizeof(short) or sizeof(int))
+            || !string.Equals(memory.AddressingMode, "RegisterOffset", StringComparison.Ordinal)
+            || !string.Equals(memory.IndexModifierKind, "Uxtw", StringComparison.Ordinal)
+            || memory.IndexModifierAmount != expectedShift
+            || memory.Offset != 0
+            || memory.WritesBack
+            || memory.Base.Width != 64
+            || index.Width != 32)
+        {
+            return false;
+        }
+
+        baseRegister = memory.Base;
+        indexRegister = index;
+        return true;
+    }
+
+    private static bool TryResolveJumpTableAddress(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int loadIndex,
+        Aarch64RegisterView tableBaseRegister,
+        int compareIndex,
+        out ulong tableAddress,
+        out IReadOnlyList<Aarch64JumpTableReferenceProducer> referenceProducers,
+        out IReadOnlyList<int> producerIndices,
+        out string failure)
+    {
+        tableAddress = default;
+        referenceProducers = Array.Empty<Aarch64JumpTableReferenceProducer>();
+        producerIndices = Array.Empty<int>();
+        failure = "The indexed-load base is not derived from one exact selected ADRP/ADD table reference.";
+        if (!TryFindPreviousRegisterWrite(instructions, loadIndex, tableBaseRegister, out var lastWriteIndex))
+        {
+            return false;
+        }
+
+        if (TryResolveAdrpAddAddress(
+                instructions,
+                lastWriteIndex,
+                tableBaseRegister,
+                out tableAddress,
+                out var adrpIndex,
+                out var addIndex))
+        {
+            referenceProducers = CreateTableReferenceProducers(instructions, adrpIndex, addIndex);
+            producerIndices = new[] { adrpIndex, addIndex };
+            failure = string.Empty;
+            return true;
+        }
+
+        var baseLoad = instructions[lastWriteIndex].Decode.Instruction;
+        if (baseLoad is null
+            || !string.Equals(baseLoad.Mnemonic, "ldr", StringComparison.OrdinalIgnoreCase)
+            || !TryGetOutputRegister(baseLoad, out var loadedBaseRegister)
+            || loadedBaseRegister != tableBaseRegister
+            || !TryGetStackSlot(baseLoad, out var loadStackOffset))
+        {
+            return TryResolvePriorAdrpAddTableBase(
+                instructions,
+                loadIndex,
+                compareIndex,
+                tableBaseRegister,
+                out tableAddress,
+                out referenceProducers,
+                out producerIndices,
+                out failure);
+        }
+
+        var storeIndex = -1;
+        var storedValueRegister = default(Aarch64RegisterView);
+        for (var index = lastWriteIndex - 1; index >= 0; index--)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null)
+            {
+                return false;
+            }
+
+            if (!TryGetStackSlot(instruction, out var slotOffset) || slotOffset != loadStackOffset)
+            {
+                continue;
+            }
+
+            if (!string.Equals(instruction.Mnemonic, "str", StringComparison.OrdinalIgnoreCase)
+                || !TryGetInputRegister(instruction, out storedValueRegister)
+                || storedValueRegister.Width != 64)
+            {
+                return false;
+            }
+
+            storeIndex = index;
+            break;
+        }
+
+        if (storeIndex < 0
+            || !TryFindPreviousRegisterWrite(
+                instructions,
+                storeIndex,
+                storedValueRegister,
+                out var storedBaseAddIndex)
+            || !TryResolveAdrpAddAddress(
+                instructions,
+                storedBaseAddIndex,
+                storedValueRegister,
+                out tableAddress,
+                out adrpIndex,
+                out addIndex))
+        {
+            return TryResolvePriorAdrpAddTableBase(
+                instructions,
+                loadIndex,
+                compareIndex,
+                tableBaseRegister,
+                out tableAddress,
+                out referenceProducers,
+                out producerIndices,
+                out failure);
+        }
+
+        for (var index = storeIndex + 1; index < lastWriteIndex; index++)
+        {
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null
+                || TryGetStackSlot(instruction, out var slotOffset) && slotOffset == loadStackOffset
+                || WritesRegister(instruction, new Aarch64RegisterView(
+                    Aarch64RegisterClass.General,
+                    31,
+                    64,
+                    Aarch64RegisterRole.StackPointer)))
+            {
+                return TryResolvePriorAdrpAddTableBase(
+                    instructions,
+                    loadIndex,
+                    compareIndex,
+                    tableBaseRegister,
+                    out tableAddress,
+                    out referenceProducers,
+                    out producerIndices,
+                    out failure);
+            }
+        }
+
+        referenceProducers = CreateTableReferenceProducers(instructions, adrpIndex, addIndex);
+        producerIndices = new[] { adrpIndex, addIndex, storeIndex, lastWriteIndex };
+        failure = string.Empty;
+        return true;
+    }
+
+    private static bool TryResolvePriorAdrpAddTableBase(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int loadIndex,
+        int compareIndex,
+        Aarch64RegisterView tableBaseRegister,
+        out ulong tableAddress,
+        out IReadOnlyList<Aarch64JumpTableReferenceProducer> referenceProducers,
+        out IReadOnlyList<int> producerIndices,
+        out string failure)
+    {
+        tableAddress = default;
+        referenceProducers = Array.Empty<Aarch64JumpTableReferenceProducer>();
+        producerIndices = Array.Empty<int>();
+        failure = "The indexed-load base is not preserved from one exact selected ADRP/ADD producer on the guarded path.";
+        var conditional = instructions[compareIndex + 1].Decode.Instruction;
+        if (conditional is null || !TryGetConditionCode(conditional, out var conditionCode))
+        {
+            return false;
+        }
+
+        var latestCandidateAdd = conditionCode == 9 ? compareIndex : loadIndex;
+        for (var addIndex = latestCandidateAdd - 1; addIndex >= 0; addIndex--)
+        {
+            var add = instructions[addIndex].Decode.Instruction;
+            if (add is null
+                || !TryGetOutputRegister(add, out var outputRegister)
+                || outputRegister != tableBaseRegister
+                || !TryGetImmediateAdd(add, tableBaseRegister, out _)
+                || !TryResolveAdrpAddAddress(
+                    instructions,
+                    addIndex,
+                    tableBaseRegister,
+                    out var candidateAddress,
+                    out var adrpIndex,
+                    out _))
+            {
+                continue;
+            }
+
+            var producerAfterGuard = addIndex > compareIndex + 1;
+            if (conditionCode == 9 && addIndex >= compareIndex)
+            {
+                // B.LS reaches the indexed load directly, so a producer in its
+                // out-of-range fallthrough is not available on the in-range edge.
+                continue;
+            }
+
+            var registerChangedBeforeCheck = !producerAfterGuard
+                && HasRegisterWriteInRange(
+                    instructions,
+                    addIndex + 1,
+                    compareIndex + 1,
+                    tableBaseRegister);
+            var registerChangedOnSuccess = producerAfterGuard
+                ? HasRegisterWriteInRange(instructions, addIndex + 1, loadIndex, tableBaseRegister)
+                : conditionCode == 8
+                    && HasRegisterWriteInRange(
+                        instructions,
+                        compareIndex + 2,
+                        loadIndex,
+                        tableBaseRegister);
+            if (registerChangedBeforeCheck || registerChangedOnSuccess)
+            {
+                continue;
+            }
+
+            tableAddress = candidateAddress;
+            referenceProducers = CreateTableReferenceProducers(instructions, adrpIndex, addIndex);
+            producerIndices = new[] { adrpIndex, addIndex };
+            failure = string.Empty;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool HasRegisterWriteInRange(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int startIndex,
+        int endIndex,
+        Aarch64RegisterView register)
+    {
+        for (var index = startIndex; index < endIndex; index++)
+        {
+            if (instructions[index].Decode.Instruction is not { } instruction
+                || WritesRegister(instruction, register))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryResolveAdrpAddAddress(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int addIndex,
+        Aarch64RegisterView register,
+        out ulong address,
+        out int adrpIndex,
+        out int resolvedAddIndex)
+    {
+        address = default;
+        adrpIndex = -1;
+        resolvedAddIndex = -1;
+        if (addIndex < 1
+            || !TryGetImmediateAdd(instructions[addIndex].Decode.Instruction!, register, out var low12)
+            || low12 > 0xFFF
+            || !TryFindPreviousRegisterWrite(instructions, addIndex, register, out adrpIndex))
+        {
+            return false;
+        }
+
+        var adrp = instructions[adrpIndex].Decode.Instruction;
+        if (adrp is null
+            || !string.Equals(adrp.Mnemonic, "adrp", StringComparison.OrdinalIgnoreCase)
+            || !TryGetOutputRegister(adrp, out var pageRegister)
+            || pageRegister != register
+            || !TryGetDirectTarget(adrp, out var pageAddress)
+            || (pageAddress.Value & 0xFFFUL) != 0
+            || pageAddress.Value > ulong.MaxValue - low12)
+        {
+            return false;
+        }
+
+        address = pageAddress.Value + low12;
+        resolvedAddIndex = addIndex;
+        return true;
+    }
+
+    private static Aarch64JumpTableReferenceProducer[] CreateTableReferenceProducers(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int adrpIndex,
+        int addIndex) =>
+        new[]
+        {
+            new Aarch64JumpTableReferenceProducer(
+                instructions[adrpIndex].Address,
+                Aarch64JumpTableReferenceKind.AdrpPage),
+            new Aarch64JumpTableReferenceProducer(
+                instructions[addIndex].Address,
+                Aarch64JumpTableReferenceKind.AddLow12),
+        };
+
+    private static bool TryGetStackSlot(Aarch64Instruction instruction, out long offset)
+    {
+        offset = default;
+        var stackMemory = instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Memory && operand.Memory is not null)
+            .Select(operand => operand.Memory!)
+            .Where(memory => memory.Base.Class == Aarch64RegisterClass.General
+                && memory.Base.Role == Aarch64RegisterRole.StackPointer
+                && memory.Index is null
+                && memory.AccessSize == sizeof(ulong)
+                && !memory.WritesBack)
+            .Take(2)
+            .ToArray();
+        if (stackMemory.Length != 1 || stackMemory[0].Offset < 0)
+        {
+            return false;
+        }
+
+        offset = stackMemory[0].Offset;
+        return true;
+    }
+
+    private static bool TryFindPreviousRegisterWrite(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int beforeIndex,
+        Aarch64RegisterView register,
+        out int writeIndex)
+    {
+        writeIndex = -1;
+        for (var index = beforeIndex - 1; index >= 0; index--)
+        {
+            if (instructions[index].Decode.Instruction is not { } instruction)
+            {
+                writeIndex = index;
+                return false;
+            }
+
+            if (!WritesRegister(instruction, register))
+            {
+                continue;
+            }
+
+            writeIndex = index;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool WritesRegister(Aarch64Instruction instruction, Aarch64RegisterView register)
+    {
+        foreach (var operand in instruction.Operands)
+        {
+            if (operand.Direction is not (Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput))
+            {
+                continue;
+            }
+
+            if (operand.Kind == Aarch64OperandKind.Register
+                && operand.Register is { } output
+                && SameArchitecturalRegister(output, register))
+            {
+                return true;
+            }
+
+            if (operand.Kind is Aarch64OperandKind.RegisterPair or Aarch64OperandKind.RegisterList
+                && operand.Registers.Any(output => SameArchitecturalRegister(output, register)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool SameArchitecturalRegister(Aarch64RegisterView left, Aarch64RegisterView right) =>
+        left.Class == right.Class
+        && left.Index == right.Index
+        && left.Role == right.Role
+        && (left.Role != Aarch64RegisterRole.None || left.Width == 32 || left.Width == 64)
+        && (right.Role != Aarch64RegisterRole.None || right.Width == 32 || right.Width == 64);
 
     private static bool TryGetInputRegister(
         Aarch64Instruction instruction,

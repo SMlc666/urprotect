@@ -1155,12 +1155,14 @@ internal static partial class ElfFixture
     public static byte[] RelativeJumpTableFunctionPie(
         bool malformedTableEntry = false,
         bool clobberCheckedIndexWithTableBase = false,
-        bool outOfExecutableLoadRangeTableEntry = false)
+        bool outOfExecutableLoadRangeTableEntry = false,
+        bool useSignedHalfwordScaledTable = false,
+        bool useGuardedBranchToHalfwordTable = false)
     {
         var bytes = ExactIndirectBranchFunctionPie();
         const int codeOffset = 0x200;
-        const int codeSize = 0x48;
-        const int tableOffset = codeOffset + codeSize;
+        var codeSize = useGuardedBranchToHalfwordTable ? 0x4C : 0x48;
+        var tableOffset = codeOffset + codeSize;
         const int sectionHeaderStart = 0x300;
         const int symbolTableOffset = 0x500;
 
@@ -1171,39 +1173,66 @@ internal static partial class ElfFixture
             ElfConstants.PfR | ElfConstants.PfX,
             codeOffset,
             0x1200,
-            0x58,
-            0x58,
+            checked((ulong)codeSize + (ulong)(useSignedHalfwordScaledTable ? 4 * sizeof(short) : 4 * sizeof(int))),
+            checked((ulong)codeSize + (ulong)(useSignedHalfwordScaledTable ? 4 * sizeof(short) : 4 * sizeof(int))),
             0x1000);
         WriteUInt64(
             bytes.AsSpan(),
             sectionHeaderStart + (4 * ElfConstants.SectionHeaderSize64) + 32,
-            codeSize);
+            checked((ulong)codeSize));
         WriteUInt64(
             bytes.AsSpan(),
             symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16,
-            codeSize);
+            checked((ulong)codeSize));
 
-        var words = new uint[]
-        {
-            0x71000C1F, // CMP W0, #3
-            0x540001E8, // B.HI default
-            0x90000001, // ADRP X1, table page
-            0x91092021, // ADD X1, X1, #0x248
-            0xB8A05822, // LDRSW X2, [X1, W0, UXTW #2]
-            0x10000063, // ADR X3, case0
-            0x8B020061, // ADD X1, X3, X2
-            0xD61F0020, // BR X1
-            0x52800220, // case0: MOV W0, #17
-            0xD65F03C0, // RET
-            0x52800CE0, // case1: MOV W0, #103
-            0xD65F03C0, // RET
-            0x128000C0, // case2: MOV W0, #-7
-            0xD65F03C0, // RET
-            0x52800B60, // case3: MOV W0, #91
-            0xD65F03C0, // RET
-            0x12800000, // default: MOV W0, #-1
-            0xD65F03C0, // RET
-        };
+        var words = useGuardedBranchToHalfwordTable
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91093021, // ADD X1, X1, #0x24C
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x1400000D, // B default for out-of-range index
+                0x78605822, // LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x52800220, // case0: MOV W0, #17
+                0xD65F03C0, // RET
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // RET
+            }
+            : new uint[]
+            {
+                0x71000C1F, // CMP W0, #3
+                0x540001E8, // B.HI default
+                0x90000001, // ADRP X1, table page
+                0x91092021, // ADD X1, X1, #0x248
+                useSignedHalfwordScaledTable
+                    ? 0x78605822 // LDRH W2, [X1, W0, UXTW #1]
+                    : 0xB8A05822, // LDRSW X2, [X1, W0, UXTW #2]
+                0x10000063, // ADR X3, case0
+                useSignedHalfwordScaledTable
+                    ? 0x8B22A861 // ADD X1, X3, W2, SXTH #2
+                    : 0x8B020061, // ADD X1, X3, X2
+                0xD61F0020, // BR X1
+                0x52800220, // case0: MOV W0, #17
+                0xD65F03C0, // RET
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // RET
+            };
         if (clobberCheckedIndexWithTableBase)
         {
             // GNU-as equivalents: ADRP X0, table page; ADD X0, X0, #0x248;
@@ -1228,10 +1257,24 @@ internal static partial class ElfFixture
             ? new[] { 40u, 8u, 16u, 24u }
             : outOfExecutableLoadRangeTableEntry
                 ? new[] { 0x7FFFFFE0u, 8u, 16u, 24u }
-                : new[] { 0u, 8u, 16u, 24u };
-        for (var index = 0; index < entries.Length; index++)
+                : useSignedHalfwordScaledTable
+                    ? new[] { 0u, 2u, 4u, 6u }
+                    : new[] { 0u, 8u, 16u, 24u };
+        if (useSignedHalfwordScaledTable)
         {
-            WriteUInt32(bytes.AsSpan(), tableOffset + (index * sizeof(uint)), entries[index]);
+            for (var index = 0; index < entries.Length; index++)
+            {
+                BinaryPrimitives.WriteInt16LittleEndian(
+                    bytes.AsSpan(tableOffset + (index * sizeof(short)), sizeof(short)),
+                    unchecked((short)entries[index]));
+            }
+        }
+        else
+        {
+            for (var index = 0; index < entries.Length; index++)
+            {
+                WriteUInt32(bytes.AsSpan(), tableOffset + (index * sizeof(uint)), entries[index]);
+            }
         }
 
         return bytes;
