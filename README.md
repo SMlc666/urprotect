@@ -729,14 +729,24 @@ signed-16 table entry targets B.LS and the post-load target ADD overwrites the
 checked index; both analysis and workflow reject it before candidate
 publication. Fresh locked Release CLI replays after this fix reject all three
 rows and publish no candidate. Apache2 locally reports
-`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 (a call or
-alternate register/stack write can invalidate the producer), while its hosted
-projection is `Unknown` / `ProducerOutcomeUnavailable` with no offset. Neovim
-is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460 both
-locally and hosted. Nginx is `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at 153,140 both locally and hosted. Run
-`48424666886` predates commit `0935d00`; hosted confirmation of this guard-proof
-change awaits CI for the new code head. Nightly and release remain open.
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 because a
+resolved dispatch destination can reach the indexed load without a fresh
+bounds guard; its hosted projection is `Unknown` / `ProducerOutcomeUnavailable`
+with no offset. Neovim is `CandidateNeedsValidation` / `IndirectTargetUnresolved`
+at 554,460 both locally and hosted. Nginx is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 both locally and hosted; the current local
+guard walk also rejects a resolved destination that can reach the indexed load
+without a fresh bounds guard.
+
+Hosted run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256)
+evaluated code/PR head `927bf35`. Its real-sample matrix and CI quality gate
+passed, and managed tests passed after the FIFO-flake rerun; the director-verified
+rerun result is 845/845. This confirms the guard-proof change in `0935d00` on
+that code head. The **14 positives / 20 rejections** above remain attributed to
+run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code head `a424d30`. The later call-target modeling in `26ea809` is not
+included in run `48439680256`; it needs its own matrix run after push. Nightly
+and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
