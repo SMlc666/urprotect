@@ -55,6 +55,10 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("non-monotonic-pcs")]
     [InlineData("function-data-out-of-range")]
     [InlineData("name-out-of-range")]
+    [InlineData("quantum-one")]
+    [InlineData("unaligned-text-start")]
+    [InlineData("unaligned-entry")]
+    [InlineData("unaligned-range-end")]
     [InlineData("unsupported-magic")]
     [Trait("Category", "Protect")]
     public void GoPclntabOwnerRejectsMalformedMetadata(string mutation)
@@ -70,6 +74,19 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
                 break;
             case "name-out-of-range":
                 WriteUInt32(bytes, 0x80 + 96 + 20 + 4, uint.MaxValue);
+                break;
+            case "quantum-one":
+                bytes[0x86] = 1;
+                break;
+            case "unaligned-text-start":
+                WriteUInt64(bytes, 0x80 + 24, 0x1201);
+                break;
+            case "unaligned-entry":
+                WriteUInt32(bytes, 0x80 + 96 + 8, 9);
+                WriteUInt32(bytes, 0x80 + 96 + 36, 9);
+                break;
+            case "unaligned-range-end":
+                WriteUInt32(bytes, 0x80 + 96 + 16, 15);
                 break;
             case "unsupported-magic":
                 WriteUInt32(bytes, 0x80, 0xFFFFFFF1);
@@ -135,7 +152,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var bytes = new byte[0x210];
         Encoding.ASCII.GetBytes("\0.gopclntab\0.text\0").CopyTo(bytes.AsSpan(0x40));
         WriteUInt32(bytes, 0x80, 0xFFFFFFF0);
-        bytes[0x86] = 1;
+        bytes[0x86] = 4;
         bytes[0x87] = 8;
         WriteUInt64(bytes, 0x88, 2);
         WriteUInt64(bytes, 0x90, 0);

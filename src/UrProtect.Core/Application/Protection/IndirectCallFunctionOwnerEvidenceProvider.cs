@@ -64,6 +64,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         if (TryGetGoTable(file, out var parsedGoTable)
             && parsedGoTable.TryResolve(targetAddress, out var goOwner)
             && goOwner is not null
+            && goOwner.FunctionAddress % sizeof(uint) == 0
+            && goOwner.FunctionSize % sizeof(uint) == 0
             && IsExactExecutableRange(file, goOwner.FunctionAddress, goOwner.FunctionSize, out _))
         {
             candidates.Add((
@@ -381,6 +383,8 @@ internal sealed class GoPclntabFunctionTable
         var section = pclnSections[0];
         if ((section.Flags & ElfConstants.ShfAlloc) == 0
             || (section.Flags & ElfConstants.ShfExecInstr) != 0
+            || section.Address % sizeof(uint) != 0
+            || section.Offset % sizeof(uint) != 0
             || section.Size < 72
             || section.Size > maximumBytes
             || !ContainsFileRange(file.Bytes.Length, section.Offset, section.Size)
@@ -400,11 +404,12 @@ internal sealed class GoPclntabFunctionTable
             || !reader.TryReadByte(baseOffset + 7, out var pointerSize)
             || pad1 != 0
             || pad2 != 0
-            || quantum is not (1 or 2 or 4)
+            || quantum != sizeof(uint)
             || pointerSize != sizeof(ulong)
             || !reader.TryReadUInt64(baseOffset + 8, out var functionCountRaw)
             || !reader.TryReadUInt64(baseOffset + 16, out var fileCountRaw)
             || !reader.TryReadUInt64(baseOffset + 24, out var textStart)
+            || textStart % sizeof(uint) != 0
             || functionCountRaw == 0
             || functionCountRaw > maximumFunctions
             || fileCountRaw > maximumFunctions)
@@ -459,6 +464,8 @@ internal sealed class GoPclntabFunctionTable
             if (!reader.TryReadUInt32(baseOffset + entryOffset, out var pcOffset)
                 || !reader.TryReadUInt32(baseOffset + entryOffset + sizeof(uint), out var functionDataOffset)
                 || !reader.TryReadUInt32(baseOffset + nextEntryOffset, out var nextPcOffset)
+                || pcOffset % sizeof(uint) != 0
+                || nextPcOffset % sizeof(uint) != 0
                 || index > 0 && pcOffset <= priorPcOffset
                 || nextPcOffset <= pcOffset
                 || functionDataOffset < functionTableLength
@@ -480,6 +487,8 @@ internal sealed class GoPclntabFunctionTable
             var functionEnd = textStart + nextPcOffset;
             if (functionAddress < textStart
                 || functionEnd < functionAddress
+                || functionAddress % sizeof(uint) != 0
+                || functionEnd % sizeof(uint) != 0
                 || index > 0 && functionAddress < priorEnd)
             {
                 return null;
@@ -496,7 +505,8 @@ internal sealed class GoPclntabFunctionTable
         if (!reader.TryReadUInt32(
                 baseOffset + functionTableOffset + checked((ulong)functionCount * 2 * sizeof(uint)),
                 out var finalPcOffset)
-            || finalPcOffset <= priorPcOffset)
+            || finalPcOffset <= priorPcOffset
+            || finalPcOffset % sizeof(uint) != 0)
         {
             return null;
         }
