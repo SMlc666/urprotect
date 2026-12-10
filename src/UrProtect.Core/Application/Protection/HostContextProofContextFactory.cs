@@ -8,6 +8,8 @@ namespace UrProtect.Core.Application.Protection;
 /// <summary>
 /// Projects the canonical HostContext ABI into the semantic proof context only
 /// after the profile's exact dynamic entry symbol and executable extent validate.
+/// It attaches closed-entry evidence only when the bounded full-image inventory
+/// can independently exclude unmodeled direct or unwind entries.
 /// </summary>
 public static class HostContextProofContextFactory
 {
@@ -52,6 +54,7 @@ public static class HostContextProofContextFactory
         }
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span)).ToLowerInvariant();
+        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(file, entry);
         return new Aarch64HostContextProofContext(
             entry,
             sourceSha256,
@@ -64,6 +67,7 @@ public static class HostContextProofContextFactory
             HostContextContract.EmitDiagnosticCallbackOffset,
             HostContextContract.CreateImageThreadCallbackOffset,
             HostContextContract.JoinImageThreadCallbackOffset,
-            (ulong)HostContextCapability.ThreadLifetime);
+            (ulong)HostContextCapability.ThreadLifetime,
+            closedEntryEvidence);
     }
 }

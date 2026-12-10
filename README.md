@@ -796,10 +796,14 @@ The review fixes require RELRO coverage before treating a RELATIVE pointer slot
 as immutable (Git's slot `0x3a13f0` is outside the locked ELF's RELRO range),
 discard address provenance after W-register arithmetic, invalidate X19–X29
 across Go or unknown-ABI calls, and require source-digest-bound closed-entry
-evidence covering direct-control-flow and exception/unwind entries. No current
-production provider can establish that exhaustive inventory from the available
-symbol/FDE and relocation records, so the proof now fails closed. Go pclntab
-parsing also requires ARM64 quantum 4 and aligned text, entries, and ranges.
+evidence covering direct-control-flow and exception/unwind entries. Symbol/FDE
+and relocation records alone do not establish that inventory, so the six BLR
+rows below still fail closed. The HostContext entry profile now has a narrowly
+scoped inventory path: it scans the bounded executable sections and accepts
+only images with no unmodeled direct-entry edges, unbounded external indirect
+transfers, or unenumerated exception/unwind landing-pad transfers. A HostContext entry symbol or FDE by itself
+is not sufficient. Go pclntab parsing also requires ARM64 quantum 4 and aligned
+text, entries, and ranges.
 
 Fresh Release CLI replays now reject all six locked rows before candidate
 publication with `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the
@@ -808,7 +812,8 @@ selected BLR: `aria2` 4,740; `cpio` 92,644; `gnu-tar` 262,292; `git` 2,599,656;
 closed-entry inventory for each row; Git's RELATIVE slot additionally fails
 the new RELRO requirement. These are unresolved engineering debt, not
 impossibility findings or validated positives. `child.general-ownership`
-remains open, and no full-code scan was added.
+remains open. The HostContext-specific bounded scan does not enumerate jump-table
+owners or change those six row outcomes.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

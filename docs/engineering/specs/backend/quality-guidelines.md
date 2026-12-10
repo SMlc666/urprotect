@@ -228,6 +228,20 @@ tests plus the relevant malformed-input path:
   that forge owner, relocation, GOT, instruction-link, diagnostic, or stage
   facts. This negative establishes fail-closed behavior only and does not claim
   external-table support or widen indirect-call admission.
+- Generic BLR target provenance requires source-digest-bound closed-entry
+  evidence covering incoming direct-control-flow and exception/unwind landing
+  pad transfers; symbol extents, FDE ownership, and relocation records alone do
+  not prove this inventory. The HostContext profile may attach evidence only
+  through `HostContextProofContextFactory` for its exact dynamic entry after a
+  bounded whole-image scan (source at most 16 MiB, executable sections at most
+  1 MiB total). Every executable section must be aligned and file-backed, every
+  instruction must decode, relocated control-flow sites and external indirect
+  transfers fail closed, and direct edges into the selected extent interior
+  are rejected. If unwind metadata exists, it must parse with only empty or
+  `zR` CIE augmentation, no FDE augmentation payload, no LSDA/ARM landing-pad
+  sections, and one exact selected-function FDE. An entry symbol or FDE alone
+  never satisfies the gate. This HostContext inventory does not enumerate
+  jump-table owners or establish general BLR support.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

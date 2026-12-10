@@ -94,6 +94,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 selectedFunction,
                 functionStart,
                 functionEnd,
+                proofContext,
                 functionOwnerEvidenceProvider))
         {
             const string closedEntryFailure = "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.";
@@ -231,8 +232,22 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFunctionSymbol selectedFunction,
         ulong functionStart,
         ulong functionEnd,
+        Aarch64HostContextProofContext? proofContext,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
     {
+        // HostContext facts do not waive the entry inventory. The application
+        // factory may attach a source-bound inventory for the exact entry only
+        // after scanning the bounded executable image and validating unwind data.
+        if (proofContext?.TryGetClosedEntryEvidence(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                out _) == true)
+        {
+            return true;
+        }
+
         if (functionOwnerEvidenceProvider is null
             || !functionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
                 file,

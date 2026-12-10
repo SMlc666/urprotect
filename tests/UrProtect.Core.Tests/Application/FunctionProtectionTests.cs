@@ -1824,7 +1824,7 @@ public sealed partial class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void HostContextEntryCallbackStillRequiresClosedEntryEvidenceBeforePublication()
+    public void HostContextEntryCallbackPublishesWithVerifiedClosedEntryInventory()
     {
         using var temporary = new TemporaryDirectory();
         var sourcePath = temporary.Path("input.elf");
@@ -1838,7 +1838,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
         var proofContext = CreateHostContextProofContext(parse.File!);
-        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, entry, proofContext);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, entry, proofContext);
 
         var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
             sourcePath,
@@ -1863,14 +1863,11 @@ public sealed partial class FunctionProtectionTests
         var callback = Assert.Single(analysis.RuntimeIndirectCallResolutions);
         Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.HostContextCallback, callback.OwnerKind);
         Assert.Equal(HostContextContract.JoinImageThreadCallbackOffset, callback.HostContextFieldOffset);
-        Assert.False(command.IsSuccess);
-        Assert.False(command.Published);
-        Assert.Null(command.Role);
-        Assert.False(File.Exists(artifactPath));
-        Assert.False(File.Exists(rolePath));
-        Assert.Contains(command.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
+        Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
+        Assert.True(command.Published);
+        Assert.NotNull(command.Role);
+        Assert.True(File.Exists(artifactPath));
+        Assert.True(File.Exists(rolePath));
     }
 
     [Theory]

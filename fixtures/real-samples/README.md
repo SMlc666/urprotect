@@ -702,13 +702,17 @@ treated as immutable; discard address provenance after W-register arithmetic;
 invalidate X19–X29 across Go or unknown-ABI calls; require source-digest-bound
 closed-entry evidence covering incoming direct-control-flow and
 exception/unwind transfers; and enforce ARM64 Go pclntab quantum 4 plus aligned
-text, entries, and ranges. The production provider cannot establish an
-exhaustive closed-entry inventory from symbol/FDE and relocation evidence, so
-all six fresh CLI runs fail closed before candidate publication. The Git slot
+text, entries, and ranges. Symbol/FDE and relocation evidence alone cannot
+establish an exhaustive closed-entry inventory, so all six fresh CLI runs fail
+closed before candidate publication. The separate HostContext profile inventory
+path scans bounded executable sections and accepts only a source whose direct
+entries and unwind landing-pad transfers can be exhaustively checked; the
+entry symbol or FDE alone never satisfies the gate. The Git slot
 `0x3a13f0` is outside the RELRO range as a separate reason its old owner proof
 is no longer accepted. These are unresolved blockers, not impossibility
-findings or validated positives. `child.general-ownership` remains open; no
-full-code scan was added.
+findings or validated positives. `child.general-ownership` remains open. The
+HostContext-specific bounded scan does not enumerate jump-table owners or
+change those six row outcomes.
 
 The Release test assembly built with zero warnings/errors and the direct
 focused-method harness passed 34/34 invocations, including RELRO, W arithmetic,

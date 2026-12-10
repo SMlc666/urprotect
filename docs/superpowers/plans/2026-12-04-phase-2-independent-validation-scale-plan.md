@@ -613,6 +613,46 @@ not confirm these workflow fixes; the next hosted run must pass
 `managed-tests` and `protection-and-tls` (including the TLSDESC evidence step)
 while preserving the 14/20 matrix result.
 
+**PR #61 follow-up on CFI and architecture boundaries (run #48621908649 at
+code head `20d3735`; local fixes are awaiting a fresh hosted run).** The managed
+architecture check identified two direct dependencies in
+`SemanticStaticFunctionPointerCallContract`: `UnwindMetadata` and
+`Application.Protection`. The fix is `ea10a88`: the Application-owned
+`GenericRehydrationEngine` now composes the `IAarch64UnwindFdeOwnerEvidenceProvider`
+and `IAarch64IndirectCallFunctionOwnerEvidenceProvider` implementations and
+passes both through the AArch64-owned interfaces. No architecture rule or
+checker was changed. The production architecture check and Release build pass.
+
+The `protection-and-tls` log retains `producer.json` with
+`success=false`, `firstFailureStage=protected-image-producer`, and
+`IndirectTargetUnresolved` at the CFI callback BLR (offset 572): the generic
+closed-entry gate correctly rejected symbol/FDE/relocation evidence without an
+incoming-edge inventory. The checked-in CFI fixture can provide one: local
+AArch64 cross-compilation confirms its selected function is exactly one
+64-byte `.text` extent (`0x20c..0x24c`) with one matching FDE, `zR` CIE
+augmentation, empty FDE augmentation, and no LSDA section. A new bounded
+source-image scanner attaches the inventory only to the exact HostContext
+entry after decoding all executable sections, checking direct-edge targets and
+relocations, rejecting external unbounded indirect transfers, and requiring
+unwind records to exclude landing-pad targets. The context also remains bound
+to the source digest. Unknown or unsupported inventory inputs leave the
+closed-entry proof unavailable and the producer fail-closed. This is not a
+symbol/FDE-only exception and does not make the generic owner provider claim
+closure for the six Slice 8 rows.
+
+Locally, the CFI `protect-image` producer and the following `rehydrate-image`
+command both succeed on the cross-compiled AArch64 fixture with no diagnostics;
+the pre-fix CLI replay exited 4 with the retained closed-entry diagnostic at
+offset 572. The CFI native execution script reports
+`environment-unavailable: CFI requires AArch64` on this x86_64 host, so the
+native unwind/handoff oracle was not run locally. The test assembly builds with
+zero warnings/errors. Focused VSTest cannot connect to the testhost after the
+configured 180-second loopback wait and provides no suite result; an out-of-tree
+direct-method invoker independently ran the two new CFI inventory regressions
+and the updated HostContext producer test (3/3 passed). The next hosted run must
+pass the architecture check and complete the full `protection-and-tls` CFI
+evidence step; hosted CFI confirmation remains pending.
+
 ## Plan End State
 
 The measurement scale is 100 complete per-project report rows: 100 checker-validated reports, 0 silently excluded rows, and 0 rows remaining. This is not a target of 100 successful transformations. The ratified measurement-release gate establishes complete, checker-valid measurement with terminal selected outcomes; it does not itself establish production eligibility. Under the decided policy, automatic production eligibility is based on positive observations, and terminal rejections remain debt unless resolved to validated positives or supported by evidence of fundamental theoretical impossibility. Function-level eligible, attempted, candidate, rejection, validation, and transformation counts are measured from the locked inputs and remain empirical. No numeric minimum for positives or stratum coverage is set by this plan.
