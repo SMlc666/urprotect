@@ -2645,21 +2645,20 @@ public static class Aarch64JumpTableResolver
             .Distinct()
             .ToArray();
 
-        if (!TryGetExternalLinkRegisterStateAtDispatchTargets(
+        if (!TryGetExternalLinkRegisterStateAtFunctionInstructions(
                 graph,
                 instructions,
                 functionStart,
-                dispatchTargetIndices,
-                out var externalLinkRegisterAtDispatchTarget))
+                out var externalLinkRegisterAtInstruction))
         {
-            failure = "A function-entry control-flow route leaves X30 provenance unknown before a resolved dispatch destination.";
+            failure = "X30 provenance cannot be derived from the function-entry control-flow routes.";
             return false;
         }
 
         if (!EveryDispatchRoutePassesFreshBoundsGuard(
                 graph,
                 dispatchTargetIndices,
-                externalLinkRegisterAtDispatchTarget,
+                externalLinkRegisterAtInstruction,
                 instructions,
                 checkedIndexCompareIndex,
                 indexedLoadIndex,
@@ -2692,7 +2691,8 @@ public static class Aarch64JumpTableResolver
                     graph,
                     instructions,
                     producerIndex,
-                    dependentIndex))
+                    dependentIndex,
+                    externalLinkRegisterAtInstruction[producerIndex]))
             {
                 failure = "A call or alternate register/stack write can invalidate the ADRP/ADD table-base producer before the indexed load.";
                 return false;
@@ -2701,7 +2701,7 @@ public static class Aarch64JumpTableResolver
             if (!ProducerDominatesEveryDispatchRouteToDependent(
                     graph,
                     dispatchTargetIndices,
-                    externalLinkRegisterAtDispatchTarget,
+                    externalLinkRegisterAtInstruction,
                     instructions,
                     producerIndex,
                     dependentIndex))
@@ -2865,14 +2865,13 @@ public static class Aarch64JumpTableResolver
         return true;
     }
 
-    private static bool TryGetExternalLinkRegisterStateAtDispatchTargets(
+    private static bool TryGetExternalLinkRegisterStateAtFunctionInstructions(
         JumpTableControlFlowGraph graph,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         ulong functionStart,
-        IReadOnlyList<int> dispatchTargetIndices,
-        out bool[] externalLinkRegisterAtDispatchTarget)
+        out bool[] externalLinkRegisterAtInstruction)
     {
-        externalLinkRegisterAtDispatchTarget = new bool[instructions.Count];
+        externalLinkRegisterAtInstruction = new bool[instructions.Count];
         if (instructions.Count == 0
             || graph.Successors.Length != instructions.Count
             || graph.HasUnresolvedControlFlowEdge.Length != instructions.Count
@@ -2882,23 +2881,12 @@ public static class Aarch64JumpTableResolver
             return false;
         }
 
-        var isDispatchTarget = new bool[instructions.Count];
-        foreach (var dispatchTargetIndex in dispatchTargetIndices)
-        {
-            if (dispatchTargetIndex < 0 || dispatchTargetIndex >= instructions.Count)
-            {
-                return false;
-            }
-
-            isDispatchTarget[dispatchTargetIndex] = true;
-        }
-
         var reachedWithExternalLinkRegister = new bool[instructions.Count];
         var reachedWithClobberedLinkRegister = new bool[instructions.Count];
         var pending = new Stack<(int InstructionIndex, bool ExternalLinkRegister)>();
         pending.Push((entryIndex, true));
         var visited = new HashSet<(int InstructionIndex, bool ExternalLinkRegister)>();
-        var hasUnknownPrefixEdge = false;
+        var hasUnknownEntryRoute = false;
         while (pending.Count > 0)
         {
             var (instructionIndex, externalLinkRegister) = pending.Pop();
@@ -2918,21 +2906,18 @@ public static class Aarch64JumpTableResolver
                     instructionIndex,
                     externalLinkRegister))
             {
-                // An unknown edge or clobbered LR exit may enter any resolved
-                // dispatch destination with arbitrary X30 state.
-                hasUnknownPrefixEdge = true;
+                // An unknown edge or clobbered LR exit prevents proving
+                // external X30 provenance at downstream instructions.
+                hasUnknownEntryRoute = true;
             }
 
-            if (isDispatchTarget[instructionIndex])
+            if (externalLinkRegister)
             {
-                if (externalLinkRegister)
-                {
-                    reachedWithExternalLinkRegister[instructionIndex] = true;
-                }
-                else
-                {
-                    reachedWithClobberedLinkRegister[instructionIndex] = true;
-                }
+                reachedWithExternalLinkRegister[instructionIndex] = true;
+            }
+            else
+            {
+                reachedWithClobberedLinkRegister[instructionIndex] = true;
             }
 
             if (instructions[instructionIndex].Decode.Instruction is not { } instruction)
@@ -2949,13 +2934,8 @@ public static class Aarch64JumpTableResolver
 
         for (var instructionIndex = 0; instructionIndex < instructions.Count; instructionIndex++)
         {
-            if (!isDispatchTarget[instructionIndex])
-            {
-                continue;
-            }
-
-            externalLinkRegisterAtDispatchTarget[instructionIndex] =
-                !hasUnknownPrefixEdge
+            externalLinkRegisterAtInstruction[instructionIndex] =
+                !hasUnknownEntryRoute
                 && reachedWithExternalLinkRegister[instructionIndex]
                 && !reachedWithClobberedLinkRegister[instructionIndex];
         }
@@ -3211,18 +3191,18 @@ public static class Aarch64JumpTableResolver
     private static bool ProducerDominatesEveryDispatchRouteToDependent(
         JumpTableControlFlowGraph graph,
         IReadOnlyList<int> dispatchTargetIndices,
-        IReadOnlyList<bool> externalLinkRegisterAtDispatchTarget,
+        IReadOnlyList<bool> externalLinkRegisterAtInstruction,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int producerIndex,
         int dependentIndex)
     {
-        if (externalLinkRegisterAtDispatchTarget.Count != instructions.Count)
+        if (externalLinkRegisterAtInstruction.Count != instructions.Count)
         {
             return false;
         }
 
         var startStates = dispatchTargetIndices
-            .Select(index => (InstructionIndex: index, ExternalLinkRegister: externalLinkRegisterAtDispatchTarget[index]))
+            .Select(index => (InstructionIndex: index, ExternalLinkRegister: externalLinkRegisterAtInstruction[index]))
             .ToArray();
         if (!TryReachAnyInstruction(
                 graph,
@@ -3387,7 +3367,8 @@ public static class Aarch64JumpTableResolver
         JumpTableControlFlowGraph graph,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int producerIndex,
-        int dependentIndex)
+        int dependentIndex,
+        bool externalLinkRegisterAtProducer)
     {
         var producer = instructions[producerIndex].Decode.Instruction;
         var dependent = instructions[dependentIndex].Decode.Instruction;
@@ -3419,12 +3400,15 @@ public static class Aarch64JumpTableResolver
             31,
             64,
             Aarch64RegisterRole.StackPointer);
-        var pending = new Queue<(int Index, bool HazardSeen)>();
-        var visited = new HashSet<(int Index, bool HazardSeen)>();
-        pending.Enqueue((producerIndex, false));
+        // This secondary scan remains independently exit-aware even though
+        // the preceding entry and dispatch proofs reject the same unsafe
+        // clobbered-X30 exits before this helper is reached.
+        var pending = new Queue<(int Index, bool HazardSeen, bool ExternalLinkRegister)>();
+        var visited = new HashSet<(int Index, bool HazardSeen, bool ExternalLinkRegister)>();
+        pending.Enqueue((producerIndex, false, externalLinkRegisterAtProducer));
         while (pending.Count > 0)
         {
-            var (index, hazardSeen) = pending.Dequeue();
+            var (index, hazardSeen, externalLinkRegister) = pending.Dequeue();
             if (index == dependentIndex)
             {
                 if (hazardSeen)
@@ -3435,16 +3419,27 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedControlFlowEdge[index])
+            if (IsUnknownControlFlowAtLinkRegisterState(
+                    graph,
+                    instructions,
+                    index,
+                    externalLinkRegister))
             {
                 return true;
             }
 
-            if (!visited.Add((index, hazardSeen)))
+            if (!visited.Add((index, hazardSeen, externalLinkRegister)))
             {
                 continue;
             }
 
+            var instructionAtIndex = instructions[index].Decode.Instruction;
+            if (instructionAtIndex is null)
+            {
+                return true;
+            }
+
+            var successorLinkRegister = externalLinkRegister && !WritesLinkRegister(instructionAtIndex);
             foreach (var successor in graph.Successors[index])
             {
                 if (successor == dependentIndex)
@@ -3470,7 +3465,10 @@ public static class Aarch64JumpTableResolver
                 var stackClobber = stackSlot is { } offset
                     && (MayWriteTrackedStackSlot(instruction, offset)
                         || WritesRegister(instruction, stackPointer));
-                pending.Enqueue((successor, hazardSeen || callClobber || registerClobber || stackClobber));
+                pending.Enqueue((
+                    successor,
+                    hazardSeen || callClobber || registerClobber || stackClobber,
+                    successorLinkRegister));
             }
         }
 
