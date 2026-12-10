@@ -110,7 +110,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             || relocation.IsPlt
             || relocation.Addend < 0
             || slotAddress % sizeof(ulong) != 0
-            || !IsExactWritableFileBackedRange(file, slotAddress, sizeof(ulong)))
+            || !IsExactWritableFileBackedRange(file, slotAddress, sizeof(ulong))
+            || !IsLoaderRelroProtectedRange(file, slotAddress, sizeof(ulong)))
         {
             return false;
         }
@@ -171,6 +172,37 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         TryGetFileBackedSectionRange(file, address, size, executable: false, writable: true, out var sectionOffset)
         && TryGetSegmentRange(file, address, size, executable: false, writable: true, out var segmentOffset)
         && sectionOffset == segmentOffset;
+
+    private static bool IsLoaderRelroProtectedRange(ElfFile file, ulong address, ulong size)
+    {
+        // A non-PLT R_AARCH64_RELATIVE relocation is applied eagerly by the
+        // PT_INTERP ELF loader before control reaches the program.  The loader
+        // then seals PT_GNU_RELRO read-only.  Require one unique, file-backed
+        // RELRO interval over the exact slot; a writable PT_LOAD alone is not
+        // evidence that the relocation value remains constant after startup.
+        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
+            || !TryGetSegmentRange(file, address, size, executable: false, writable: true, out var slotFileOffset))
+        {
+            return false;
+        }
+
+        var overlappingRelro = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtGnuRelro
+                && RangesOverlap(header.VirtualAddress, header.MemorySize, address, size))
+            .ToArray();
+        if (overlappingRelro.Length != 1)
+        {
+            return false;
+        }
+
+        var relro = overlappingRelro[0];
+        return ContainsRange(relro.VirtualAddress, relro.MemorySize, address, size)
+            && ContainsRange(relro.VirtualAddress, relro.FileSize, address, size)
+            && relro.Offset <= (ulong)file.Bytes.Length
+            && size <= (ulong)file.Bytes.Length - relro.Offset
+            && address - relro.VirtualAddress <= ulong.MaxValue - relro.Offset
+            && relro.Offset + (address - relro.VirtualAddress) == slotFileOffset.Value;
+    }
 
     private static bool TryGetFileBackedSectionRange(
         ElfFile file,

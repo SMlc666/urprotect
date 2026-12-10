@@ -11,7 +11,8 @@ internal static partial class ElfFixture
         ulong relativeAddend = 0x2100,
         bool duplicateRelocation = false,
         bool writableGotSection = true,
-        bool bssTarget = false)
+        bool bssTarget = false,
+        bool relroCovered = true)
     {
         var bytes = TlsLocalExecFunctionPie("relative_got_owner");
         Array.Resize(ref bytes, 0x2000);
@@ -179,13 +180,13 @@ internal static partial class ElfFixture
         WriteProgramHeader(
             bytes.AsSpan(),
             FirstProgramHeaderOffset + (7 * ElfConstants.ProgramHeaderSize64),
-            ElfConstants.PtNull,
-            0,
-            0,
-            0,
-            0,
-            0,
-            0);
+            relroCovered ? ElfConstants.PtGnuRelro : ElfConstants.PtNull,
+            relroCovered ? ElfConstants.PfR : 0,
+            relroCovered ? 0x1000UL : 0,
+            relroCovered ? 0x2000UL : 0,
+            relroCovered ? 0x100UL : 0,
+            relroCovered ? 0x100UL : 0,
+            relroCovered ? 0x1000UL : 0);
 
         var gotFlags = writableGotSection ? 0x3UL : 0x2UL;
         WriteSectionHeader(

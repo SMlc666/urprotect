@@ -3,11 +3,39 @@ using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.StructuralElf;
+using UrProtect.Core.Tests.Structural;
 
 namespace UrProtect.Core.Tests.Application;
 
 public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 {
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerOwnerRequiresLoaderRelroCoverage(
+        bool relroCovered,
+        bool expectedToResolve)
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend: 0x1200,
+            relroCovered: relroCovered);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var relocation = Assert.Single(file.RelaRelocations);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        var resolved = provider.TryResolveRelativeFunctionPointerOwner(
+            file,
+            relocation.Offset,
+            relocation,
+            out var owner);
+
+        Assert.Equal(expectedToResolve, resolved);
+        Assert.Equal(expectedToResolve, owner is not null);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void GoPclntabOwnerRequiresExactFunctionEntryAndReturnsBoundedExtent()
