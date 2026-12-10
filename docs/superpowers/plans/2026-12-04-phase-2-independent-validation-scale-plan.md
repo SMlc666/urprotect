@@ -580,6 +580,39 @@ seconds without returning results; it is not counted as a pass. The six CLI
 runs published no candidate. These x86_64-host replays are static CLI
 observations and do not execute the AArch64 target behavior.
 
+**PR #61 workflow regression follow-up (local fix; hosted confirmation pending).**
+Run [#48600158950](https://github.com/SMlc666/urprotect/actions/runs/48600158950)
+at code head `20af83e` passed the real-sample matrix with the 14/20 row totals
+unchanged, but `managed-tests` and `protection-and-tls` failed. The dynamic-import
+and static-function-pointer BLR proof paths share the Slice 8 single-entry hole:
+the provenance analysis seeds the selected function at instruction zero, while
+the production owner provider cannot prove that direct branches or unwind
+landing pads do not enter the selected extent after the producer. Both paths
+therefore retain the source-digest-bound closed-entry requirement and production
+remains fail-closed until a production inventory provider exists. Workflow tests
+now inject a test-only inventory provider that scans each complete executable
+section, rejects unresolved external indirect transfers and direct edges into
+the selected interior, rejects unwind metadata it cannot enumerate, and binds
+the inventory to the source digest. The static fixture's original unselected
+observer contains an unbounded `BLR X0`; its raw inventory is explicitly tested
+to reject, and only the workflow test variant replaces that observer instruction
+with `NOP` before attesting its bounded source.
+
+The TLS failure is related to the same broad generic-BLR gate but is a distinct
+contract path, not a closed-entry exception: a fully marker-validated TLSDESC
+resolver call has exact ordered relocation identity and is not a generic
+function-owner BLR. Only calls with the complete TLSDESC marker are excluded
+from generic call-owner analysis; ordinary BLRs still require closed-entry
+evidence. The TLS regression now proves call ownership and reaches its intended
+layout rejection. Tampered dynamic-import and static-function-pointer owner
+records continue to assert that no Native Image is published. Local verification
+built the test project with zero warnings/errors and directly invoked 55 focused
+test cases with 55 passes. VSTest itself failed to connect to its testhost after
+90 seconds and is not counted as passing. The PR #61 hosted matrix result does
+not confirm these workflow fixes; the next hosted run must pass
+`managed-tests` and `protection-and-tls` (including the TLSDESC evidence step)
+while preserving the 14/20 matrix result.
+
 ## Plan End State
 
 The measurement scale is 100 complete per-project report rows: 100 checker-validated reports, 0 silently excluded rows, and 0 rows remaining. This is not a target of 100 successful transformations. The ratified measurement-release gate establishes complete, checker-valid measurement with terminal selected outcomes; it does not itself establish production eligibility. Under the decided policy, automatic production eligibility is based on positive observations, and terminal rejections remain debt unless resolved to validated positives or supported by evidence of fundamental theoretical impossibility. Function-level eligible, attempted, candidate, rejection, validation, and transformation counts are measured from the locked inputs and remain empirical. No numeric minimum for positives or stratum coverage is set by this plan.
