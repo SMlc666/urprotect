@@ -1115,7 +1115,7 @@ public sealed class Aarch64FunctionAnalyzer
             instructions ?? Array.Empty<Aarch64FunctionInstruction>(),
             diagnostics.ToArray());
 
-    private static bool IsTlsDescCallMarker(
+    internal static bool IsTlsDescCallMarker(
         ElfFile file,
         Aarch64FunctionInstruction instruction,
         ulong functionStart,

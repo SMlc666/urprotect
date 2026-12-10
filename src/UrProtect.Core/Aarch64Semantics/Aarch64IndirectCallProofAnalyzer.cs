@@ -54,7 +54,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
         var conflictingAddressReferences = new HashSet<(ulong PageProducer, ulong LoadAddress)>();
         var callIndices = instructions
             .Select((instruction, index) => (instruction, index))
-            .Where(pair => IsIndirectCall(pair.instruction.Decode.Instruction))
+            .Where(pair => IsIndirectCall(pair.instruction.Decode.Instruction)
+                && !Aarch64FunctionAnalyzer.IsTlsDescCallMarker(
+                    file,
+                    pair.instruction,
+                    functionStart,
+                    functionEnd))
             .ToArray();
         var hasPageRelativeAddressProducer = instructions.Any(instruction =>
             instruction.Decode.Instruction is { } decoded

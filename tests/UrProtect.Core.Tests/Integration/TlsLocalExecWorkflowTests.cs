@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.Application.Rehydration;
 using UrProtect.Core.ElfLayout;
@@ -286,6 +287,12 @@ public sealed class TlsLocalExecWorkflowTests
         var setup = CreateEmission(
             ElfFixture.TlsDescriptorFunctionPie(), "tls.desc.rehydrate", "tls.desc.producer",
             new[] { ProtectionPass.ControlFlowFlattening }, "tlsdesc_entry");
+        var sourceFile = Assert.IsType<ElfFile>(ElfParser.Parse(setup.Source).File);
+        var selected = Assert.Single(sourceFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        var sourceAnalysis = new Aarch64FunctionAnalyzer().Analyze(sourceFile, selected);
+        Assert.True(sourceAnalysis.IsComplete, string.Join(Environment.NewLine, sourceAnalysis.Diagnostics));
+        Assert.NotEmpty(sourceAnalysis.AddressReferences);
+
         var artifact = ProtectedImageCodec.Decode(setup.Emission.ArtifactBytes!).Image!;
         var snapshot = SemanticPlanSnapshotCodec.Decode(
             artifact.Operations.OfType<ProtectedImageSemanticPlanSnapshot>().Single().CanonicalBytes).Snapshot!;
