@@ -171,7 +171,7 @@ public static class Aarch64JumpTableResolver
 
     private sealed record JumpTableControlFlowGraph(
         int[][] Successors,
-        bool[] HasUnresolvedIndirectEdge,
+        bool[] HasUnresolvedControlFlowEdge,
         Dictionary<ulong, int> InstructionIndicesByAddress);
 
     public static bool TryResolve(
@@ -2773,7 +2773,7 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedIndirectEdge[instructionIndex]
+            if (graph.HasUnresolvedControlFlowEdge[instructionIndex]
                 || instructions[instructionIndex].Decode.Instruction is not { } instruction)
             {
                 return false;
@@ -2857,7 +2857,7 @@ public static class Aarch64JumpTableResolver
         }
 
         var successors = new int[instructions.Count][];
-        var unresolvedIndirectEdges = new bool[instructions.Count];
+        var unresolvedControlFlowEdges = new bool[instructions.Count];
         if (instructions[^1].Address > ulong.MaxValue - InstructionSize)
         {
             return false;
@@ -2878,7 +2878,39 @@ public static class Aarch64JumpTableResolver
             switch (instruction.ControlFlow)
             {
                 case Aarch64ControlFlowKind.None:
+                    if (hasFallthrough)
+                    {
+                        edges.Add(index + 1);
+                    }
+
+                    break;
                 case Aarch64ControlFlowKind.DirectCall:
+                    if (instruction.DirectTarget is not { } callTarget)
+                    {
+                        return false;
+                    }
+
+                    if (callTarget >= functionStart && callTarget < functionEnd)
+                    {
+                        if (!indicesByAddress.TryGetValue(callTarget, out var callTargetIndex))
+                        {
+                            return false;
+                        }
+
+                        // Guard reachability explores this call target from
+                        // the invalidated state as well as the returning
+                        // continuation. A target that can reach the indexed
+                        // load must establish a fresh guard itself.
+                        edges.Add(callTargetIndex);
+                    }
+                    else
+                    {
+                        // The target body is outside this bounded CFG, so its
+                        // ability to return without entering the indexed load
+                        // cannot be established here.
+                        unresolvedControlFlowEdges[index] = true;
+                    }
+
                     if (hasFallthrough)
                     {
                         edges.Add(index + 1);
@@ -2941,12 +2973,16 @@ public static class Aarch64JumpTableResolver
                         edges.Add(index + 1);
                     }
 
+                    // Its target is not represented by this bounded CFG. Do
+                    // not certify the call as a fallthrough-only path when it
+                    // is reachable from a resolved dispatch destination.
+                    unresolvedControlFlowEdges[index] = true;
                     break;
                 case Aarch64ControlFlowKind.IndirectBranch:
                     // An unclassified indirect jump can target any selected
                     // instruction. Dominance queries treat this as an unknown
                     // edge and fail closed when it lies on a relevant path.
-                    unresolvedIndirectEdges[index] = true;
+                    unresolvedControlFlowEdges[index] = true;
                     break;
                 case Aarch64ControlFlowKind.Return:
                     break;
@@ -2957,7 +2993,7 @@ public static class Aarch64JumpTableResolver
             successors[index] = edges.Distinct().ToArray();
         }
 
-        graph = new JumpTableControlFlowGraph(successors, unresolvedIndirectEdges, indicesByAddress);
+        graph = new JumpTableControlFlowGraph(successors, unresolvedControlFlowEdges, indicesByAddress);
         return true;
     }
 
@@ -3094,7 +3130,7 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedIndirectEdge[index])
+            if (graph.HasUnresolvedControlFlowEdge[index])
             {
                 unknownBeforeTarget = true;
                 continue;
@@ -3161,7 +3197,7 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedIndirectEdge[index])
+            if (graph.HasUnresolvedControlFlowEdge[index])
             {
                 return true;
             }
