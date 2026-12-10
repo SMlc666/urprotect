@@ -189,7 +189,7 @@ public sealed partial class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void RelativeRelocationPointerToExactImageFunctionOwnerIsProvenForBlr()
+    public void RelativeRelocationPointerBlrFailsClosedWithoutClosedEntryInventory()
     {
         var source = ElfFixture.RelativeGotFunctionPointerCallPie();
         var parsed = ElfParser.Parse(source);
@@ -202,9 +202,11 @@ public sealed partial class FunctionProtectionTests
                 new[] { FunctionSelector.ByIdentity(selected.Table, selected.TableIndex) },
                 new[] { ProtectionPass.ControlFlowFlattening }));
 
-        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.NotNull(result.OutputBytes);
-        Assert.Contains(result.Functions, function => function.Transformed && function.Function.Value == 0x1200);
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -213,7 +215,12 @@ public sealed partial class FunctionProtectionTests
     {
         var (file, selected) = CreateWRegisterTruncatingIndirectCallElf();
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
-        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
         var analysis = new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
             .Analyze(file, selected);
 
@@ -314,8 +321,14 @@ public sealed partial class FunctionProtectionTests
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
         var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x1200);
+        Assert.True(selected.TryGetEnd(out var functionEnd));
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
-        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            functionEnd,
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
         return new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
             .Analyze(file, selected);
     }
@@ -440,7 +453,12 @@ public sealed partial class FunctionProtectionTests
         }
 
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
-        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            functionEnd,
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
         return Aarch64IndirectCallProofAnalyzer.Analyze(
             file,
             instructions,

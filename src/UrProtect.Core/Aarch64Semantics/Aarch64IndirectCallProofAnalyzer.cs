@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Aarch64Semantics;
@@ -73,6 +74,27 @@ internal static class Aarch64IndirectCallProofAnalyzer
             foreach (var pair in callIndices)
             {
                 failures[pair.instruction.Address] = "The selected function exceeds the bounded indirect-call provenance instruction limit.";
+            }
+
+            return new Aarch64IndirectCallProofResult(
+                resolutions,
+                staticFunctionPointerResolutions,
+                failures,
+                Array.Empty<Aarch64AddressReferenceResolution>());
+        }
+
+        if (callIndices.Length > 0
+            && !HasValidatedClosedEntryEvidence(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                functionOwnerEvidenceProvider))
+        {
+            const string closedEntryFailure = "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.";
+            foreach (var pair in callIndices)
+            {
+                failures[pair.instruction.Address] = closedEntryFailure;
             }
 
             return new Aarch64IndirectCallProofResult(
@@ -197,6 +219,32 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 .OrderBy(reference => reference.PageProducerAddress)
                 .ThenBy(reference => reference.LoadProducerAddress)
                 .ToArray());
+    }
+
+    private static bool HasValidatedClosedEntryEvidence(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        if (functionOwnerEvidenceProvider is null
+            || !functionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                out var evidence)
+            || evidence is null
+            || evidence.FunctionStart != functionStart
+            || evidence.FunctionEnd != functionEnd
+            || string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity))
+        {
+            return false;
+        }
+
+        var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span));
+        return string.Equals(sourceSha256, evidence.SourceSha256, StringComparison.Ordinal);
     }
 
     private static IReadOnlyList<FlowEdge>[] BuildSuccessors(

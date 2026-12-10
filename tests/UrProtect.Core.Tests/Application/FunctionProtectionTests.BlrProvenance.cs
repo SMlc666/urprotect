@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Security.Cryptography;
 using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
@@ -11,12 +12,40 @@ public sealed partial class FunctionProtectionTests
 {
     [Fact]
     [Trait("Category", "Protect")]
+    public void BlrProofRequiresClosedEntryInventoryWhenExternalBranchEntersAfterProducer()
+    {
+        var (file, selected) = CreateExternalBranchIntoBlrElf();
+        var externalBranch = new AsmStoneAdapter().Decode(
+            BinaryPrimitives.ReadUInt32LittleEndian(file.Bytes.Span.Slice(0x300, sizeof(uint))),
+            selected.Value + 0x100);
+        Assert.True(externalBranch.IsSuccess, externalBranch.Diagnostic);
+        Assert.Equal(selected.Value + 8, externalBranch.Instruction!.DirectTarget);
+
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var analysis = new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("closed-entry", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void GoAbiInternalBlrInvalidatesProvenanceInX19()
     {
         var (file, selected, goTarget) = CreateGoAbiInternalX19ClobberElf();
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
-        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
-        Assert.True(ownerProvider.TryResolveFunctionOwner(file, goTarget, out var goOwner));
+        var innerOwnerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            innerOwnerProvider);
+        Assert.True(innerOwnerProvider.TryResolveFunctionOwner(file, goTarget, out var goOwner));
         Assert.NotNull(goOwner);
         Assert.StartsWith("go-pclntab:", goOwner.OwnerIdentity, StringComparison.Ordinal);
 
@@ -158,6 +187,179 @@ public sealed partial class FunctionProtectionTests
             new[] { selected },
             ElfTlsMetadata.Empty);
         return (file, selected, goTarget);
+    }
+
+    private static TestClosedEntryFunctionOwnerEvidenceProvider CreateTestClosedEntryEvidenceProvider(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider inner) =>
+        new TestClosedEntryFunctionOwnerEvidenceProvider(
+            file,
+            selectedFunction,
+            functionStart,
+            functionEnd,
+            inner);
+
+    private sealed class TestClosedEntryFunctionOwnerEvidenceProvider(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider inner)
+        : IAarch64IndirectCallFunctionOwnerEvidenceProvider
+    {
+        public bool TryResolveFunctionOwner(
+            ElfFile ownerFile,
+            ulong targetAddress,
+            out Aarch64IndirectCallFunctionOwnerEvidence? evidence) =>
+            inner.TryResolveFunctionOwner(ownerFile, targetAddress, out evidence);
+
+        public bool TryResolveRelativeFunctionPointerOwner(
+            ElfFile ownerFile,
+            ulong slotAddress,
+            RelaRelocation relocation,
+            out Aarch64RelativeFunctionPointerOwnerEvidence? evidence) =>
+            inner.TryResolveRelativeFunctionPointerOwner(ownerFile, slotAddress, relocation, out evidence);
+
+        public bool TryProveClosedFunctionEntry(
+            ElfFile ownerFile,
+            ElfFunctionSymbol function,
+            ulong start,
+            ulong end,
+            out Aarch64IndirectCallClosedEntryEvidence? evidence)
+        {
+            if (!ReferenceEquals(file, ownerFile)
+                || function != selectedFunction
+                || start != functionStart
+                || end != functionEnd)
+            {
+                evidence = null;
+                return false;
+            }
+
+            evidence = new Aarch64IndirectCallClosedEntryEvidence(
+                functionStart,
+                functionEnd,
+                Convert.ToHexString(SHA256.HashData(file.Bytes.Span)),
+                "test-fixture:complete-closed-entry-inventory");
+            return true;
+        }
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateExternalBranchIntoBlrElf()
+    {
+        const ulong selectedStart = 0x1_0000_0200;
+        const ulong targetStart = 0x1_0000_0220;
+        const ulong externalBranchAddress = 0x1_0000_0300;
+        const int codeFileOffset = 0x200;
+        const int codeSize = 0x104;
+        var bytes = new byte[codeFileOffset + codeSize];
+        var adrp = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            Address: selectedStart,
+            TargetOrImmediate: selectedStart & ~0xFFFUL,
+            DestinationRegister: 2));
+        if (!adrp.IsSuccess)
+        {
+            throw new InvalidOperationException(adrp.Diagnostic);
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset), adrp.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 4), 0x91088042); // ADD X2, X2, #0x220
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 8), 0xD63F0040); // BLR X2
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 12), 0xD65F03C0); // RET
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 0x20), 0xD65F03C0); // target RET
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            bytes.AsSpan(codeFileOffset + checked((int)(externalBranchAddress - selectedStart))),
+            0x17FFFFC2); // B from +0x100 into the selected BLR at +8.
+
+        var programHeaders = new[]
+        {
+            new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfX,
+                codeFileOffset,
+                selectedStart,
+                0,
+                codeSize,
+                codeSize,
+                4),
+        };
+        var sectionHeaders = new[]
+        {
+            default,
+            new SectionHeader(
+                0,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc | ElfConstants.ShfExecInstr,
+                selectedStart,
+                codeFileOffset,
+                codeSize,
+                0,
+                0,
+                sizeof(uint),
+                0),
+        };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            1,
+            0,
+            1,
+            selectedStart,
+            16);
+        var target = new ElfFunctionSymbol(
+            "owner",
+            ElfSymbolTableKind.Static,
+            2,
+            1,
+            0,
+            1,
+            targetStart,
+            sizeof(uint));
+        var branchSource = new ElfFunctionSymbol(
+            "external_branch_source",
+            ElfSymbolTableKind.Static,
+            3,
+            1,
+            0,
+            1,
+            externalBranchAddress,
+            sizeof(uint));
+        var file = new ElfFile(
+            bytes,
+            new ElfHeader(
+                ElfConstants.TypeDyn,
+                ElfConstants.MachineAarch64,
+                ElfConstants.HeaderVersionCurrent,
+                selectedStart,
+                0,
+                0,
+                0,
+                ElfConstants.HeaderSize64,
+                ElfConstants.ProgramHeaderSize64,
+                checked((ushort)programHeaders.Length),
+                ElfConstants.SectionHeaderSize64,
+                checked((ushort)sectionHeaders.Length),
+                0),
+            programHeaders,
+            sectionHeaders,
+            LoadMap.Create(programHeaders),
+            Array.Empty<ElfNote>(),
+            ElfDynamicMetadata.Empty,
+            ElfSymbolVersionMetadata.Empty,
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<ElfSectionRelocation>(),
+            Array.Empty<RelrWord>(),
+            Array.Empty<AndroidPackedRelocationTable>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected, target, branchSource },
+            ElfTlsMetadata.Empty);
+        return (file, selected);
     }
 
     private static void WriteGoPclntabF0(byte[] bytes, int baseOffset, ulong textStart)

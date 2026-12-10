@@ -136,6 +136,28 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         return true;
     }
 
+    public bool TryProveClosedFunctionEntry(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        out Aarch64IndirectCallClosedEntryEvidence? evidence)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        _ = selectedFunction;
+        _ = functionStart;
+        _ = functionEnd;
+
+        // The current ELF evidence providers establish exact function extents,
+        // relocation ownership, and FDE ownership. They do not retain a
+        // source-bound exhaustive inventory of incoming direct-control-flow
+        // edges and exception/unwind landing-pad transfers. Those records do
+        // not prove that no edge can enter the selected extent after a local
+        // target producer, so this provider cannot assert a closed entry.
+        evidence = null;
+        return false;
+    }
+
     private bool TryGetGoTable(ElfFile file, out GoPclntabFunctionTable table)
     {
         if (!ReferenceEquals(goTableFile, file))
