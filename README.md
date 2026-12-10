@@ -762,8 +762,13 @@ changes are also confirmed by hosted run
 [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742)
 at code/PR head `6ab9dc5` (18 passed / 24 skipped; matrix, managed tests, and
 quality gate succeeded). The newer external-branch LR check and missing-call-
-continuation marker were added after `6ab9dc5` and await hosted matrix
-confirmation. Nightly and release remain open.
+continuation checks are confirmed by hosted run
+[#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570)
+at code/PR head `853eefb` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded). This confirms `227b0e6`; the **14 positives / 20
+rejections** remain attributed to run #48424666886 at `a424d30`. The newer
+entry-prefix and base-dominance X30 propagation fix was added after `853eefb`
+and awaits hosted matrix confirmation. Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
