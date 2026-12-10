@@ -780,6 +780,30 @@ rejections** still belong to run #48424666886 at `a424d30`. This docs-only
 commit is the PR head; CI on it confirms documentation only, not a new evidence
 run. Nightly and release remain open.
 
+### Elimination Slice 8: BLR target provenance — local status
+
+The six rows are `aria2` `dynsym:27`, `cpio` `dynsym:141`, `gnu-tar`
+`dynsym:240`, `git` `dynsym:262`, `caddy` `dynsym:140`, and `git-lfs`
+`dynsym:83`. Fresh Release CLI runs used locked ELF members matching each
+policy source hash. The hosted baseline remains **14 validated positives / 20
+rejections among the 34 selected rows**, attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code/evidence head `a424d30`; Slice 8 has no hosted result yet, and its
+hosted confirmation awaits a future run after the director pushes.
+
+The three callback/virtual-dispatch rows (`aria2`, `cpio`, `gnu-tar`) remain
+`IndirectTargetUnresolved`, because the retained selected-function evidence
+does not bound their runtime target sets. For `git`, an exact RELATIVE slot
+and FDE prove the BLR owner, but candidate production stops at the direct
+`__stack_chk_fail@plt` call at the bounded function end, where no in-function
+return continuation is modeled. For `caddy` and `git-lfs`, exact Go pclntab entries
+prove the BLR owner; CFG analysis then rejects the retained `svc; B self; UDF`
+tail pattern as `FunctionAnalysisIncomplete`. None of the six published a
+candidate locally. These are unresolved engineering blockers, not
+impossibility findings or validated positives. The new proof is bounded to
+exact symbol/FDE, validated Go function-entry, and exact RELATIVE-slot evidence;
+`child.general-ownership` remains open and no full-code scan was added.
+
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
 tier. A row over either per-row ceiling fails the gate. CI measures the visible

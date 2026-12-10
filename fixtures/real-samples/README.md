@@ -676,6 +676,39 @@ production architecture-boundary check and protection-policy, PR manifest,
 and runtime-closure validators passed. These x86_64 CLI replays do not execute
 the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
+### Elimination Slice 8: BLR target provenance — local status
+
+The six locked rows are `aria2` `dynsym:27` (BLR X3 at 4,740), `cpio`
+`dynsym:141` (BLR X3 at 92,644), `gnu-tar` `dynsym:240` (BLR X3 at
+262,292), `git` `dynsym:262` (BLR X2 at 2,599,656), `caddy` `dynsym:140`
+(BLR X2 at `0x4714f8`), and `git-lfs` `dynsym:83` (BLR X2 at `0x4684a8`).
+Each fresh Release CLI replay used an ELF member whose SHA-256 matched the
+policy source binding. The hosted **14 validated positives / 20 rejections
+among the 34 selected rows** remain
+attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code/evidence head `a424d30`; this run predates Slice 8. No Slice 8 hosted
+confirmation exists yet; it awaits a future director push and hosted run.
+
+| Row | Source-derived BLR target | Local CLI outcome |
+| --- | --- | --- |
+| `aria2` | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the object class or virtual slot targets. | `IndirectTargetUnresolved`; no candidate published. |
+| `cpio` | X28 parser state → callback load from malloc-backed descriptor state. | `IndirectTargetUnresolved`; no bounded callback target set retained. |
+| `gnu-tar` | Its own locked bytes independently show X28 parser state → callback load. | `IndirectTargetUnresolved`; no bounded callback target set retained. |
+| `git` | Unique `R_AARCH64_RELATIVE` slot `0x3a13f0` → addend `0x27a360`, exact executable FDE start. | BLR owner proof succeeds; candidate stops at `ProtectionUnsupportedInstruction` at 2,599,704, the bounded-end `__stack_chk_fail@plt` call. |
+| `caddy` | ADRP/ADD target `0x46e090` is exact Go pclntab entry `runtime.rt0_go`, extent `0x46e090..0x46e170`. | BLR owner proof succeeds; `FunctionAnalysisIncomplete` at `0x47150c` on `svc; B self; UDF`. |
+| `git-lfs` | ADRP/ADD target `0x465050` is exact Go pclntab entry `runtime.rt0_go`, extent `0x465050..0x465130`. | BLR owner proof succeeds; `FunctionAnalysisIncomplete` at `0x4684bc` on `svc; B self; UDF`. |
+
+The implementation accepts only bounded source-derived owner evidence: exact
+function/FDE starts, validated Go pclntab entries, or a unique writable
+file-backed RELATIVE slot resolving to an exact in-image function. Register
+provenance is tracked through modeled CFG routes and invalidated at writes,
+calls, ambiguous merges, and unsafe cycle re-entry. The callbacks and
+virtual-dispatch target sets remain engineering blockers; none is claimed
+fundamentally impossible. No candidate was published and none of these local
+results counts as a validated positive. `child.general-ownership` remains
+open; the implementation does not scan the whole code image for owners.
+
 **Final PR #59 hosted evidence.** The director-verified artifact for run
 [#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
 is fully green and bound to code/evidence head `edf2e9d`. It records **14
