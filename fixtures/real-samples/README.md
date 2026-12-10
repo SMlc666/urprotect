@@ -678,24 +678,41 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
 ### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
 
-Hosted run [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
-is bound to code/evidence head `c5c51ba`. Its PR-tier artifact retains **14
-validated positives / 20 rejections among the 34 selected rows**; the six
-Slice 8 classifications matched local CLI replays at that same code head. The
-original 14/20 baseline remains attributed to
+The current PR-tier artifact is hosted run
+[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423),
+bound to code/evidence head `85d092e`. CI was green and the matrix totals remain
+**14 validated positives / 20 rejections among the 34 selected rows**. Its six
+Slice 8 rows project as `Unknown` / `ProducerOutcomeUnavailable`, while the
+locked local CLI results are `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at the exact selected BLR offsets shown below. The
+14/20 original baseline remains attributed to
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. Run #48567233394 confirms the original Slice 8 implementation,
-not the five review fixes below. The review fixes have local verification and
-await a hosted matrix run; this is PR-tier evidence only.
+at `a424d30`; run #48567233394 at `c5c51ba` is historical pre-review evidence.
+The projection fix is newer than the hosted evidence and awaits its own hosted
+matrix confirmation. This is PR-tier evidence only; nightly and release remain
+open.
+This documentation commit becomes the PR head; CI on that docs-only head is
+documentation confirmation, not a new evidence run.
 
-| Row | Source-derived BLR target | Hosted outcome at `c5c51ba` | Current local CLI outcome after review fixes |
-| --- | --- | --- | --- |
-| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable; no candidate. |
-| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644; closed-entry inventory unavailable; no candidate. |
-| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292; closed-entry inventory unavailable; no candidate. |
-| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656; closed-entry inventory unavailable and slot fails RELRO; no candidate. |
-| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`; closed-entry inventory unavailable; no candidate. |
-| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`; closed-entry inventory unavailable; no candidate. |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted projection at `#48644979423` / `85d092e` | Current local CLI outcome after review fixes |
+| --- | --- | --- | --- | --- |
+| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable; no candidate. |
+| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644; closed-entry inventory unavailable; no candidate. |
+| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292; closed-entry inventory unavailable; no candidate. |
+| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656; closed-entry inventory unavailable and slot fails RELRO; no candidate. |
+| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`; closed-entry inventory unavailable; no candidate. |
+| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`; closed-entry inventory unavailable; no candidate. |
+
+Locked local CLI producer reports carry the precise selected-function
+`IndirectTargetUnresolved` diagnostic; the uploaded hosted artifact retains only
+the normalized product report and the resulting `Unknown` projection. The
+runner accepted the older BLR register-state message form but did not recognize
+this exact closed-entry message, so the projection failed before the checker.
+The fix requires the unique function-level error to match the top-level failed
+`SemanticPlan` diagnostic, requires unpublished output, and emits a fixed safe
+summary with the original offset. The independent checker remains unchanged and
+validates the sanitized producer-outcome shape; ambiguous, malformed, unsafe,
+or unbound producer reports remain `Unknown`.
 
 The review fixes require PT_GNU_RELRO coverage before a RELATIVE slot can be
 treated as immutable; discard address provenance after W-register arithmetic;

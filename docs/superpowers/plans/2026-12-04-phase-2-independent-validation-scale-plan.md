@@ -411,7 +411,7 @@ No group currently has evidence proving, or supporting a claim of, fundamental t
 
    **PR #57 retained-child follow-up.** Hosted run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534), code/evidence head `e07d7ec`, records htop and mpv baselines exiting 0 while each transformed target terminates with signal 11. Their sanitized records also show different baseline and target stdout digests. The child runner attempted to convert a null target exit status to an integer and stopped before writing the behavior comparison, behavioral oracle, or benchmark; the independent checker separately rejected the explicit signal outcome as malformed. The code now retains schema-2 exit-or-signal comparisons and checks them against the baseline, handoff, target-loader, and stream-digest records. Reconstructing those records from the hosted artifact's retained statuses and digests makes the child checker pass with `firstFailureStage=behavioral-oracle`; this forensic replay is not a rewrite of that historical artifact. The later exact-head hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, passed and retains the signal-aware records. It records htop and mpv rejected at `baseline-target-behavior` (baseline exit 0, target signal 11), less as `PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548, nodejs as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912, and php as `Unknown` / `ProducerOutcomeUnavailable`. Across the selected functions, totals remain four validated positives and 30 terminal rejections. This is PR-tier evidence only; nightly and release remain open, and the Bionic lock remains unqualified.
 5. **Local CFG investigation and producer support completed; hosted acceptance remains open.** The four current bounded-CFG no-return rows and gdb's direct-call-successor row were replayed through the CLI using the run #47830336270 locked members. Exact symbol/FDE and import evidence showed closed non-return paths, not dropped CFG edges. The CLI now accepts only bounded recursive proofs with exact function/FDE ownership or exact versioned PLT ownership. See the Elimination Slice 5 bounded-CFG follow-up below for per-row outcomes. These local candidate results do not update hosted classifications or count as validated positives.
-6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. The six BLR-provenance rows were re-investigated locally in Elimination Slice 8; exact per-row evidence and current local outcomes are recorded below. Hosted run [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394) at code/evidence head `c5c51ba` confirms the original Slice 8 row classifications and unchanged 14/20 totals at that head; the post-review fixes below it await hosted matrix confirmation. No selector change was made.
+6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. Hosted run [#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570) at `853eefb`, #48487358297 at `c8ae262`, and #48493967394 at `d4da65e` confirm the subsequent exit-aware proof fixes. Run #48567233394 at code/evidence head `c5c51ba` is historical pre-review Slice 8 evidence. Later green run [#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at code/evidence head `85d092e` retains the unchanged 14/20 totals, but all six Slice 8 producer outcomes project as `Unknown` / `ProducerOutcomeUnavailable` while locked local CLI outcomes are precise `CandidateNeedsValidation` / `IndirectTargetUnresolved`; the runner projection fix awaits its own hosted matrix confirmation. Exact row outcomes and attribution are recorded below. No selector change was made.
 
 **Elimination Slice 5 bounded-CFG follow-up (local CLI evidence):** the active selectors in hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, are `ffmpeg` `dynsym:371` (`main`), `perl` `dynsym:289` (`main`), `traceroute` `dynsym:82` (`error`), `zip` `dynsym:112` (`error`), and `gdb` `dynsym:868` (`xrealloc`). Their previous hosted classifications are the four “no return instruction in its bounded CFG” reports and the one “direct call does not have one in-function fallthrough successor” report. The exact locked archive and member hashes matched the retained records before local CLI replay.
 
@@ -502,17 +502,49 @@ Run #48439680256 evaluated code/PR head `927bf35`; its real-sample matrix and CI
 
 ## Elimination Slice 8 — BLR target provenance
 
-**Hosted PR-tier confirmation at the pre-review code head.** The director-verified
+**Historical pre-review PR-tier confirmation.** The director-verified
 run-named artifact for [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
-is bound to code/evidence head `c5c51ba`. The run passed with 18 passed / 24
-skipped and recorded 14 validated positives / 20 rejections among all 34
+is bound to code/evidence head `c5c51ba`. It passed with 18 passed / 24
+skipped and recorded 14 validated positives / 20 rejections among the 34
 selected rows. Its six Slice 8 classifications matched local CLI replays at
 that same code head. Run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30` remains the historical source of the original 14/20 baseline;
-run #48567233394 confirms the unchanged totals and Slice 8 outcomes. The
-hosted artifact predates all five formal-review fixes below. Their current
-local outcomes have not received a hosted matrix run; no new hosted result or
-current-PR-head evidence is claimed. This is PR-tier evidence only.
+at `a424d30` remains the historical source of the original 14/20 baseline.
+Run #48567233394 is historical evidence for the pre-review implementation.
+
+**Current hosted projection record.** The director-verified PR-tier artifact
+for [#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423)
+is bound to code/evidence head `85d092e`; CI completed green and the matrix
+totals remain 14 validated positives / 20 rejections across all 34 selected
+rows. For each Slice 8 row, the artifact projects `Unknown` /
+`ProducerOutcomeUnavailable`, while the locked CLI outcome is
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at the selected BLR.
+The precise local outcomes and hosted projections are:
+
+| Row | Hosted projection in #48644979423 | Locked local CLI outcome |
+| --- | --- | --- |
+| `aria2` `dynsym:27` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. |
+| `cpio` `dynsym:141` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. |
+| `gnu-tar` `dynsym:240` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. |
+| `git` `dynsym:262` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656. |
+| `caddy` `dynsym:140` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`. |
+| `git-lfs` `dynsym:83` | `Unknown` / `ProducerOutcomeUnavailable` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`. |
+
+The projection fix is after the evidence head and awaits its own hosted matrix
+confirmation. This documentation commit becomes the PR head; CI on this
+docs-only head is documentation confirmation, not a new evidence run. This is
+PR-tier evidence only; nightly and release remain open.
+
+The locked local CLI producer reports carry the diagnostic in the selected-
+function result. The runner normalizer recognized only the older BLR register-
+state message family; the exact closed-entry message did not match that
+grammar, and its slash was outside the generic safe-message grammar. The
+hosted artifact's normalized product report therefore contains no producer
+diagnostic and its end-to-end report fell back to `Unknown`. The runner now
+accepts only this exact `IndirectTargetUnresolved` message when the selected-
+function error is uniquely bound to the matching top-level `SemanticPlan`
+failure, with `success=false` and unpublished output. It retains a fixed safe
+summary and the producer offset. Malformed, conflicting, or unbound records
+remain `Unknown`; the independent checker contract is unchanged.
 
 The six exact rows and hosted outcomes at `c5c51ba` are:
 
@@ -525,7 +557,7 @@ The six exact rows and hosted outcomes at `c5c51ba` are:
 | `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. |
 | `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. |
 
-**Formal-review fixes, locally verified; hosted confirmation pending.**
+**Formal-review fixes present at the hosted evidence head; projection fix pending hosted confirmation.**
 
 1. A RELATIVE slot can represent a constant function pointer only when its
    file-backed slot is covered by PT_GNU_RELRO, which the dynamic loader makes

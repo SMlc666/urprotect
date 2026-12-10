@@ -782,15 +782,35 @@ run. Nightly and release remain open.
 
 ### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
 
-Hosted run [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
-is bound to code/evidence head `c5c51ba`. Its PR-tier matrix retained **14
-validated positives and 20 rejections among 34 selected rows**; the six Slice 8
-classifications matched the local CLI replays at that same code head. The
-14/20 historical baseline remains attributed to
+The current PR-tier artifact is hosted run
+[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423),
+bound to code/evidence head `85d092e`. CI was green and the matrix totals remain
+**14 validated positives / 20 rejections among 34 selected rows**. The six
+Slice 8 rows project as `Unknown` / `ProducerOutcomeUnavailable` in that
+artifact, although their locked local CLI results are all
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`: `aria2` 4,740;
+`cpio` 92,644; `gnu-tar` 262,292; `git` 2,599,656; `caddy` `0x4714f8`; and
+`git-lfs` `0x4684a8`. Each stops before candidate publication because the
+closed-entry inventory is unavailable; Git also fails the separate RELRO
+requirement. The runner projection fix is newer than the hosted evidence and
+awaits its own hosted matrix confirmation. Run
+[#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
+at `c5c51ba` is historical pre-review evidence. The original 14/20 baseline
+remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. Run #48567233394 confirms the original Slice 8 implementation;
-it predates the five formal-review fixes listed below. Those fixes have local
-verification but await a hosted matrix run. This is PR-tier evidence only.
+at `a424d30`. This is PR-tier evidence only; nightly and release remain open.
+This documentation commit becomes the PR head; CI on that docs-only head is
+documentation confirmation, not a new evidence run.
+
+Locked local CLI producer reports carry the diagnostic in the selected-function
+record; the hosted artifact's normalized product report does not retain it. The
+runner accepted the older BLR register-state form but did not recognize the
+newer closed-entry message, so it emitted `Unknown`. The local fix accepts only
+the exact closed-entry diagnostic when its unique function-level record
+matches the top-level failed `SemanticPlan` report and no output was published.
+It retains a sanitized summary and offset. The independent evidence checker is
+unchanged, and ambiguous or malformed producer records still project as
+`Unknown`.
 
 The review fixes require RELRO coverage before treating a RELATIVE pointer slot
 as immutable (Git's slot `0x3a13f0` is outside the locked ELF's RELRO range),
