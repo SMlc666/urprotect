@@ -2645,14 +2645,25 @@ public static class Aarch64JumpTableResolver
             .Distinct()
             .ToArray();
 
+        if (!TryGetExternalLinkRegisterStateAtDispatchTargets(
+                graph,
+                instructions,
+                functionStart,
+                dispatchTargetIndices,
+                out var externalLinkRegisterAtDispatchTarget))
+        {
+            failure = "A function-entry control-flow route leaves X30 provenance unknown before a resolved dispatch destination.";
+            return false;
+        }
+
         if (!EveryDispatchRoutePassesFreshBoundsGuard(
                 graph,
                 dispatchTargetIndices,
+                externalLinkRegisterAtDispatchTarget,
                 instructions,
                 checkedIndexCompareIndex,
                 indexedLoadIndex,
-                checkedIndexRegister,
-                functionStart))
+                checkedIndexRegister))
         {
             failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard.";
             return false;
@@ -2671,7 +2682,7 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
-            if (!DominatesEveryModeledPathTo(graph, producerIndex, dependentIndex))
+            if (!DominatesEveryModeledPathTo(graph, instructions, producerIndex, dependentIndex))
             {
                 failure = "The ADRP/ADD table-base producer does not dominate every path to the indexed load in the function CFG.";
                 return false;
@@ -2690,6 +2701,8 @@ public static class Aarch64JumpTableResolver
             if (!ProducerDominatesEveryDispatchRouteToDependent(
                     graph,
                     dispatchTargetIndices,
+                    externalLinkRegisterAtDispatchTarget,
+                    instructions,
                     producerIndex,
                     dependentIndex))
             {
@@ -2705,11 +2718,11 @@ public static class Aarch64JumpTableResolver
     private static bool EveryDispatchRoutePassesFreshBoundsGuard(
         JumpTableControlFlowGraph graph,
         IReadOnlyList<int> dispatchTargetIndices,
+        IReadOnlyList<bool> externalLinkRegisterAtDispatchTarget,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int compareIndex,
         int indexedLoadIndex,
-        Aarch64RegisterView indexRegister,
-        ulong functionStart)
+        Aarch64RegisterView indexRegister)
     {
         const byte Unchecked = 0;
         const byte FreshCompare = 1;
@@ -2744,12 +2757,7 @@ public static class Aarch64JumpTableResolver
             return false;
         }
 
-        if (!TryGetExternalLinkRegisterStateAtDispatchTargets(
-                graph,
-                instructions,
-                functionStart,
-                dispatchTargetIndices,
-                out var externalLinkRegisterAtDispatchTarget))
+        if (externalLinkRegisterAtDispatchTarget.Count != instructions.Count)
         {
             return false;
         }
@@ -2789,25 +2797,13 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedControlFlowEdge[instructionIndex]
+            if (IsUnknownControlFlowAtLinkRegisterState(
+                    graph,
+                    instructions,
+                    instructionIndex,
+                    externalLinkRegister)
                 || instructions[instructionIndex].Decode.Instruction is not { } instruction)
             {
-                return false;
-            }
-
-            if (graph.HasExternalDirectBranchExit[instructionIndex]
-                && !externalLinkRegister)
-            {
-                // The external target may return through X30. Its ownership
-                // is not evidence that a clobbered link register is harmless.
-                return false;
-            }
-
-            if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
-                && !externalLinkRegister)
-            {
-                // RET X30 is an exit only while X30 still carries the caller's
-                // return address. BL/BLR and explicit X30 writes invalidate it.
                 return false;
             }
 
@@ -2916,10 +2912,14 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (graph.HasUnresolvedControlFlowEdge[instructionIndex])
+            if (IsUnknownControlFlowAtLinkRegisterState(
+                    graph,
+                    instructions,
+                    instructionIndex,
+                    externalLinkRegister))
             {
-                // An unknown edge may enter any resolved dispatch destination
-                // with an arbitrary X30 value.
+                // An unknown edge or clobbered LR exit may enter any resolved
+                // dispatch destination with arbitrary X30 state.
                 hasUnknownPrefixEdge = true;
             }
 
@@ -2973,6 +2973,29 @@ public static class Aarch64JumpTableResolver
         return instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
             || instruction.Properties.HasFlag(Aarch64InstructionProperties.Call)
             || WritesArchitecturalRegister(instruction, linkRegister);
+    }
+
+    private static bool IsUnknownControlFlowAtLinkRegisterState(
+        JumpTableControlFlowGraph graph,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int instructionIndex,
+        bool externalLinkRegister)
+    {
+        if (instructionIndex < 0
+            || instructionIndex >= graph.Successors.Length
+            || instructionIndex >= instructions.Count
+            || graph.HasUnresolvedControlFlowEdge.Length != graph.Successors.Length
+            || graph.HasExternalDirectBranchExit.Length != graph.Successors.Length
+            || graph.HasUnresolvedControlFlowEdge[instructionIndex]
+            || instructions[instructionIndex].Decode.Instruction is not { } instruction)
+        {
+            return true;
+        }
+
+        return !externalLinkRegister
+            && (graph.HasExternalDirectBranchExit[instructionIndex]
+                || instruction.ControlFlow == Aarch64ControlFlowKind.Return
+                    && IsOrdinaryFunctionExitReturn(instruction));
     }
 
     private static bool TryBuildJumpTableControlFlowGraph(
@@ -3188,12 +3211,23 @@ public static class Aarch64JumpTableResolver
     private static bool ProducerDominatesEveryDispatchRouteToDependent(
         JumpTableControlFlowGraph graph,
         IReadOnlyList<int> dispatchTargetIndices,
+        IReadOnlyList<bool> externalLinkRegisterAtDispatchTarget,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int producerIndex,
         int dependentIndex)
     {
+        if (externalLinkRegisterAtDispatchTarget.Count != instructions.Count)
+        {
+            return false;
+        }
+
+        var startStates = dispatchTargetIndices
+            .Select(index => (InstructionIndex: index, ExternalLinkRegister: externalLinkRegisterAtDispatchTarget[index]))
+            .ToArray();
         if (!TryReachAnyInstruction(
                 graph,
-                dispatchTargetIndices,
+                instructions,
+                startStates,
                 dependentIndex,
                 blockedIndex: -1,
                 out var dependentReachable,
@@ -3210,7 +3244,8 @@ public static class Aarch64JumpTableResolver
 
         if (!TryReachAnyInstruction(
                 graph,
-                dispatchTargetIndices,
+                instructions,
+                startStates,
                 dependentIndex,
                 producerIndex,
                 out var reachableWithoutProducer,
@@ -3224,6 +3259,7 @@ public static class Aarch64JumpTableResolver
 
     private static bool DominatesEveryModeledPathTo(
         JumpTableControlFlowGraph graph,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int dominatorIndex,
         int targetIndex)
     {
@@ -3238,6 +3274,7 @@ public static class Aarch64JumpTableResolver
 
         if (!TryReachInstruction(
                 graph,
+                instructions,
                 startIndex: 0,
                 targetIndex,
                 blockedIndex: -1,
@@ -3251,6 +3288,7 @@ public static class Aarch64JumpTableResolver
 
         if (!TryReachInstruction(
                 graph,
+                instructions,
                 startIndex: 0,
                 targetIndex,
                 blockedIndex: dominatorIndex,
@@ -3265,6 +3303,7 @@ public static class Aarch64JumpTableResolver
 
     private static bool TryReachInstruction(
         JumpTableControlFlowGraph graph,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int startIndex,
         int targetIndex,
         int blockedIndex,
@@ -3272,7 +3311,8 @@ public static class Aarch64JumpTableResolver
         out bool unknownBeforeTarget)
         => TryReachAnyInstruction(
             graph,
-            new[] { startIndex },
+            instructions,
+            new[] { (InstructionIndex: startIndex, ExternalLinkRegister: true) },
             targetIndex,
             blockedIndex,
             out targetReachable,
@@ -3280,7 +3320,8 @@ public static class Aarch64JumpTableResolver
 
     private static bool TryReachAnyInstruction(
         JumpTableControlFlowGraph graph,
-        IReadOnlyList<int> startIndices,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        IReadOnlyList<(int InstructionIndex, bool ExternalLinkRegister)> startStates,
         int targetIndex,
         int blockedIndex,
         out bool targetReachable,
@@ -3288,45 +3329,54 @@ public static class Aarch64JumpTableResolver
     {
         targetReachable = false;
         unknownBeforeTarget = false;
-        if (startIndices.Count == 0
+        if (startStates.Count == 0
             || targetIndex < 0
             || targetIndex >= graph.Successors.Length
-            || startIndices.Any(startIndex => startIndex < 0 || startIndex >= graph.Successors.Length))
+            || graph.Successors.Length != instructions.Count
+            || startStates.Any(startState => startState.InstructionIndex < 0
+                || startState.InstructionIndex >= graph.Successors.Length))
         {
             return false;
         }
 
-        var visited = new bool[graph.Successors.Length];
-        var pending = new Stack<int>();
-        foreach (var startIndex in startIndices)
+        var visited = new HashSet<(int InstructionIndex, bool ExternalLinkRegister)>();
+        var pending = new Stack<(int InstructionIndex, bool ExternalLinkRegister)>();
+        foreach (var startState in startStates)
         {
-            pending.Push(startIndex);
+            pending.Push(startState);
         }
 
         while (pending.Count > 0)
         {
-            var index = pending.Pop();
-            if (index == blockedIndex || visited[index])
+            var (index, externalLinkRegister) = pending.Pop();
+            if (index == blockedIndex || !visited.Add((index, externalLinkRegister)))
             {
                 continue;
             }
 
-            visited[index] = true;
             if (index == targetIndex)
             {
                 targetReachable = true;
                 continue;
             }
 
-            if (graph.HasUnresolvedControlFlowEdge[index])
+            if (IsUnknownControlFlowAtLinkRegisterState(graph, instructions, index, externalLinkRegister))
             {
                 unknownBeforeTarget = true;
                 continue;
             }
 
+            var instruction = instructions[index].Decode.Instruction;
+            if (instruction is null)
+            {
+                unknownBeforeTarget = true;
+                continue;
+            }
+
+            var successorLinkRegister = externalLinkRegister && !WritesLinkRegister(instruction);
             foreach (var successor in graph.Successors[index])
             {
-                pending.Push(successor);
+                pending.Push((successor, successorLinkRegister));
             }
         }
 

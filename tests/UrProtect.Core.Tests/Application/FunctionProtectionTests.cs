@@ -887,6 +887,85 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordEntryPrefixReturnWithClobberedX30IsUnknownBeforeDispatch()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableEntryPrefixReturnsToIndexedLoadPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var entryBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1200);
+        Assert.Equal(Aarch64ControlFlowKind.ConditionalBranch, entryBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1250UL, entryBranch.Decode.Instruction.DirectTarget);
+        var prefixAdr = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1250);
+        Assert.Equal("adr", prefixAdr.Decode.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(0x1218UL, prefixAdr.Decode.Instruction.DirectTarget);
+        var prefixReturn = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1254);
+        Assert.Equal(Aarch64ControlFlowKind.Return, prefixReturn.Decode.Instruction!.ControlFlow);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordEntryPrefixExternalBranchWithClobberedX30IsUnknownBeforeDispatch()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableEntryPrefixBranchesToExternalTailPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1260
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var entryBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1200);
+        Assert.Equal(0x1250UL, entryBranch.Decode.Instruction!.DirectTarget);
+        var prefixAdr = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1250);
+        Assert.Equal(0x1218UL, prefixAdr.Decode.Instruction!.DirectTarget);
+        var externalBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1254);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, externalBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1260UL, externalBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SignedHalfwordDispatchCallAtDecodedEndCannotAssumeExternalTailReturnIsTerminal()
     {
         using var temporary = new TemporaryDirectory();
@@ -914,6 +993,44 @@ public sealed class FunctionProtectionTests
         var calleeTailBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1244);
         Assert.Equal(Aarch64ControlFlowKind.DirectBranch, calleeTailBranch.Decode.Instruction!.ControlFlow);
         Assert.Equal(0x1260UL, calleeTailBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordCallAtDecodedEndToLoopFailsClosedOnMissingContinuation()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableCallAtDecodedRangeEndToInFunctionLoopPie();
+        Assert.Equal(0x14000000u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x244, sizeof(uint))));
+        Assert.Equal(0x97FFFFFEu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x24C, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var loop = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1244);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, loop.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, loop.Decode.Instruction.DirectTarget);
+        var finalCall = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x124C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectCall, finalCall.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, finalCall.Decode.Instruction.DirectTarget);
         Assert.False(analysis.IsComplete);
         Assert.Empty(analysis.JumpTableResolutions);
         Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);

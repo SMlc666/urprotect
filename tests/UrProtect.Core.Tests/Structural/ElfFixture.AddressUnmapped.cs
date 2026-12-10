@@ -7,6 +7,150 @@ namespace UrProtect.Core.Tests.Structural;
 
 internal static partial class ElfFixture
 {
+    public static byte[] RelativeJumpTableEntryPrefixReturnsToIndexedLoadPie() =>
+        RelativeJumpTableEntryPrefixExitPie(externalTailBranch: false);
+
+    public static byte[] RelativeJumpTableEntryPrefixBranchesToExternalTailPie() =>
+        RelativeJumpTableEntryPrefixExitPie(externalTailBranch: true);
+
+    private static byte[] RelativeJumpTableEntryPrefixExitPie(bool externalTailBranch)
+    {
+        var bytes = RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+
+        const int codeOffset = 0x200;
+        const int originalCodeSize = 0x4C;
+        const int codeSize = 0x58;
+        const int originalTableOffset = codeOffset + originalCodeSize;
+        const int tableOffset = codeOffset + codeSize;
+        const int tableSize = 4 * sizeof(short);
+        const int sectionHeaderOffset = 0x300;
+        const int symbolTableOffset = 0x500;
+        const int targetSymbolIndex = 3;
+        const ulong indexedLoadAddress = 0x1218;
+
+        bytes.AsSpan(originalTableOffset, tableSize).CopyTo(bytes.AsSpan(tableOffset));
+        bytes.AsSpan(codeOffset, originalCodeSize).CopyTo(bytes.AsSpan(codeOffset + sizeof(uint)));
+
+        // The new entry branch selects a prefix-only LR-clobber route. Its
+        // fallthrough retains the original guarded jump-table sequence.
+        WriteUInt32(bytes.AsSpan(), codeOffset, EncodeConditionalBranch(0x1200, 0x1250, conditionCode: 0));
+        WriteUInt32(bytes.AsSpan(), codeOffset + (2 * sizeof(uint)), 0x91096021); // ADD X1, X1, #0x258
+
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            Address: 0x1250,
+            TargetOrImmediate: indexedLoadAddress,
+            DestinationRegister: 30));
+        if (!adr.IsSuccess)
+        {
+            throw new InvalidOperationException(adr.Diagnostic);
+        }
+
+        WriteUInt32(bytes.AsSpan(), codeOffset + originalCodeSize + sizeof(uint), adr.Encoding);
+        if (externalTailBranch)
+        {
+            const ulong externalTargetAddress = 0x1260;
+            var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+                Aarch64InstructionEncodingFamily.Branch26,
+                Address: 0x1254,
+                TargetOrImmediate: externalTargetAddress));
+            if (!branch.IsSuccess)
+            {
+                throw new InvalidOperationException(branch.Diagnostic);
+            }
+
+            WriteUInt32(bytes.AsSpan(), codeOffset + originalCodeSize + (2 * sizeof(uint)), branch.Encoding);
+            var targetFileOffset = codeOffset + checked((int)(externalTargetAddress - 0x1200));
+            WriteUInt32(bytes.AsSpan(), targetFileOffset, 0xD65F03C0); // owned tail_target: RET X30
+            var loadSize = checked((ulong)(targetFileOffset + sizeof(uint) - codeOffset));
+            WriteUInt64(bytes.AsSpan(), SecondProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize, loadSize);
+            WriteUInt64(bytes.AsSpan(), SecondProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize, loadSize);
+            WriteUInt64(
+                bytes.AsSpan(),
+                sectionHeaderOffset + (4 * ElfConstants.SectionHeaderSize64) + 32,
+                loadSize);
+
+            var strings = Encoding.ASCII.GetBytes("\0tls_value\0tail_selected\0tail_target\0");
+            var targetNameOffset = checked((uint)strings.Length - (uint)"tail_target\0".Length);
+            strings.CopyTo(bytes.AsSpan(0x580));
+            WriteUInt64(bytes.AsSpan(), sectionHeaderOffset + ElfConstants.SectionHeaderSize64 + 24, 0x580);
+            WriteUInt64(bytes.AsSpan(), sectionHeaderOffset + ElfConstants.SectionHeaderSize64 + 32, checked((ulong)strings.Length));
+            WriteUInt64(
+                bytes.AsSpan(),
+                sectionHeaderOffset + (2 * ElfConstants.SectionHeaderSize64) + 32,
+                checked((ulong)((targetSymbolIndex + 1) * ElfConstants.SymbolEntrySize64)));
+
+            var targetSymbolOffset = symbolTableOffset + (targetSymbolIndex * ElfConstants.SymbolEntrySize64);
+            WriteUInt32(bytes.AsSpan(), targetSymbolOffset, targetNameOffset);
+            bytes[targetSymbolOffset + 4] = (byte)((1 << 4) | ElfConstants.SttFunc);
+            BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(targetSymbolOffset + 6), 4);
+            WriteUInt64(bytes.AsSpan(), targetSymbolOffset + 8, externalTargetAddress);
+            WriteUInt64(bytes.AsSpan(), targetSymbolOffset + 16, sizeof(uint));
+        }
+        else
+        {
+            WriteUInt32(bytes.AsSpan(), codeOffset + originalCodeSize + (2 * sizeof(uint)), 0xD65F03C0); // RET X30
+            WriteUInt64(
+                bytes.AsSpan(),
+                SecondProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize,
+                checked((ulong)(codeSize + tableSize)));
+            WriteUInt64(
+                bytes.AsSpan(),
+                SecondProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize,
+                checked((ulong)(codeSize + tableSize)));
+            WriteUInt64(
+                bytes.AsSpan(),
+                sectionHeaderOffset + (4 * ElfConstants.SectionHeaderSize64) + 32,
+                codeSize);
+        }
+
+        WriteUInt64(bytes.AsSpan(), symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16, codeSize);
+        return bytes;
+    }
+
+    public static byte[] RelativeJumpTableCallAtDecodedRangeEndToInFunctionLoopPie()
+    {
+        var bytes = RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetFallsThroughFunctionEnd: true);
+        var words = new uint[]
+        {
+            0x90000001, // ADRP X1, table page
+            0x91094021, // ADD X1, X1, #0x250
+            0x71000C1F, // CMP W0, #3
+            0x54000049, // B.LS in-range table load
+            0x14000005, // B to in-range block at 0x1224
+            0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+            0x10000063, // ADR X3, first table target at 0x1224
+            0x8B22A861, // ADD X1, X3, W2, SXTH #2
+            0xD61F0020, // BR X1
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0x14000000, // in-function callee at 0x1244: loop forever
+            0xD503201F, // table destination falls through to final BL
+            0x97FFFFFE, // final decoded instruction: BL 0x1244
+        };
+        WriteWords(bytes, words);
+        var entries = new short[] { 0, 9, 8, 7 };
+        for (var index = 0; index < 4; index++)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(
+                bytes.AsSpan(0x250 + (index * sizeof(short)), sizeof(short)),
+                entries[index]);
+        }
+
+        return bytes;
+    }
+
     public static byte[] RelativeJumpTableExternalBranchAfterLinkRegisterClobberPie()
     {
         var bytes = RelativeJumpTableFunctionPie(
