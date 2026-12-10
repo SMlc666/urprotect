@@ -289,7 +289,8 @@ public sealed class DynamicImportOwnerWorkflowTests
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
 
-        var emitted = new ProtectedImageProducer().Emit(
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(
@@ -422,7 +423,8 @@ public sealed class DynamicImportOwnerWorkflowTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
-        var emitted = new ProtectedImageProducer().Emit(
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(
@@ -443,7 +445,10 @@ public sealed class DynamicImportOwnerWorkflowTests
             ProducerId,
             ProducerBuild,
             ConsumerId,
-            ConsumerBuild);
+            ConsumerBuild)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
+        };
         return new Scenario(source, sourceHash, requestHash, artifact, rehydrationOptions);
     }
 

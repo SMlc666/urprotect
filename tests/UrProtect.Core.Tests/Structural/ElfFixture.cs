@@ -1095,7 +1095,52 @@ internal static partial class ElfFixture
         WriteUInt64(span, symbolOffset + 8, functionAddress);
         WriteUInt64(span, symbolOffset + 16, functionSize);
         entryName.CopyTo(span[stringFileOffset..]);
+        AddSectionNameTable(bytes);
         return bytes;
+    }
+
+    private static void AddSectionNameTable(byte[] bytes)
+    {
+        const int sectionHeaderStart = 0x300;
+        const int sectionHeaderCount = 7;
+        const int sectionNameTableOffset = 0x5A0;
+        const int sectionNameTableIndex = sectionHeaderCount - 1;
+        var names = "\0.strtab\0.symtab\0.tdata\0.text\0.shstrtab\0"u8;
+        names.CopyTo(bytes.AsSpan(sectionNameTableOffset));
+
+        WriteUInt16(bytes, ElfHeaderOffsets.SectionHeaderCount, sectionHeaderCount);
+        WriteUInt16(bytes, ElfHeaderOffsets.SectionNameIndex, sectionNameTableIndex);
+
+        var nameOffsets = new (int SectionIndex, uint NameOffset)[]
+        {
+            (1, 1),
+            (2, 9),
+            (3, 17),
+            (4, 24),
+        };
+        foreach (var (sectionIndex, nameOffset) in nameOffsets)
+        {
+            WriteUInt32(
+                bytes,
+                sectionHeaderStart + (sectionIndex * ElfConstants.SectionHeaderSize64),
+                nameOffset);
+        }
+
+        var sectionNameHeaderOffset = sectionHeaderStart
+            + (sectionNameTableIndex * ElfConstants.SectionHeaderSize64);
+        WriteUInt32(bytes, sectionNameHeaderOffset, 30);
+        WriteSectionHeader(
+            bytes,
+            sectionNameHeaderOffset,
+            ElfConstants.ShtStrTab,
+            flags: 0,
+            address: 0,
+            fileOffset: sectionNameTableOffset,
+            size: (ulong)names.Length,
+            link: 0,
+            info: 0,
+            alignment: 1,
+            entrySize: 0);
     }
 
     private static void UpdateHostContextDynamicEntrySize(byte[] bytes, ulong functionSize) =>

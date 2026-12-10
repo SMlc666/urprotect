@@ -41,6 +41,8 @@ public sealed record RehydrationOptions(
 {
     /// <summary>Trusted host-only provider input required to rederive external-table proofs.</summary>
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
+
+    internal Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? IndirectCallOwnerEvidenceProviderFactory { get; init; }
 }
 
 public sealed record NativeImageDescriptor(
@@ -250,7 +252,11 @@ public static class GenericRehydrationEngine
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
         if (document is not null && sourceFile is not null)
         {
-            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(sourceFile, document, diagnostics);
+            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
+                sourceFile,
+                document,
+                diagnostics,
+                options.IndirectCallOwnerEvidenceProviderFactory);
             if (semanticSnapshot is not null && !diagnostics.HasErrors)
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
@@ -376,7 +382,8 @@ public static class GenericRehydrationEngine
     private static SemanticPlanSnapshot? ValidateSemanticPlanSnapshotPresence(
         ElfFile source,
         ProtectedImageDocument document,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory)
     {
         var regions = document.Operations.OfType<ProtectedImageEmitRegion>().ToArray();
         var selectedTlsRelocations = source.TlsMetadata.StaticRelocations
@@ -426,8 +433,8 @@ public static class GenericRehydrationEngine
         }
 
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
-        var indirectCallFunctionOwnerEvidenceProvider = new IndirectCallFunctionOwnerEvidenceProvider(
-            unwindFdeOwnerEvidenceProvider);
+        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
+            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -447,11 +454,13 @@ public static class GenericRehydrationEngine
             || !InImageFunctionCallOwnerValidator.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
@@ -471,7 +480,12 @@ public static class GenericRehydrationEngine
             // Non-TLS semantic plans, including indirect-target plans, are
             // validated by the canonical codec and retained as the rehydration
             // handoff contract. They do not require PT_TLS projection.
-            return ValidateDynamicImportLogicalOutputMap(source, document, decoded.Snapshot, diagnostics)
+            return ValidateDynamicImportLogicalOutputMap(
+                    source,
+                    document,
+                    decoded.Snapshot,
+                    diagnostics,
+                    indirectCallFunctionOwnerEvidenceProvider)
                 ? decoded.Snapshot : null;
         }
 
@@ -603,7 +617,12 @@ public static class GenericRehydrationEngine
             }
         }
 
-        return valid && ValidateDynamicImportLogicalOutputMap(source, document, decoded.Snapshot, diagnostics)
+        return valid && ValidateDynamicImportLogicalOutputMap(
+            source,
+            document,
+            decoded.Snapshot,
+            diagnostics,
+            indirectCallFunctionOwnerEvidenceProvider)
             ? decoded.Snapshot : null;
     }
 
@@ -1136,7 +1155,8 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
             .OrderBy(function => function.SourceRange.VirtualAddress.Value)
@@ -1318,7 +1338,8 @@ public static class GenericRehydrationEngine
                 snapshot,
                 selectedSourceRangesForImportValidation,
                 sourceInstructionsForImportValidation,
-                diagnostics))
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider))
         {
             valid = false;
         }

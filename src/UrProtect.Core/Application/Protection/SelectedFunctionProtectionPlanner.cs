@@ -22,10 +22,14 @@ internal sealed record SelectedFunctionProtectionPlan(
 internal sealed class SelectedFunctionProtectionPlanner
 {
     private readonly AsmStoneAdapter decoder;
+    private readonly Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory;
 
-    public SelectedFunctionProtectionPlanner(AsmStoneAdapter decoder)
+    public SelectedFunctionProtectionPlanner(
+        AsmStoneAdapter decoder,
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory = null)
     {
         this.decoder = decoder ?? throw new ArgumentNullException(nameof(decoder));
+        this.indirectCallOwnerEvidenceProviderFactory = indirectCallOwnerEvidenceProviderFactory;
     }
 
     public SelectedFunctionProtectionPlan Analyze(
@@ -106,8 +110,8 @@ internal sealed class SelectedFunctionProtectionPlanner
         var hasFlattening = orderedPasses.Contains(ProtectionPass.ControlFlowFlattening);
         var hasPermutation = orderedPasses.Contains(ProtectionPass.RegisterPermutation);
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(parsed.File);
-        var indirectCallFunctionOwnerEvidenceProvider = new IndirectCallFunctionOwnerEvidenceProvider(
-            unwindFdeOwnerEvidenceProvider);
+        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(parsed.File)
+            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
             parsed.File,
             decoder,

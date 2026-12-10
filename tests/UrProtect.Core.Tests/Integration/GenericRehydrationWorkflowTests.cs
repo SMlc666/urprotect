@@ -32,12 +32,21 @@ public sealed class GenericRehydrationTests
         Assert.Empty(parsed.File!.RelaRelocations);
         var entry = Assert.Single(parsed.File.FunctionSymbols, function =>
             function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var entryInventoryProvider = (FixtureClosedEntryInventoryEvidenceProvider)
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()(parsed.File);
+        Assert.True(entryInventoryProvider.TryProveClosedFunctionEntry(
+            parsed.File,
+            entry,
+            entry.Value,
+            checked(entry.Value + entry.Size),
+            out _), entryInventoryProvider.LastFailure);
         var request = new FunctionProtectionOptions(
             new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
-        var producer = new ProtectedImageProducer().Emit(
+        var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(

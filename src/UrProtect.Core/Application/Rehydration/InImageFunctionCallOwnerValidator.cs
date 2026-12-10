@@ -17,7 +17,8 @@ internal static class InImageFunctionCallOwnerValidator
     public static bool ValidateSourceElf(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -34,7 +35,8 @@ internal static class InImageFunctionCallOwnerValidator
         var valid = true;
         var expected = new Dictionary<ulong, Aarch64RuntimeIndirectCallResolution>();
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(source);
-        var functionOwnerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var functionOwnerProvider = indirectCallFunctionOwnerEvidenceProvider
+            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
         var sourceFunctions = source.FunctionSymbols
             .GroupBy(function => (function.Value, function.Size))
             .ToDictionary(group => group.Key, group => group.First());
