@@ -772,8 +772,13 @@ entry-prefix and base-dominance X30 propagation fix is confirmed by hosted run
 at code/PR head `c8ae262` (18 passed / 24 skipped; matrix, managed tests, and
 quality gate succeeded); this confirms `c1787de`. The **14 positives / 20
 rejections** still belong to run #48424666886 at `a424d30`. The additional
-exit-aware `HasCallOrClobberOnPath` update was added after `c8ae262` and awaits
-hosted matrix confirmation. Nightly and release remain open.
+exit-aware `HasCallOrClobberOnPath` update is confirmed by hosted run
+[#48493967394](https://github.com/SMlc666/urprotect/actions/runs/48493967394)
+at code/PR head `d4da65e` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded); this confirms `f163cef`. The **14 positives / 20
+rejections** still belong to run #48424666886 at `a424d30`. This docs-only
+commit is the PR head; CI on it confirms documentation only, not a new evidence
+run. Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
