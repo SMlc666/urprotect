@@ -2985,6 +2985,14 @@ public static class Aarch64JumpTableResolver
                     unresolvedControlFlowEdges[index] = true;
                     break;
                 case Aarch64ControlFlowKind.Return:
+                    if (!IsOrdinaryFunctionExitReturn(instruction))
+                    {
+                        // RET Xn can transfer to the indexed load or another
+                        // unmodeled path. Only RET X30 is a proven function
+                        // exit for this bounded guard proof.
+                        unresolvedControlFlowEdges[index] = true;
+                    }
+
                     break;
                 default:
                     return false;
@@ -2995,6 +3003,18 @@ public static class Aarch64JumpTableResolver
 
         graph = new JumpTableControlFlowGraph(successors, unresolvedControlFlowEdges, indicesByAddress);
         return true;
+    }
+
+    private static bool IsOrdinaryFunctionExitReturn(Aarch64Instruction instruction)
+    {
+        const uint ReturnOpcodeMask = 0xFFFF_FC1Fu;
+        const uint ReturnOpcode = 0xD65F_0000u;
+        const int ReturnRegisterShift = 5;
+        const uint LinkRegisterIndex = 30;
+
+        return string.Equals(instruction.Mnemonic, "RET", StringComparison.OrdinalIgnoreCase)
+            && (instruction.Encoding & ReturnOpcodeMask) == ReturnOpcode
+            && ((instruction.Encoding >> ReturnRegisterShift) & 0x1Fu) == LinkRegisterIndex;
     }
 
     private static bool ProducerDominatesEveryDispatchRouteToDependent(

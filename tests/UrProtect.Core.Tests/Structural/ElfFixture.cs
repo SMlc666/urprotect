@@ -1163,7 +1163,8 @@ internal static partial class ElfFixture
         bool negativeSignedHalfwordDisplacement = false,
         bool dispatchTargetBackedgeClobbersTableBase = false,
         bool dispatchTargetReentersGuardAfterIndexClobber = false,
-        bool dispatchTargetCallsIndexedLoad = false)
+        bool dispatchTargetCallsIndexedLoad = false,
+        bool dispatchTargetReturnsToIndexedLoad = false)
     {
         if (new[]
             {
@@ -1173,6 +1174,7 @@ internal static partial class ElfFixture
                 dispatchTargetBackedgeClobbersTableBase,
                 dispatchTargetReentersGuardAfterIndexClobber,
                 dispatchTargetCallsIndexedLoad,
+                dispatchTargetReturnsToIndexedLoad,
             }.Count(value => value) > 1)
         {
             throw new ArgumentException("Select only one jump-table control-flow regression fixture.");
@@ -1206,6 +1208,13 @@ internal static partial class ElfFixture
                 "The dispatch-target call fixture requires a guarded signed-halfword table.");
         }
 
+        if (dispatchTargetReturnsToIndexedLoad
+            && (!useSignedHalfwordScaledTable || !useGuardedBranchToHalfwordTable))
+        {
+            throw new ArgumentException(
+                "The dispatch-target return fixture requires a guarded signed-halfword table.");
+        }
+
         if (negativeSignedHalfwordDisplacement
             && (!useSignedHalfwordScaledTable
                 || useGuardedBranchToHalfwordTable
@@ -1222,6 +1231,7 @@ internal static partial class ElfFixture
             || branchAroundTableBaseProducer
             || dispatchTargetReentersGuardAfterIndexClobber
             || dispatchTargetCallsIndexedLoad
+            || dispatchTargetReturnsToIndexedLoad
             ? 0x50
             : useGuardedBranchToHalfwordTable ? 0x4C : 0x48;
         var tableOffset = codeOffset + codeSize;
@@ -1247,7 +1257,32 @@ internal static partial class ElfFixture
             symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16,
             checked((ulong)codeSize));
 
-        var words = dispatchTargetCallsIndexedLoad
+        var words = dispatchTargetReturnsToIndexedLoad
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91094021, // ADD X1, X1, #0x250
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x1400000D, // B to out-of-range default
+                0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x10FFFF85, // case0: ADR X5, indexed load at 0x1214
+                0xD65F00A0, // RET X5; returns to the indexed load without a guard
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // RET
+                0xD503201F, // trailing alignment padding
+                0xD503201F,
+            }
+            : dispatchTargetCallsIndexedLoad
             ? new uint[]
             {
                 0x90000001, // ADRP X1, table page
