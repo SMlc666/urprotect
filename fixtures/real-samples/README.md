@@ -676,38 +676,49 @@ production architecture-boundary check and protection-policy, PR manifest,
 and runtime-closure validators passed. These x86_64 CLI replays do not execute
 the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
-### Elimination Slice 8: BLR target provenance — local status
+### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
 
-The six locked rows are `aria2` `dynsym:27` (BLR X3 at 4,740), `cpio`
-`dynsym:141` (BLR X3 at 92,644), `gnu-tar` `dynsym:240` (BLR X3 at
-262,292), `git` `dynsym:262` (BLR X2 at 2,599,656), `caddy` `dynsym:140`
-(BLR X2 at `0x4714f8`), and `git-lfs` `dynsym:83` (BLR X2 at `0x4684a8`).
-Each fresh Release CLI replay used an ELF member whose SHA-256 matched the
-policy source binding. The hosted **14 validated positives / 20 rejections
-among the 34 selected rows** remain
-attributed to run
+Hosted run [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
+is bound to code/evidence head `c5c51ba`. Its PR-tier artifact retains **14
+validated positives / 20 rejections among the 34 selected rows**; the six
+Slice 8 classifications matched local CLI replays at that same code head. The
+original 14/20 baseline remains attributed to
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code/evidence head `a424d30`; this run predates Slice 8. No Slice 8 hosted
-confirmation exists yet; it awaits a future director push and hosted run.
+at `a424d30`. Run #48567233394 confirms the original Slice 8 implementation,
+not the five review fixes below. The review fixes have local verification and
+await a hosted matrix run; this is PR-tier evidence only.
 
-| Row | Source-derived BLR target | Local CLI outcome |
-| --- | --- | --- |
-| `aria2` | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the object class or virtual slot targets. | `IndirectTargetUnresolved`; no candidate published. |
-| `cpio` | X28 parser state → callback load from malloc-backed descriptor state. | `IndirectTargetUnresolved`; no bounded callback target set retained. |
-| `gnu-tar` | Its own locked bytes independently show X28 parser state → callback load. | `IndirectTargetUnresolved`; no bounded callback target set retained. |
-| `git` | Unique `R_AARCH64_RELATIVE` slot `0x3a13f0` → addend `0x27a360`, exact executable FDE start. | BLR owner proof succeeds; candidate stops at `ProtectionUnsupportedInstruction` at 2,599,704, the bounded-end `__stack_chk_fail@plt` call. |
-| `caddy` | ADRP/ADD target `0x46e090` is exact Go pclntab entry `runtime.rt0_go`, extent `0x46e090..0x46e170`. | BLR owner proof succeeds; `FunctionAnalysisIncomplete` at `0x47150c` on `svc; B self; UDF`. |
-| `git-lfs` | ADRP/ADD target `0x465050` is exact Go pclntab entry `runtime.rt0_go`, extent `0x465050..0x465130`. | BLR owner proof succeeds; `FunctionAnalysisIncomplete` at `0x4684bc` on `svc; B self; UDF`. |
+| Row | Source-derived BLR target | Hosted outcome at `c5c51ba` | Current local CLI outcome after review fixes |
+| --- | --- | --- | --- |
+| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable; no candidate. |
+| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644; closed-entry inventory unavailable; no candidate. |
+| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292; closed-entry inventory unavailable; no candidate. |
+| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656; closed-entry inventory unavailable and slot fails RELRO; no candidate. |
+| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`; closed-entry inventory unavailable; no candidate. |
+| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`; closed-entry inventory unavailable; no candidate. |
 
-The implementation accepts only bounded source-derived owner evidence: exact
-function/FDE starts, validated Go pclntab entries, or a unique writable
-file-backed RELATIVE slot resolving to an exact in-image function. Register
-provenance is tracked through modeled CFG routes and invalidated at writes,
-calls, ambiguous merges, and unsafe cycle re-entry. The callbacks and
-virtual-dispatch target sets remain engineering blockers; none is claimed
-fundamentally impossible. No candidate was published and none of these local
-results counts as a validated positive. `child.general-ownership` remains
-open; the implementation does not scan the whole code image for owners.
+The review fixes require PT_GNU_RELRO coverage before a RELATIVE slot can be
+treated as immutable; discard address provenance after W-register arithmetic;
+invalidate X19–X29 across Go or unknown-ABI calls; require source-digest-bound
+closed-entry evidence covering incoming direct-control-flow and
+exception/unwind transfers; and enforce ARM64 Go pclntab quantum 4 plus aligned
+text, entries, and ranges. The production provider cannot establish an
+exhaustive closed-entry inventory from symbol/FDE and relocation evidence, so
+all six fresh CLI runs fail closed before candidate publication. The Git slot
+`0x3a13f0` is outside the RELRO range as a separate reason its old owner proof
+is no longer accepted. These are unresolved blockers, not impossibility
+findings or validated positives. `child.general-ownership` remains open; no
+full-code scan was added.
+
+The Release test assembly built with zero warnings/errors and the direct
+focused-method harness passed 34/34 invocations, including RELRO, W arithmetic,
+Go-call clobber, closed-entry, and malformed-pclntab regressions. The normal
+filtered VSTest run timed out after 90 seconds without returning test results
+and is not counted as a pass. Freshly downloaded archives and extracted ELF
+members matched all six locked SHA-256 values; the Release CLI was rebuilt with
+zero warnings/errors and all six exact selectors exited 4 with no candidate
+file published. No Slice 8 row is a validated positive under the stricter
+local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
 [#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)

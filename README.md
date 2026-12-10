@@ -780,29 +780,35 @@ rejections** still belong to run #48424666886 at `a424d30`. This docs-only
 commit is the PR head; CI on it confirms documentation only, not a new evidence
 run. Nightly and release remain open.
 
-### Elimination Slice 8: BLR target provenance — local status
+### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
 
-The six rows are `aria2` `dynsym:27`, `cpio` `dynsym:141`, `gnu-tar`
-`dynsym:240`, `git` `dynsym:262`, `caddy` `dynsym:140`, and `git-lfs`
-`dynsym:83`. Fresh Release CLI runs used locked ELF members matching each
-policy source hash. The hosted baseline remains **14 validated positives / 20
-rejections among the 34 selected rows**, attributed to run
+Hosted run [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
+is bound to code/evidence head `c5c51ba`. Its PR-tier matrix retained **14
+validated positives and 20 rejections among 34 selected rows**; the six Slice 8
+classifications matched the local CLI replays at that same code head. The
+14/20 historical baseline remains attributed to
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code/evidence head `a424d30`; Slice 8 has no hosted result yet, and its
-hosted confirmation awaits a future run after the director pushes.
+at `a424d30`. Run #48567233394 confirms the original Slice 8 implementation;
+it predates the five formal-review fixes listed below. Those fixes have local
+verification but await a hosted matrix run. This is PR-tier evidence only.
 
-The three callback/virtual-dispatch rows (`aria2`, `cpio`, `gnu-tar`) remain
-`IndirectTargetUnresolved`, because the retained selected-function evidence
-does not bound their runtime target sets. For `git`, an exact RELATIVE slot
-and FDE prove the BLR owner, but candidate production stops at the direct
-`__stack_chk_fail@plt` call at the bounded function end, where no in-function
-return continuation is modeled. For `caddy` and `git-lfs`, exact Go pclntab entries
-prove the BLR owner; CFG analysis then rejects the retained `svc; B self; UDF`
-tail pattern as `FunctionAnalysisIncomplete`. None of the six published a
-candidate locally. These are unresolved engineering blockers, not
-impossibility findings or validated positives. The new proof is bounded to
-exact symbol/FDE, validated Go function-entry, and exact RELATIVE-slot evidence;
-`child.general-ownership` remains open and no full-code scan was added.
+The review fixes require RELRO coverage before treating a RELATIVE pointer slot
+as immutable (Git's slot `0x3a13f0` is outside the locked ELF's RELRO range),
+discard address provenance after W-register arithmetic, invalidate X19–X29
+across Go or unknown-ABI calls, and require source-digest-bound closed-entry
+evidence covering direct-control-flow and exception/unwind entries. No current
+production provider can establish that exhaustive inventory from the available
+symbol/FDE and relocation records, so the proof now fails closed. Go pclntab
+parsing also requires ARM64 quantum 4 and aligned text, entries, and ranges.
+
+Fresh Release CLI replays now reject all six locked rows before candidate
+publication with `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the
+selected BLR: `aria2` 4,740; `cpio` 92,644; `gnu-tar` 262,292; `git` 2,599,656;
+`caddy` `0x4714f8`; and `git-lfs` `0x4684a8`. The current blocker is missing
+closed-entry inventory for each row; Git's RELATIVE slot additionally fails
+the new RELRO requirement. These are unresolved engineering debt, not
+impossibility findings or validated positives. `child.general-ownership`
+remains open, and no full-code scan was added.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
