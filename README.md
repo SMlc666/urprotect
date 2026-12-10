@@ -630,9 +630,10 @@ binary run #48087701714 superseded the pre-refresh totals with six validated
 positives and 28 terminal rejections across all 34 selected functions. Run
 #48213475610 later recorded 8/26, and PR #59's final run #48233350534 records
 14/20. PR #60's 14/20 row totals are from run #48424666886 at code/evidence
-head `a424d30`; hosted run #48450635664 at code/PR head `9630112` separately
-confirms the call-target proof change. Runs #48332112597 at `9ebc3ac` and
-#48311229433 at `b2d5fca` are historical Slice 7 snapshots.
+head `a424d30`; hosted run #48450635664 at code/PR head `9630112` confirms the
+call-target proof change, and run #48459205407 at head `584ada6` confirms the
+`RET Xn` operand-specific fail-closed change. Runs #48332112597 at `9ebc3ac`
+and #48311229433 at `b2d5fca` are historical Slice 7 snapshots.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -750,9 +751,13 @@ The director-verified summary was 18 passing / 24 skipped with no rerun. This
 confirms call-target modeling in `26ea809`. The **14 positives / 20 rejections**
 above remain attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code head `a424d30`. The RET-Xn fail-closed change in this revision was added
-after `9630112` and still needs its own hosted matrix confirmation. Nightly and
-release remain open.
+at code head `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407)
+completed successfully at code/PR head `584ada6`; the real-sample matrix,
+managed tests, and CI quality gate passed, with a director-verified summary of
+18 passed / 24 skipped. It confirms the `RET Xn` operand-specific fail-closed
+change in `3627a3c`. The newer X30-value tracking and bounded-fallthrough
+changes were added after `584ada6` and still need hosted matrix confirmation.
+Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

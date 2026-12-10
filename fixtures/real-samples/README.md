@@ -736,9 +736,13 @@ that code head. Hosted run
 completed successfully at code/PR head `9630112`; its real-sample matrix,
 managed tests, and CI quality gate passed, with artifacts bound to that head.
 The director-verified summary was 18 passing / 24 skipped with no rerun. It
-confirms the call-target modeling in `26ea809`. The **14 positives / 20
-rejections** above remain attributed to run
+confirms the call-target modeling in `26ea809`. Hosted run
+[#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407)
+completed successfully at code/PR head `584ada6`; the real-sample matrix,
+managed tests, and CI quality gate passed, with a director-verified summary of
+18 passed / 24 skipped. It confirms the `RET Xn` operand-specific fail-closed
+change in `3627a3c`. The **14 positives / 20 rejections** above remain attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code head `a424d30`. The RET-Xn fail-closed change was added after
-`9630112`, so its hosted matrix confirmation is still pending. Nightly and
-release remain open.
+at code head `a424d30`. The newer X30-value tracking and bounded-fallthrough
+changes were added after `584ada6` and still need hosted matrix confirmation.
+Nightly and release remain open.
