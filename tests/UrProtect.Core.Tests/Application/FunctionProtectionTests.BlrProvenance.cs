@@ -202,6 +202,28 @@ public sealed partial class FunctionProtectionTests
             functionEnd,
             inner);
 
+    private static Aarch64FunctionAnalysis AnalyzeWithTestClosedEntryEvidence(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        Aarch64HostContextProofContext? proofContext = null,
+        AsmStoneAdapter? decoder = null)
+    {
+        if (!selectedFunction.TryGetEnd(out var functionEnd))
+        {
+            throw new InvalidOperationException("The test function has no bounded end.");
+        }
+
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selectedFunction,
+            selectedFunction.Value,
+            functionEnd,
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
+        return new Aarch64FunctionAnalyzer(decoder ?? new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selectedFunction, proofContext);
+    }
+
     private sealed class TestClosedEntryFunctionOwnerEvidenceProvider(
         ElfFile file,
         ElfFunctionSymbol selectedFunction,

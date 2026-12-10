@@ -1824,7 +1824,7 @@ public sealed partial class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void IntactHostContextEntryCallbackUsesApplicationMappedProofContext()
+    public void HostContextEntryCallbackStillRequiresClosedEntryEvidenceBeforePublication()
     {
         using var temporary = new TemporaryDirectory();
         var sourcePath = temporary.Path("input.elf");
@@ -1838,7 +1838,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
         var proofContext = CreateHostContextProofContext(parse.File!);
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, entry, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, entry, proofContext);
 
         var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
             sourcePath,
@@ -1863,9 +1863,14 @@ public sealed partial class FunctionProtectionTests
         var callback = Assert.Single(analysis.RuntimeIndirectCallResolutions);
         Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.HostContextCallback, callback.OwnerKind);
         Assert.Equal(HostContextContract.JoinImageThreadCallbackOffset, callback.HostContextFieldOffset);
-        Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
-        Assert.True(command.Published);
-        Assert.True(File.Exists(artifactPath));
+        Assert.False(command.IsSuccess);
+        Assert.False(command.Published);
+        Assert.Null(command.Role);
+        Assert.False(File.Exists(artifactPath));
+        Assert.False(File.Exists(rolePath));
+        Assert.Contains(command.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -1879,7 +1884,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File!,
             entry,
             CreateHostContextProofContext(parse.File!));
@@ -1921,7 +1926,7 @@ public sealed partial class FunctionProtectionTests
             && function.Size == entry.Size);
         var proofContext = CreateHostContextProofContext(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, nonEntry, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, nonEntry, proofContext);
         var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
             sourcePath,
             artifactPath,
@@ -1969,7 +1974,7 @@ public sealed partial class FunctionProtectionTests
         var entry = HostContextEntryFunction(changedParse.File!);
         Assert.Equal(proofContext.EntryFunction, entry);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(changedParse.File!, entry, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(changedParse.File!, entry, proofContext);
 
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Empty(analysis.RuntimeIndirectCallResolutions);
@@ -1986,7 +1991,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 20 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2016,7 +2021,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2046,7 +2051,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parsed.File);
         var function = HostContextEntryFunction(parsed.File!, 18 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parsed.File,
             function,
             CreateHostContextProofContext(parsed.File));
@@ -2085,10 +2090,11 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parsed.File);
         var function = HostContextEntryFunction(parsed.File!, 18 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer(decoder).Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parsed.File,
             function,
-            CreateHostContextProofContext(parsed.File));
+            CreateHostContextProofContext(parsed.File),
+            decoder);
         var result = new ProtectionWorkflow(new FunctionProtectionService(decoder)).ExecuteFinal(
             source,
             new FunctionProtectionOptions(
@@ -2112,7 +2118,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2140,7 +2146,7 @@ public sealed partial class FunctionProtectionTests
         var function = HostContextEntryFunction(parse.File!);
         var proofContext = CreateHostContextProofContext(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, function, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, function, proofContext);
 
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Contains(analysis.Diagnostics, candidate =>
@@ -2157,7 +2163,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2183,7 +2189,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2204,14 +2210,14 @@ public sealed partial class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void UnknownCallInvalidatesEarlierHostContextGuardsForReloadedCallback()
+    public void UnknownCallInvalidatesX19HostContextProvenanceBeforeReloadedCallback()
     {
         var source = ElfFixture.HostContextCallbackAfterUnknownCallPie();
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 19 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -2228,7 +2234,7 @@ public sealed partial class FunctionProtectionTests
             analysis.Diagnostics,
             candidate => candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
         Assert.Equal((ulong?)0x123C, diagnostic.Offset);
-        Assert.Contains("lacks dominating table-size", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("target provenance is missing", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -2240,7 +2246,7 @@ public sealed partial class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, functionSize);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
