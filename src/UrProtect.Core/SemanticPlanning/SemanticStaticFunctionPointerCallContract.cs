@@ -1,8 +1,6 @@
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
-using UrProtect.Core.UnwindMetadata;
-using UrProtect.Core.Application.Protection;
 
 namespace UrProtect.Core.SemanticPlanning;
 
@@ -193,12 +191,18 @@ public static class SemanticStaticFunctionPointerCallContract
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics) =>
-        ValidateSourceElf(source, snapshot, diagnostics, indirectCallFunctionOwnerEvidenceProvider: null);
+        ValidateSourceElf(
+            source,
+            snapshot,
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider: null,
+            indirectCallFunctionOwnerEvidenceProvider: null);
 
     internal static bool ValidateSourceElf(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -224,7 +228,9 @@ public static class SemanticStaticFunctionPointerCallContract
                 continue;
             }
 
-            var analysis = CreateAnalyzer(source, indirectCallFunctionOwnerEvidenceProvider)
+            var analysis = CreateAnalyzer(
+                    unwindFdeOwnerEvidenceProvider,
+                    indirectCallFunctionOwnerEvidenceProvider)
                 .Analyze(source, sourceRows[0]);
             var expected = analysis.StaticFunctionPointerCallResolutions
                 .OrderBy(resolution => resolution.SourceAddress)
@@ -262,6 +268,7 @@ public static class SemanticStaticFunctionPointerCallContract
             selectedRanges,
             sourceInstructions,
             diagnostics,
+            unwindFdeOwnerEvidenceProvider: null,
             indirectCallFunctionOwnerEvidenceProvider: null);
 
     internal static bool ValidateSourceCallOwnershipCompleteness(
@@ -270,6 +277,7 @@ public static class SemanticStaticFunctionPointerCallContract
         IReadOnlyList<SemanticSourceRange> selectedRanges,
         IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
         DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -339,7 +347,9 @@ public static class SemanticStaticFunctionPointerCallContract
             }
 
             validatedInstructionBudget += functionEntry.SourceRange.Size / sizeof(uint);
-            var analysis = CreateAnalyzer(source, indirectCallFunctionOwnerEvidenceProvider)
+            var analysis = CreateAnalyzer(
+                    unwindFdeOwnerEvidenceProvider,
+                    indirectCallFunctionOwnerEvidenceProvider)
                 .Analyze(source, functionSymbols[0]);
             foreach (var resolution in analysis.StaticFunctionPointerCallResolutions)
             {
@@ -405,14 +415,18 @@ public static class SemanticStaticFunctionPointerCallContract
     }
 
     private static Aarch64FunctionAnalyzer CreateAnalyzer(
-        ElfFile source,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
     {
-        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(source);
+        if (unwindFdeOwnerEvidenceProvider is null)
+        {
+            return new Aarch64FunctionAnalyzer();
+        }
+
         return new Aarch64FunctionAnalyzer(
             new AsmStoneAdapter(),
-            unwindProvider,
-            indirectCallFunctionOwnerEvidenceProvider ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
+            unwindFdeOwnerEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider);
     }
 
     private static bool MatchesSourceResolution(

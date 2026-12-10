@@ -460,6 +460,7 @@ public static class GenericRehydrationEngine
                 source,
                 decoded.Snapshot,
                 diagnostics,
+                unwindFdeOwnerEvidenceProvider,
                 indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
@@ -485,6 +486,7 @@ public static class GenericRehydrationEngine
                     document,
                     decoded.Snapshot,
                     diagnostics,
+                    unwindFdeOwnerEvidenceProvider,
                     indirectCallFunctionOwnerEvidenceProvider)
                 ? decoded.Snapshot : null;
         }
@@ -622,6 +624,7 @@ public static class GenericRehydrationEngine
             document,
             decoded.Snapshot,
             diagnostics,
+            unwindFdeOwnerEvidenceProvider,
             indirectCallFunctionOwnerEvidenceProvider)
             ? decoded.Snapshot : null;
     }
@@ -1156,6 +1159,7 @@ public static class GenericRehydrationEngine
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
@@ -1339,6 +1343,7 @@ public static class GenericRehydrationEngine
                 selectedSourceRangesForImportValidation,
                 sourceInstructionsForImportValidation,
                 diagnostics,
+                unwindFdeOwnerEvidenceProvider,
                 indirectCallFunctionOwnerEvidenceProvider))
         {
             valid = false;
