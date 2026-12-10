@@ -632,8 +632,10 @@ positives and 28 terminal rejections across all 34 selected functions. Run
 14/20. PR #60's 14/20 row totals are from run #48424666886 at code/evidence
 head `a424d30`; hosted run #48450635664 at code/PR head `9630112` confirms the
 call-target proof change, and run #48459205407 at head `584ada6` confirms the
-`RET Xn` operand-specific fail-closed change. Runs #48332112597 at `9ebc3ac`
-and #48311229433 at `b2d5fca` are historical Slice 7 snapshots.
+`RET Xn` operand-specific fail-closed change. Run #48467640742 at head
+`6ab9dc5` confirms the X30-value and bounded-fallthrough fixes. Runs
+#48332112597 at `9ebc3ac` and #48311229433 at `b2d5fca` are historical Slice 7
+snapshots.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -756,8 +758,12 @@ completed successfully at code/PR head `584ada6`; the real-sample matrix,
 managed tests, and CI quality gate passed, with a director-verified summary of
 18 passed / 24 skipped. It confirms the `RET Xn` operand-specific fail-closed
 change in `3627a3c`. The newer X30-value tracking and bounded-fallthrough
-changes were added after `584ada6` and still need hosted matrix confirmation.
-Nightly and release remain open.
+changes are also confirmed by hosted run
+[#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742)
+at code/PR head `6ab9dc5` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded). The newer external-branch LR check and missing-call-
+continuation marker were added after `6ab9dc5` and await hosted matrix
+confirmation. Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

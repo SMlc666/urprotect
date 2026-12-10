@@ -744,5 +744,9 @@ managed tests, and CI quality gate passed, with a director-verified summary of
 change in `3627a3c`. The **14 positives / 20 rejections** above remain attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 at code head `a424d30`. The newer X30-value tracking and bounded-fallthrough
-changes were added after `584ada6` and still need hosted matrix confirmation.
-Nightly and release remain open.
+changes are confirmed by hosted run
+[#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742)
+at code/PR head `6ab9dc5` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded). The newer external-branch LR check and missing-call-
+continuation marker were added after `6ab9dc5` and await hosted matrix
+confirmation. Nightly and release remain open.
