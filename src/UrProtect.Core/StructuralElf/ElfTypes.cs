@@ -36,6 +36,7 @@ public static class ElfConstants
     public const byte SttObject = 1;
     public const byte SttFunc = 2;
     public const byte SttTls = 6;
+    public const byte SttGnuIfunc = 10;
     public const ushort PnXnum = ushort.MaxValue;
     public const ushort ShnXindex = ushort.MaxValue;
     public const ulong ShfWrite = 0x1;

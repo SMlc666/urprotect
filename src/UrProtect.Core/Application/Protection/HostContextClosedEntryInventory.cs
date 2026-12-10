@@ -12,8 +12,8 @@ namespace UrProtect.Core.Application.Protection;
 /// <summary>
 /// Derives a bounded closed-entry inventory for the exact HostContext entry
 /// from the source ELF. This is deliberately stricter than ordinary symbol/FDE
-/// ownership: it scans every executable section and rejects unbounded indirect
-/// transfers or exception metadata that can encode landing-pad destinations.
+/// ownership: it decodes every byte in every executable PT_LOAD and rejects
+/// transfers or metadata that could introduce an unbounded entry route.
 /// </summary>
 internal static class HostContextClosedEntryInventory
 {
@@ -23,6 +23,7 @@ internal static class HostContextClosedEntryInventory
     private const uint ShtArmExidx = 0x70000001;
     private const ulong ShfAlloc = 0x2;
     private const ulong ShfExecInstr = 0x4;
+    private const ushort ShnUndefined = 0;
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
@@ -47,12 +48,13 @@ internal static class HostContextClosedEntryInventory
             .Select((section, index) => (Section: section, Name: sectionNames[index], Index: index))
             .Where(row => (row.Section.Flags & ShfExecInstr) != 0)
             .ToArray();
-        if (executableSections.Length == 0)
+        if (executableSections.Length == 0
+            || !TryGetExecutableLoadSegments(file, out var executableSegments)
+            || HasLoaderResolverEntryIntoRange(file, selectedFunction.Value, selectedFunction.Size))
         {
             return null;
         }
 
-        var executableByteCount = 0UL;
         foreach (var row in executableSections)
         {
             if (row.Section.Type != ElfConstants.ShtProgbits
@@ -61,21 +63,17 @@ internal static class HostContextClosedEntryInventory
                 || row.Section.Address % sizeof(uint) != 0
                 || row.Section.Offset % sizeof(uint) != 0
                 || row.Section.Size % sizeof(uint) != 0
-                || row.Section.Size > MaximumExecutableBytes - executableByteCount
                 || !IsFileBackedByExecutableLoad(file, row.Section))
             {
                 return null;
             }
-
-            executableByteCount += row.Section.Size;
         }
 
         if (!executableSections.Any(row => ContainsRange(
                 row.Section.Address,
                 row.Section.Size,
                 selectedFunction.Value,
-                selectedFunction.Size))
-            || !AllExecutableSegmentBytesAreAccountedFor(file))
+                selectedFunction.Size)))
         {
             return null;
         }
@@ -99,18 +97,18 @@ internal static class HostContextClosedEntryInventory
             .Append("unwind=").Append(unwindIdentity).Append('\n');
 
         var decoder = new AsmStoneAdapter();
-        foreach (var row in executableSections.OrderBy(row => row.Section.Address))
+        foreach (var segmentRow in executableSegments)
         {
-            var section = row.Section;
-            material.Append("code=").Append(row.Index).Append(':').Append(row.Name).Append(':')
-                .Append(section.Address.ToString("X", CultureInfo.InvariantCulture)).Append(':')
-                .Append(section.Offset.ToString("X", CultureInfo.InvariantCulture)).Append(':')
-                .Append(section.Size.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
-            var fileOffset = checked((int)section.Offset);
-            var size = checked((int)section.Size);
+            var segment = segmentRow.Segment;
+            material.Append("executable-load=").Append(segmentRow.Index).Append(':')
+                .Append(segment.VirtualAddress.ToString("X", CultureInfo.InvariantCulture)).Append(':')
+                .Append(segment.Offset.ToString("X", CultureInfo.InvariantCulture)).Append(':')
+                .Append(segment.FileSize.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
+            var fileOffset = checked((int)segment.Offset);
+            var size = checked((int)segment.FileSize);
             for (var relativeOffset = 0; relativeOffset < size; relativeOffset += sizeof(uint))
             {
-                var address = checked(section.Address + (ulong)relativeOffset);
+                var address = checked(segment.VirtualAddress + (ulong)relativeOffset);
                 var word = BinaryPrimitives.ReadUInt32LittleEndian(
                     file.Bytes.Span.Slice(fileOffset + relativeOffset, sizeof(uint)));
                 var decoded = decoder.Decode(word, address);
@@ -122,6 +120,41 @@ internal static class HostContextClosedEntryInventory
                 var instruction = decoded.Instruction;
                 var isSelectedInstruction = address >= selectedFunction.Value
                     && address - selectedFunction.Value < selectedFunction.Size;
+                if (instruction.Mnemonic.Equals("SVC", StringComparison.OrdinalIgnoreCase))
+                {
+                    // An in-image SVC may perform rt_sigreturn. Its signal frame can
+                    // restore a PC/register set that enters the selected extent, so
+                    // source-only inventory cannot model this route.
+                    return null;
+                }
+
+                if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
+                    && (!IsOrdinaryLinkRegisterReturn(instruction) || !isSelectedInstruction))
+                {
+                    // A non-link-register RET is an unresolved transfer. A RET X30
+                    // outside the selected function also depends on LR state that
+                    // this image-wide inventory does not prove.
+                    return null;
+                }
+
+                if (instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+                    && (!isSelectedInstruction
+                        || !instruction.Properties.HasFlag(Aarch64InstructionProperties.Call)))
+                {
+                    // Only selected-function calls are handled by the per-call
+                    // provenance proof. Any other computed transfer can enter the
+                    // selected extent without a bounded destination set.
+                    return null;
+                }
+
+                if (!isSelectedInstruction
+                    && address <= ulong.MaxValue - sizeof(uint)
+                    && address + sizeof(uint) == selectedFunction.Value
+                    && CanFallThrough(instruction))
+                {
+                    return null;
+                }
+
                 if (instruction.ControlFlow is Aarch64ControlFlowKind.DirectBranch
                         or Aarch64ControlFlowKind.ConditionalBranch
                         or Aarch64ControlFlowKind.DirectCall)
@@ -129,7 +162,7 @@ internal static class HostContextClosedEntryInventory
                     if (instruction.DirectTarget is not { } target
                         || HasRelocationAt(file, address)
                         || (!isSelectedInstruction
-                            && target > selectedFunction.Value
+                            && target >= selectedFunction.Value
                             && target - selectedFunction.Value < selectedFunction.Size))
                     {
                         return null;
@@ -138,14 +171,6 @@ internal static class HostContextClosedEntryInventory
                     material.Append("flow=").Append(address.ToString("X", CultureInfo.InvariantCulture)).Append(':')
                         .Append(instruction.Mnemonic).Append(':')
                         .Append(target.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
-                }
-                else if (!isSelectedInstruction
-                    && instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch)
-                {
-                    // The image has no bounded target inventory for external
-                    // indirect transfers, so any could enter this function
-                    // after a local producer.
-                    return null;
                 }
             }
         }
@@ -284,65 +309,129 @@ internal static class HostContextClosedEntryInventory
             && ContainsRange(header.Offset, header.FileSize, section.Offset, section.Size)
             && section.Address - header.VirtualAddress == section.Offset - header.Offset);
 
-    private static bool AllExecutableSegmentBytesAreAccountedFor(ElfFile file)
+    private static bool TryGetExecutableLoadSegments(
+        ElfFile file,
+        out (ProgramHeader Segment, int Index)[] executableSegments)
     {
-        var covered = new bool[file.Bytes.Length];
-        if (!TryMarkRange(covered, 0, file.Header.HeaderSize)
-            || !TryMarkRange(
-                covered,
-                file.Header.ProgramHeaderOffset,
-                checked((ulong)file.Header.ProgramHeaderCount * file.Header.ProgramHeaderEntrySize))
-            || !TryMarkRange(
-                covered,
-                file.Header.SectionHeaderOffset,
-                checked((ulong)file.Header.SectionHeaderCount * file.Header.SectionHeaderEntrySize)))
+        executableSegments = Array.Empty<(ProgramHeader Segment, int Index)>();
+        var candidates = file.ProgramHeaders
+            .Select((segment, index) => (Segment: segment, Index: index))
+            .Where(row => row.Segment.Type == ElfConstants.PtLoad
+                && (row.Segment.Flags & ElfConstants.PfX) != 0)
+            .OrderBy(row => row.Segment.VirtualAddress)
+            .ToArray();
+        if (candidates.Length == 0)
         {
             return false;
         }
 
-        foreach (var section in file.SectionHeaders.Where(section =>
-                     section.Type != ElfConstants.ShtNobits && section.Size > 0))
+        var totalBytes = 0UL;
+        for (var index = 0; index < candidates.Length; index++)
         {
-            if (!TryMarkRange(covered, section.Offset, section.Size))
+            var segment = candidates[index].Segment;
+            if (segment.FileSize == 0
+                || segment.MemorySize != segment.FileSize
+                || segment.VirtualAddress % sizeof(uint) != 0
+                || segment.Offset % sizeof(uint) != 0
+                || segment.FileSize % sizeof(uint) != 0
+                || segment.FileSize > MaximumExecutableBytes - totalBytes
+                || segment.Offset > (ulong)file.Bytes.Length
+                || segment.FileSize > (ulong)file.Bytes.Length - segment.Offset
+                || segment.VirtualAddress > ulong.MaxValue - segment.FileSize
+                || (index > 0
+                    && candidates[index - 1].Segment.VirtualAddress
+                        + candidates[index - 1].Segment.MemorySize > segment.VirtualAddress))
             {
                 return false;
             }
+
+            totalBytes += segment.FileSize;
         }
 
-        foreach (var segment in file.ProgramHeaders.Where(header => header.Type == ElfConstants.PtLoad
-                     && (header.Flags & ElfConstants.PfX) != 0
-                     && header.FileSize > 0))
+        executableSegments = candidates;
+        return true;
+    }
+
+    private static bool HasLoaderResolverEntryIntoRange(ElfFile file, ulong rangeStart, ulong rangeSize)
+    {
+        if (file.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64IRelative
+                && relocation.Addend >= 0
+                && ContainsPoint(rangeStart, rangeSize, checked((ulong)relocation.Addend)))
+            || file.SectionRelocations.Any(row => row.Relocation.Type == ElfConstants.RArm64IRelative
+                && row.Relocation.Addend >= 0
+                && ContainsPoint(rangeStart, rangeSize, checked((ulong)row.Relocation.Addend)))
+            || file.DynamicSymbols.Any(symbol => (symbol.Info & 0x0F) == ElfConstants.SttGnuIfunc
+                && symbol.SectionIndex != ShnUndefined
+                && ContainsPoint(rangeStart, rangeSize, symbol.Value)))
         {
-            if (segment.Offset > (ulong)file.Bytes.Length
-                || segment.FileSize > (ulong)file.Bytes.Length - segment.Offset)
+            return true;
+        }
+
+        foreach (var table in file.SectionHeaders.Where(section => section.Type == ElfConstants.ShtSymTab))
+        {
+            if (table.EntrySize != ElfConstants.SymbolEntrySize64
+                || table.Size % table.EntrySize != 0
+                || table.Offset > (ulong)file.Bytes.Length
+                || table.Size > (ulong)file.Bytes.Length - table.Offset)
             {
-                return false;
+                // An unreadable static symbol table cannot establish that no
+                // image-local GNU IFUNC resolver entry targets this extent.
+                return true;
             }
 
-            var start = checked((int)segment.Offset);
-            var end = checked((int)(segment.Offset + segment.FileSize));
-            for (var offset = start; offset < end; offset++)
+            var bytes = file.Bytes.Span;
+            var start = checked((int)table.Offset);
+            var count = checked((int)(table.Size / table.EntrySize));
+            for (var index = 0; index < count; index++)
             {
-                if (!covered[offset] && file.Bytes.Span[offset] != 0)
+                var offset = checked(start + (index * (int)table.EntrySize));
+                var symbolType = (byte)(bytes[offset + 4] & 0x0F);
+                if (symbolType != ElfConstants.SttGnuIfunc)
                 {
-                    return false;
+                    continue;
+                }
+
+                var sectionIndex = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset + 6, sizeof(ushort)));
+                var value = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(offset + 8, sizeof(ulong)));
+                if (sectionIndex != ShnUndefined && ContainsPoint(rangeStart, rangeSize, value))
+                {
+                    return true;
                 }
             }
         }
 
-        return true;
+        return false;
     }
 
-    private static bool TryMarkRange(bool[] covered, ulong offset, ulong size)
+    private static bool IsOrdinaryLinkRegisterReturn(Aarch64Instruction instruction)
     {
-        if (offset > (ulong)covered.Length || size > (ulong)covered.Length - offset)
+        if (!instruction.Mnemonic.Equals("RET", StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }
 
-        Array.Fill(covered, true, checked((int)offset), checked((int)size));
-        return true;
+        var registers = instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register && operand.Register is not null)
+            .Select(operand => operand.Register!.Value)
+            .ToArray();
+        return registers.Length == 0
+            || (registers.Length == 1
+                && registers[0].Class == Aarch64RegisterClass.General
+                && registers[0].Index == 30
+                && registers[0].Width == 64);
     }
+
+    private static bool CanFallThrough(Aarch64Instruction instruction) =>
+        instruction.ControlFlow is Aarch64ControlFlowKind.None
+            or Aarch64ControlFlowKind.ConditionalBranch
+            or Aarch64ControlFlowKind.DirectCall
+        || (instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+            && instruction.Properties.HasFlag(Aarch64InstructionProperties.Call));
+
+    private static bool ContainsPoint(ulong rangeStart, ulong rangeSize, ulong point) =>
+        rangeSize > 0
+        && point >= rangeStart
+        && point - rangeStart < rangeSize;
 
     private static bool HasRelocationAt(ElfFile file, ulong address) =>
         file.RelaRelocations.Any(relocation => relocation.Offset == address)
