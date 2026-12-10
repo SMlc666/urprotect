@@ -693,7 +693,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
         if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
             || IsIndirectCall(decoded))
         {
-            ApplyCallClobbers(before, state);
+            var calleeAbi = GetCalleeAbi(file, source, before, functionOwnerEvidenceProvider);
+            ApplyCallClobbers(before, state, calleeAbi);
             return state;
         }
 
@@ -1513,7 +1514,75 @@ internal static class Aarch64IndirectCallProofAnalyzer
         return width > 0 && RangesOverlap(offset, accessSize, value.Offset, width);
     }
 
-    private static void ApplyCallClobbers(FlowState before, FlowState after)
+    private static Aarch64IndirectCallCalleeAbi GetCalleeAbi(
+        ElfFile file,
+        Aarch64FunctionInstruction source,
+        FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        var instruction = source.Decode.Instruction!;
+        if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+        {
+            return instruction.DirectTarget is { } directTarget
+                && functionOwnerEvidenceProvider?.TryResolveFunctionOwner(file, directTarget, out var directOwner) == true
+                && directOwner is not null
+                    ? directOwner.CalleeAbi
+                    : Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        var targetRegister = GetIndirectCallTargetRegister(instruction);
+        if (targetRegister is not { } register)
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        var value = ReadRegister(state, register);
+        if (value.Kind == FlowValueKind.HostCallback)
+        {
+            // The validated HostContext callback contract uses the platform
+            // AAPCS64 function-pointer ABI.
+            return Aarch64IndirectCallCalleeAbi.Aapcs64;
+        }
+
+        if (value.Kind == FlowValueKind.ImportedFunction
+            && value.ImportBinding is { SymbolType: SymbolTypeFunction })
+        {
+            return Aarch64IndirectCallCalleeAbi.Aapcs64;
+        }
+
+        if (value.Kind != FlowValueKind.ElfAddress || functionOwnerEvidenceProvider is null)
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        Aarch64IndirectCallFunctionOwnerEvidence? owner;
+        if (value.RelativeFunctionPointerOwner is { } relativeOwner)
+        {
+            if (!functionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner(
+                    file,
+                    relativeOwner.SlotAddress,
+                    relativeOwner.Relocation,
+                    out var rederivedOwner)
+                || rederivedOwner != relativeOwner
+                || rederivedOwner.FunctionOwner.FunctionAddress != value.Address)
+            {
+                return Aarch64IndirectCallCalleeAbi.Unknown;
+            }
+
+            owner = rederivedOwner.FunctionOwner;
+        }
+        else if (!functionOwnerEvidenceProvider.TryResolveFunctionOwner(file, value.Address, out owner))
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        return owner?.CalleeAbi ?? Aarch64IndirectCallCalleeAbi.Unknown;
+    }
+
+    private static void ApplyCallClobbers(
+        FlowState before,
+        FlowState after,
+        Aarch64IndirectCallCalleeAbi calleeAbi)
     {
         // No direct/imported/HostContext call-effect contract currently proves that
         // the callee cannot mutate HostContext memory.  A loaded field or a prior
@@ -1547,6 +1616,17 @@ internal static class Aarch64IndirectCallProofAnalyzer
         for (byte register = 0; register <= CallerSavedRegisterMaximum; register++)
         {
             after.Registers.Remove(new RegisterKey(register, Aarch64RegisterRole.None));
+        }
+
+        if (calleeAbi != Aarch64IndirectCallCalleeAbi.Aapcs64)
+        {
+            // Go ABIInternal has no callee-save registers.  Any other in-image
+            // ABI without explicit effect evidence is unknown, so do not retain
+            // X19-X29 address or ownership facts across that call either.
+            for (byte register = 19; register <= 29; register++)
+            {
+                after.Registers.Remove(new RegisterKey(register, Aarch64RegisterRole.None));
+            }
         }
 
         after.Registers.Remove(new RegisterKey(LinkRegister, Aarch64RegisterRole.None));

@@ -10,7 +10,7 @@ using UrProtect.Core.Application.Protection;
 
 namespace UrProtect.Core.Tests.Application;
 
-public sealed class FunctionProtectionTests
+public sealed partial class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 

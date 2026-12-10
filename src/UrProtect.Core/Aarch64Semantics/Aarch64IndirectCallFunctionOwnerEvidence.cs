@@ -23,7 +23,15 @@ internal interface IAarch64IndirectCallFunctionOwnerEvidenceProvider
 internal sealed record Aarch64IndirectCallFunctionOwnerEvidence(
     ulong FunctionAddress,
     ulong FunctionSize,
-    string OwnerIdentity);
+    string OwnerIdentity,
+    Aarch64IndirectCallCalleeAbi CalleeAbi = Aarch64IndirectCallCalleeAbi.Unknown);
+
+internal enum Aarch64IndirectCallCalleeAbi
+{
+    Unknown,
+    Aapcs64,
+    GoAbiInternal,
+}
 
 internal sealed record Aarch64RelativeFunctionPointerOwnerEvidence(
     ulong SlotAddress,

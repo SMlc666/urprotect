@@ -31,7 +31,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
     {
         ArgumentNullException.ThrowIfNull(file);
         evidence = null;
-        var candidates = new List<(ulong Start, ulong Size, string Identity)>();
+        var candidates = new List<(ulong Start, ulong Size, string Identity, Aarch64IndirectCallCalleeAbi CalleeAbi)>();
 
         foreach (var symbol in file.FunctionSymbols.Where(candidate =>
                      candidate.Value == targetAddress
@@ -46,7 +46,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             candidates.Add((
                 symbol.Value,
                 symbol.Size,
-                $"elf-function:{(byte)symbol.Table}:{symbol.TableIndex}:{symbol.Value:X}:{symbol.Size:X}"));
+                $"elf-function:{(byte)symbol.Table}:{symbol.TableIndex}:{symbol.Value:X}:{symbol.Size:X}",
+                Aarch64IndirectCallCalleeAbi.Unknown));
         }
 
         if (unwindEvidenceProvider.TryResolve(targetAddress, out var fde)
@@ -56,7 +57,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             candidates.Add((
                 fde.InitialLocation,
                 fde.AddressRange,
-                $"elf-fde:{fde.InitialLocation:X}:{fde.AddressRange:X}"));
+                $"elf-fde:{fde.InitialLocation:X}:{fde.AddressRange:X}",
+                Aarch64IndirectCallCalleeAbi.Unknown));
         }
 
         if (TryGetGoTable(file, out var parsedGoTable)
@@ -67,7 +69,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             candidates.Add((
                 goOwner.FunctionAddress,
                 goOwner.FunctionSize,
-                goOwner.OwnerIdentity));
+                goOwner.OwnerIdentity,
+                Aarch64IndirectCallCalleeAbi.GoAbiInternal));
         }
 
         if (candidates.Count == 0
@@ -88,7 +91,10 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         evidence = new Aarch64IndirectCallFunctionOwnerEvidence(
             owner.Start,
             owner.Size,
-            string.Join('+', candidates.Select(candidate => candidate.Identity).Distinct().OrderBy(value => value, StringComparer.Ordinal)));
+            string.Join('+', candidates.Select(candidate => candidate.Identity).Distinct().OrderBy(value => value, StringComparer.Ordinal)),
+            candidates.Any(candidate => candidate.CalleeAbi == Aarch64IndirectCallCalleeAbi.GoAbiInternal)
+                ? Aarch64IndirectCallCalleeAbi.GoAbiInternal
+                : Aarch64IndirectCallCalleeAbi.Unknown);
         return true;
     }
 
@@ -300,7 +306,8 @@ internal sealed class GoPclntabFunctionTable
                 evidence = new Aarch64IndirectCallFunctionOwnerEvidence(
                     function.FunctionAddress,
                     function.FunctionSize,
-                    $"go-pclntab:{function.Index}:{function.FunctionAddress:X}:{function.FunctionSize:X}");
+                    $"go-pclntab:{function.Index}:{function.FunctionAddress:X}:{function.FunctionSize:X}",
+                    Aarch64IndirectCallCalleeAbi.GoAbiInternal);
                 return true;
             }
 
