@@ -695,7 +695,7 @@ unqualified.
 
 ### Elimination Slice 7: jump-table target resolution
 
-The current hosted evidence is run
+The hosted evidence for the 14/20 row totals is run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
 bound to code/evidence head `a424d30`. It passed with **14 validated positives
 and 20 rejections**. `apache2` `dynsym:3347` is `Unknown` /
@@ -731,8 +731,14 @@ Hosted run
 evaluated code/PR head `927bf35`. Its real-sample matrix and CI quality gate
 passed, and managed tests passed after the FIFO-flake rerun; the director-verified
 rerun result is 845/845. This confirms the guard-proof change in `0935d00` on
-that code head. The **14 positives / 20 rejections** above remain attributed to
-run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code head `a424d30`. The later call-target modeling in `26ea809` is not
-included in run `48439680256`; it needs its own matrix run after push. Nightly
-and release remain open.
+that code head. Hosted run
+[#48450635664](https://github.com/SMlc666/urprotect/actions/runs/48450635664)
+completed successfully at code/PR head `9630112`; its real-sample matrix,
+managed tests, and CI quality gate passed, with artifacts bound to that head.
+The director-verified summary was 18 passing / 24 skipped with no rerun. It
+confirms the call-target modeling in `26ea809`. The **14 positives / 20
+rejections** above remain attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code head `a424d30`. The RET-Xn fail-closed change was added after
+`9630112`, so its hosted matrix confirmation is still pending. Nightly and
+release remain open.

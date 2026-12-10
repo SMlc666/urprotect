@@ -629,9 +629,10 @@ selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
 binary run #48087701714 superseded the pre-refresh totals with six validated
 positives and 28 terminal rejections across all 34 selected functions. Run
 #48213475610 later recorded 8/26, and PR #59's final run #48233350534 records
-14/20. PR #60's current hosted record is run #48424666886 at code/evidence head
-`a424d30`; run #48332112597 at `9ebc3ac` and run #48311229433 at `b2d5fca` are
-historical Slice 7 snapshots.
+14/20. PR #60's 14/20 row totals are from run #48424666886 at code/evidence
+head `a424d30`; hosted run #48450635664 at code/PR head `9630112` separately
+confirms the call-target proof change. Runs #48332112597 at `9ebc3ac` and
+#48311229433 at `b2d5fca` are historical Slice 7 snapshots.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -742,11 +743,16 @@ Hosted run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/4843
 evaluated code/PR head `927bf35`. Its real-sample matrix and CI quality gate
 passed, and managed tests passed after the FIFO-flake rerun; the director-verified
 rerun result is 845/845. This confirms the guard-proof change in `0935d00` on
-that code head. The **14 positives / 20 rejections** above remain attributed to
-run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code head `a424d30`. The later call-target modeling in `26ea809` is not
-included in run `48439680256`; it needs its own matrix run after push. Nightly
-and release remain open.
+that code head. Hosted run [#48450635664](https://github.com/SMlc666/urprotect/actions/runs/48450635664)
+completed successfully at code/PR head `9630112`: the real-sample matrix,
+managed tests, and CI quality gate passed, with artifacts bound to that head.
+The director-verified summary was 18 passing / 24 skipped with no rerun. This
+confirms call-target modeling in `26ea809`. The **14 positives / 20 rejections**
+above remain attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code head `a424d30`. The RET-Xn fail-closed change in this revision was added
+after `9630112` and still needs its own hosted matrix confirmation. Nightly and
+release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
