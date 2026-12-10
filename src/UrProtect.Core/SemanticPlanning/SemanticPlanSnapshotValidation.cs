@@ -770,9 +770,13 @@ public static partial class SemanticPlanSnapshotCodec
                         && group.Any(reference => reference.RelocationType == ElfConstants.RArm64AddAbsLo12Nc));
                 if (jumpTable.HasStructuredProof
                     && (jumpTable.RewritePolicy != SemanticJumpTableRewritePolicy.CopiedAndRetargeted
-                        || jumpTable.EntrySize != sizeof(int)
                         || !jumpTable.IsSigned
-                        || jumpTable.Scale != 1
+                        || !((jumpTable.EntrySize == sizeof(int)
+                                && jumpTable.Scale == 1
+                                && string.Equals(jumpTable.Encoding, "relative-signed32", StringComparison.Ordinal))
+                            || (jumpTable.EntrySize == sizeof(short)
+                                && jumpTable.Scale == 4
+                                && string.Equals(jumpTable.Encoding, "relative-signed16-scaled4", StringComparison.Ordinal)))
                         || jumpTable.OwnerInventoryComplete
                         || jumpTable.OutputRange is not { } copiedRange
                         || copiedRange.Size != jumpTable.TableRange.Size
@@ -782,7 +786,7 @@ public static partial class SemanticPlanSnapshotCodec
                 {
                     diagnostics.Error(
                         DiagnosticCode.SemanticPlanSnapshotUnsupported,
-                        "The current jump-table contract requires a bounded signed-32 copy, two selected base producers, ambiguous/shared ownership evidence, and a distinct requested output range.",
+                        "The current jump-table contract requires a bounded signed-32 or signed-16-scaled-4 copy, two selected base producers, ambiguous/shared ownership evidence, and a distinct requested output range.",
                         jumpTable.TableRange.FileOffset.Value);
                 }
 

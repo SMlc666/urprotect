@@ -1038,6 +1038,12 @@ public static class GenericRehydrationEngine
             || table.TableRange.VirtualAddress != resolved.TableBase
             || table.TableRange.Size != resolved.TableSize
             || table.EntrySize != resolved.EntryWidth
+            || !string.Equals(
+                table.Encoding,
+                resolved.EntryWidth == sizeof(short) && resolved.Scale == 4
+                    ? "relative-signed16-scaled4"
+                    : "relative-signed32",
+                StringComparison.Ordinal)
             || table.BaseAddress != resolved.TableBase
             || table.TargetBaseAddress != resolved.TargetBaseAddress
             || table.SourceInstruction != SemanticEntityId.Instruction(new VirtualAddress(resolved.SourceAddress))

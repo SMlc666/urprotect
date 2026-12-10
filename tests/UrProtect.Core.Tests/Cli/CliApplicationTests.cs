@@ -235,13 +235,82 @@ public sealed class CliApplicationTests
         var function = Assert.Single(root.GetProperty("functions").EnumerateArray());
         Assert.True(function.TryGetProperty("outcome", out var outcome));
         Assert.Equal("CandidateNeedsValidation", outcome.GetString());
-        var diagnostic = Assert.Single(root.GetProperty("diagnostics").EnumerateArray(), candidate =>
-            candidate.GetProperty("code").GetString() == "IndirectTargetUnresolved");
+        var diagnostic = Assert.Single(root.GetProperty("diagnostics").EnumerateArray());
+        Assert.Equal("IndirectTargetUnresolved", diagnostic.GetProperty("code").GetString());
         Assert.Equal("Error", diagnostic.GetProperty("severity").GetString());
         Assert.Equal(
             "BLR target is not loaded from a guarded HostContext callback field or a uniquely owned dynamic import GOT slot.",
             diagnostic.GetProperty("message").GetString());
         Assert.False(root.GetProperty("output").GetProperty("published").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectedImageCli")]
+    public void ProtectImageReportsPreciseDiagnosticForExternalGotJumpTableNegativeFixture()
+    {
+        var fixturePath = Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures",
+            "ExternalJumpTable",
+            "host-context-external-jump-table-fixture.so");
+        var source = File.ReadAllBytes(fixturePath);
+        Assert.Equal(
+            "c3584835e47f6a1bdd9c17f62bb83a145f7aa9af2ec6c5be877e2508f436f442",
+            Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant());
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "urp_entry");
+        Assert.Equal(4u, selected.TableIndex);
+        Assert.Equal(720UL, selected.Value);
+        Assert.Equal(72UL, selected.Size);
+
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("source-image.bin");
+        var artifactPath = directory.Path("protected-image.bin");
+        var rolePath = directory.Path("protected-image.json");
+        var manifestPath = directory.Path("producer-manifest.txt");
+        var stagePath = directory.Path("stage.json");
+        File.WriteAllBytes(inputPath, source);
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect-image", inputPath,
+                "--artifact", artifactPath,
+                "--role", rolePath,
+                "--manifest", manifestPath,
+                "--stage", stagePath,
+                "--unit", "runtime.indirect-control.jump-table.glibc.host-context-entry.negative-external-table",
+                "--profile", "host-context-entry",
+                "--producer-id", "gcc-aarch64-jump-table-negative-external-table",
+                "--rehydrator", "urprotect.rehydrator.v1",
+                "--source-sha256", Convert.ToHexString(SHA256.HashData(source)).ToLowerInvariant(),
+                "--function-id", $"dynsym:{selected.TableIndex}",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Validation, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.False(File.Exists(artifactPath));
+        using var report = JsonDocument.Parse(stdout.ToString());
+        var root = report.RootElement;
+        Assert.False(root.GetProperty("success").GetBoolean());
+        var stage = root.GetProperty("stage");
+        Assert.Equal("failed", stage.GetProperty("status").GetString());
+        Assert.Equal(0, stage.GetProperty("transformedFunctionCount").GetInt32());
+        Assert.False(stage.GetProperty("publicationComplete").GetBoolean());
+        var diagnostic = Assert.Single(root.GetProperty("diagnostics").EnumerateArray(), candidate =>
+            candidate.GetProperty("code").GetString() == "IndirectTargetUnresolved");
+        Assert.Equal(
+            "The indexed-load base is not preserved from one exact selected ADRP/ADD producer on the guarded path.",
+            diagnostic.GetProperty("message").GetString());
+        Assert.Equal(748UL, diagnostic.GetProperty("offset").GetUInt64());
     }
 
     [Fact]
@@ -454,6 +523,49 @@ public sealed class CliApplicationTests
         Assert.Equal(tableName, function.GetProperty("table").GetString());
         Assert.Equal(selected.TableIndex, function.GetProperty("tableIndex").GetUInt32());
         Assert.Equal(selected.Value, function.GetProperty("address").GetUInt64());
+        Assert.True(function.GetProperty("transformed").GetBoolean());
+    }
+
+    [Fact]
+    [Trait("Category", "ProtectCli")]
+    public void ProtectCliResolvesBoundedSignedHalfwordJumpTable()
+    {
+        using var directory = new TemporaryDirectory();
+        var inputPath = directory.Path("input.elf");
+        var outputPath = directory.Path("protected.elf");
+        var input = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+        File.WriteAllBytes(inputPath, input);
+        var parse = ElfParser.Parse(input);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var tableName = selected.Table == ElfSymbolTableKind.Dynamic ? "dynsym" : "symtab";
+
+        using var stdout = new StringWriter();
+        using var stderr = new StringWriter();
+        var exitCode = CliApplication.Run(
+            new[]
+            {
+                "protect", inputPath,
+                "--output", outputPath,
+                "--function-id", $"{tableName}:{selected.TableIndex}",
+                "--pass", "control-flow-flattening",
+                "--json", "-",
+            },
+            stdout,
+            stderr);
+
+        Assert.Equal((int)ProductExitCode.Success, exitCode);
+        Assert.Empty(stderr.ToString());
+        Assert.True(File.Exists(outputPath));
+        using var document = JsonDocument.Parse(stdout.ToString());
+        var root = document.RootElement;
+        Assert.True(root.GetProperty("success").GetBoolean());
+        Assert.True(root.GetProperty("output").GetProperty("published").GetBoolean());
+        var function = Assert.Single(root.GetProperty("functions").EnumerateArray());
+        Assert.Equal(tableName, function.GetProperty("table").GetString());
+        Assert.Equal(selected.TableIndex, function.GetProperty("tableIndex").GetUInt32());
         Assert.True(function.GetProperty("transformed").GetBoolean());
     }
 

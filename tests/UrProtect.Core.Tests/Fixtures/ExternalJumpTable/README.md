@@ -1,9 +1,9 @@
 # External signed-relative jump-table consumer fixture
 
-These stripped AArch64 shared objects exercise the managed, exact external
-provider-table publication slice. The provider exports one read-only four-entry
-`R_AARCH64_RELATIVE`-style signed-relative table and four bounded target
-functions. The consumer depends on its exact SONAME and has `urp_entry` and
+The provider and consumer stripped AArch64 shared objects exercise the managed,
+exact external provider-table publication slice. The provider exports one
+read-only four-entry `R_AARCH64_RELATIVE`-style signed-relative table and four
+bounded target functions. The consumer depends on its exact SONAME and has `urp_entry` and
 `urp_observer` functions with a four-entry bounds check, `ADRP`/`LDR` through a
 unique `R_AARCH64_GLOB_DAT` GOT slot, `LDRSW`, table-base `ADD`, and `BR`.
 
@@ -28,3 +28,18 @@ aarch64-linux-gnu-strip --strip-all ../../tests/UrProtect.Core.Tests/Fixtures/Ex
 
 The provider file path is supplied only through trusted test/operator input; it is
 not serialized into Protected Image semantic snapshots.
+
+`host-context-external-jump-table-fixture.so` is an unstripped negative fixture
+built from `native/urprotect-runtime/host_context_external_jump_table_fixture.S`
+by the `external-jump-table-fixture` Make target. Its loader-supplied GOT table
+base does not have the exact selected ADRP/ADD provenance required by the
+bounded resolver. The Protected Image CLI regression pins its SHA-256, selected
+`dynsym:4` identity, `IndirectTargetUnresolved` diagnostic at offset 748, and
+failed publication. Regenerate and copy it with:
+
+```sh
+cd native/urprotect-runtime
+AS=aarch64-linux-gnu-as LD=aarch64-linux-gnu-ld make external-jump-table-fixture
+cp build/host-context-external-jump-table-fixture.so \
+  ../../tests/UrProtect.Core.Tests/Fixtures/ExternalJumpTable/
+```

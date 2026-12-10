@@ -125,7 +125,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
 
-    def test_latest_hosted_run_records_runtime_pass_and_separate_candidate_capture_failure(self) -> None:
+    def test_historical_runtime_pass_archive_failure_and_refreshed_closure_pass_are_distinct(self) -> None:
         project = next(
             item for item in self.manifest["corpus"]["projects"]
             if item["projectId"] == "nodejs"
@@ -177,6 +177,20 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
                 },
             ],
             "status": "accepted-pr-tier-only",
+            "historical": True,
+            "supersededBy": {
+                "hostedRunIds": [48349192649, 48424666886],
+                "status": "passed-pr-tier",
+                "reason": "Run 48349192649 and its rerun failed preflight acquisition of the rotated libsqlite 3.54.1-2 archive. Run 48424666886, bound to code/evidence head a424d30, confirms baseline and outerWrapper accepted-and-runs with the hash-bound 3.55.0 package at PR tier; nightly/release and Bionic qualification remain open.",
+                "package": {
+                    "package": "libsqlite",
+                    "fromVersion": "3.54.1-2",
+                    "toVersion": "3.55.0",
+                    "filename": "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+                    "sizeBytes": 691112,
+                    "sha256": "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a",
+                },
+            },
         })
         policy = project["executionPolicy"]
         self.assertEqual(policy["static"]["expectedResult"], "validated")
@@ -190,6 +204,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
                 closures["projects"]["nodejs"][layer]["reviewStatus"],
                 "passed-pr-tier",
             )
+            self.assertEqual(closures["projects"]["nodejs"][layer]["expectedResult"], "accepted-and-runs")
         self.assertFalse(self.lock["runtimeEvidence"])
         self.assertEqual(self.lock["compatibilityStatus"], "not-established")
 
@@ -224,7 +239,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
             {
                 "libz.so.1": {"kind": "base-package", "name": "zlib", "version": "1.3.2"},
                 "libcares.so": {"kind": "locked-package", "name": "c-ares", "version": "1.34.9"},
-                "libsqlite3.so": {"kind": "locked-package", "name": "libsqlite", "version": "3.54.1-2"},
+                "libsqlite3.so": {"kind": "locked-package", "name": "libsqlite", "version": "3.55.0"},
                 "libffi.so": {"kind": "base-package", "name": "libffi", "version": "3.8.0"},
                 "libcrypto.so.3": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"},
                 "libssl.so.3": {"kind": "base-package", "name": "openssl", "version": "1:3.6.3"},
@@ -252,16 +267,16 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         self.assertEqual(
             self.lock["packageIndex"],
             {
-                "url": "https://mirror.iscas.ac.cn/termux/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
-                "sha256": "0ec4e20104bdf9b54ae413c7a609acf4de10c30d3f08a9d183fe2ba1ac77bde3",
-                "sizeBytes": 737617,
+                "url": "https://packages-cf.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages.gz",
+                "sha256": "34b373c05d7e0a7ad84216fcddb21b8bbe51e0321168e2303afc8deb5d865709",
+                "sizeBytes": 745372,
             },
         )
         rows = {item["name"]: item for item in self.lock["packages"]}
         expected = {
             "c-ares": ("1.34.9", 200208, "623d84855e176f3f2a415d24c0e1d2f529356f4b5439bb3313e6d7ff0da4585c"),
             "libc++": ("30", 341604, "53d0b84a7ba7459024257cb94d5b136fe13ef858567f65a8064b35950799f2ca"),
-            "libsqlite": ("3.54.1-2", 679588, "3f6368dbaa1faf4d6edf2844f6312d5eea25ebf1aea5912bd5cf622f7cb0083c"),
+            "libsqlite": ("3.55.0", 691112, "0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a"),
             "npm": ("12.2.3", 2072908, "b867b6d931c1e6e44e3d038332dd85a0cb7b181690bc82b7f63b5f91e2b95e17"),
         }
         for name, (version, size_bytes, sha256) in expected.items():
@@ -269,6 +284,16 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
                 self.assertEqual(rows[name]["version"], version)
                 self.assertEqual(rows[name]["sizeBytes"], size_bytes)
                 self.assertEqual(rows[name]["sha256"], sha256)
+        self.assertEqual(
+            rows["libsqlite"]["filename"],
+            "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+        )
+        self.assertEqual(
+            rows["libsqlite"]["url"],
+            "https://packages-cf.termux.dev/apt/termux-main/"
+            "pool/main/libs/libsqlite/libsqlite_3.55.0_aarch64.deb",
+        )
+        self.assertEqual(rows["libsqlite"]["dependencies"]["Depends"], "zlib")
         self.assertEqual(
             self.lock["basePackageOverrides"],
             [{

@@ -1574,7 +1574,9 @@ public static class Aarch64SemanticPlanFactory
                 tableRange,
                 table.EntryWidth,
                 targets,
-                encoding: "relative-signed32",
+                encoding: table.EntryWidth == sizeof(short) && table.Scale == 4
+                    ? "relative-signed16-scaled4"
+                    : "relative-signed32",
                 baseAddress: table.TableBase,
                 targetBaseAddress: table.TargetBaseAddress,
                 sourceInstruction: SemanticEntityId.Instruction(

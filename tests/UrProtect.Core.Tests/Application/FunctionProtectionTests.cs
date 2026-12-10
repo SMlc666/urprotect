@@ -412,6 +412,712 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordScaledRelativeJumpTableFlowsThroughBoundedResolutionAndSnapshot()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(useSignedHalfwordScaledTable: true);
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(
+            parse.File!.FunctionSymbols,
+            function => function.Table == ElfSymbolTableKind.Static
+                && function.Value == 0x1200);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Static, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(4, table.Entries.Count);
+        Assert.Equal(2, table.EntrySize);
+        Assert.True(table.IsSigned);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(0, table.LowerBound);
+        Assert.Equal(3, table.UpperBound);
+        Assert.Equal("relative-signed16-scaled4", table.Encoding);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.Equal(SemanticJumpTableRewritePolicy.CopiedAndRetargeted, table.RewritePolicy);
+        Assert.Equal(2, table.TableReferenceProducers.Count);
+        Assert.False(table.OwnerInventoryComplete);
+        Assert.NotEqual(table.TableRange.VirtualAddress, table.OutputRange!.Value.VirtualAddress);
+
+        var decoded = SemanticPlanSnapshotCodec.Decode(result.Plan.SemanticSnapshot.CanonicalBytes!);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var roundTripped = Assert.Single(decoded.Snapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(2, roundTripped.EntrySize);
+        Assert.Equal(4, roundTripped.Scale);
+        Assert.Equal(table.Entries, roundTripped.Entries);
+        Assert.Equal(table.TableReferenceProducers, roundTripped.TableReferenceProducers);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, roundTripped.Ownership);
+        Assert.False(roundTripped.OwnerInventoryComplete);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableResolvesNegativeDisplacementAndRoundTripsSnapshot()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            negativeSignedHalfwordDisplacement: true);
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.True(table.IsSigned);
+        Assert.Equal(2, table.EntrySize);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(new VirtualAddress(0x1228), table.TargetBaseAddress);
+        Assert.Equal(-2, table.Entries[0].EncodedValue);
+        Assert.Equal(new VirtualAddress(0x1220), table.Entries[0].Target.SourceAddress);
+        Assert.True(table.Entries[0].Target.SourceAddress!.Value.Value < table.TargetBaseAddress!.Value.Value);
+
+        var decoded = SemanticPlanSnapshotCodec.Decode(result.Plan.SemanticSnapshot.CanonicalBytes!);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var roundTripped = Assert.Single(decoded.Snapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(table.TargetBaseAddress, roundTripped.TargetBaseAddress);
+        Assert.Equal(table.Entries, roundTripped.Entries);
+        Assert.Equal(table.Targets, roundTripped.Targets);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableWithTakenInRangeGuardAndExplicitOutOfRangeBranchIsResolved()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(2, table.EntrySize);
+        Assert.Equal(4, table.Scale);
+        Assert.Equal(0x124CUL, table.TableRange.VirtualAddress.Value);
+        Assert.Equal(SemanticJumpTableOwnership.Ambiguous, table.Ownership);
+        Assert.False(table.OwnerInventoryComplete);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableRejectsOutOfRangeFallthroughIntoTheIndexedLoad()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(0x200 + (4 * sizeof(uint)), sizeof(uint)),
+            0xD503201Fu); // NOP replaces the out-of-range branch, so OOR falls through to LDRH.
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "out-of-range B.LS fallthrough reaches the indexed load",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordGuardRejectsReentryAtConditionalAfterNzcvClobber()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            reenterConditionalGuardAfterNzcvClobber: true);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("conditional guard without re-executing its comparison", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordTableBaseProducerMustDominateTheIndexedLoad()
+    {
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            branchAroundTableBaseProducer: true);
+
+        var result = new FunctionProtectionService().Plan(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByAddress(0x1200) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.Plan);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("ADRP/ADD table-base producer does not dominate", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchBackedgeMustRebuildClobberedTableBaseBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetBackedgeClobbersTableBase: true);
+        File.WriteAllBytes(inputPath, source);
+
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                new FunctionProtectionOptions(
+                    new[] { FunctionSelector.ByAddress(0x1200) },
+                    new[] { ProtectionPass.ControlFlowFlattening })));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "dispatch target can reach the indexed load without rebuilding the table-base producer",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchTargetCannotReenterGuardAfterOverwritingCheckedIndex()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetReentersGuardAfterIndexClobber: true);
+        Assert.Equal(0x54000049u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x204, sizeof(uint))));
+        Assert.Equal(0x8B22A860u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x21C, sizeof(uint))));
+        Assert.Equal(0xD61F0000u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x220, sizeof(uint))));
+        Assert.Equal((short)-8, BinaryPrimitives.ReadInt16LittleEndian(source.AsSpan(0x250, sizeof(short))));
+        Assert.Equal(0x1204UL, 0x1224UL - (8UL * 4));
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+
+        File.WriteAllBytes(inputPath, source);
+
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                options));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchCallTargetMustPassFreshGuardBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetCallsIndexedLoad: true);
+        Assert.Equal(0x97FFFFFCu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0x1214UL, 0x1224UL - 0x10UL);
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                options));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchReturnWithUnprovenTargetFailsClosedBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetReturnsToIndexedLoad: true);
+        Assert.Equal(0x10FFFF85u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0xD65F00A0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x228, sizeof(uint))));
+        Assert.Equal(0x1214UL, 0x1224UL - 0x10UL);
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var returnInstruction = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1228);
+        Assert.Equal(Aarch64ControlFlowKind.Return, returnInstruction.Decode.Instruction!.ControlFlow);
+        Assert.Contains(returnInstruction.Decode.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Register
+            && operand.Register is { Class: Aarch64RegisterClass.General, Index: 5, Width: 64 });
+
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                options));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchReturnX30AfterExplicitOverwriteFailsClosedBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetReturnsToIndexedLoadThroughLinkRegister: true);
+        Assert.Equal(0x52800080u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0x10FFFF7Eu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x228, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x22C, sizeof(uint))));
+        Assert.Equal(0x1214UL, 0x1228UL - 0x14UL);
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var returnInstruction = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x122C);
+        Assert.Equal(Aarch64ControlFlowKind.Return, returnInstruction.Decode.Instruction!.ControlFlow);
+        Assert.Contains(returnInstruction.Decode.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Register
+            && operand.Register is { Class: Aarch64RegisterClass.General, Index: 30, Width: 64 });
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchCallCannotTreatClobberedX30AsFunctionExit()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetCallsBeforeLinkRegisterReturn: true);
+        Assert.Equal(0x94000009u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x248, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchWithClobberedX30CannotTreatExternalTailBranchAsExit()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableExternalBranchAfterLinkRegisterClobberPie();
+        Assert.Equal(0x52800080u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0x10FFFF7Eu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x228, sizeof(uint))));
+        Assert.Equal(0x14000009u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x22C, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x250, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1250
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var externalBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x122C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, externalBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1250UL, externalBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordEntryPrefixReturnWithClobberedX30IsUnknownBeforeDispatch()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableEntryPrefixReturnsToIndexedLoadPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var entryBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1200);
+        Assert.Equal(Aarch64ControlFlowKind.ConditionalBranch, entryBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1250UL, entryBranch.Decode.Instruction.DirectTarget);
+        var prefixAdr = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1250);
+        Assert.Equal("adr", prefixAdr.Decode.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(0x1218UL, prefixAdr.Decode.Instruction.DirectTarget);
+        var prefixReturn = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1254);
+        Assert.Equal(Aarch64ControlFlowKind.Return, prefixReturn.Decode.Instruction!.ControlFlow);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordEntryPrefixExternalBranchWithClobberedX30IsUnknownBeforeDispatch()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableEntryPrefixBranchesToExternalTailPie();
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1260
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var entryBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1200);
+        Assert.Equal(0x1250UL, entryBranch.Decode.Instruction!.DirectTarget);
+        var prefixAdr = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1250);
+        Assert.Equal(0x1218UL, prefixAdr.Decode.Instruction!.DirectTarget);
+        var externalBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1254);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, externalBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1260UL, externalBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchCallAtDecodedEndCannotAssumeExternalTailReturnIsTerminal()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableCallAtDecodedRangeEndToExternalTailPie();
+        Assert.Equal(0x14000007u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x244, sizeof(uint))));
+        Assert.Equal(0x97FFFFFEu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x24C, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x260, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1260
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var finalInstruction = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x124C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectCall, finalInstruction.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, finalInstruction.Decode.Instruction.DirectTarget);
+        var calleeTailBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1244);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, calleeTailBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1260UL, calleeTailBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordCallAtDecodedEndToLoopFailsClosedOnMissingContinuation()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableCallAtDecodedRangeEndToInFunctionLoopPie();
+        Assert.Equal(0x14000000u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x244, sizeof(uint))));
+        Assert.Equal(0x97FFFFFEu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x24C, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var loop = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1244);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, loop.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, loop.Decode.Instruction.DirectTarget);
+        var finalCall = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x124C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectCall, finalCall.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, finalCall.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchNonControlFallthroughAtFunctionEndFailsClosedBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetFallsThroughFunctionEnd: true);
+        Assert.Equal(0xD503201Fu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x24C, sizeof(uint))));
+        Assert.Equal((short)10, BinaryPrimitives.ReadInt16LittleEndian(source.AsSpan(0x256, sizeof(short))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchConditionalFallthroughAtFunctionEndFailsClosedBeforePublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetConditionalFallsThroughFunctionEnd: true);
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var finalBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x124C);
+        Assert.Equal(Aarch64ControlFlowKind.ConditionalBranch, finalBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1248UL, finalBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RelativeJumpTableWithCheckedIndexClobberedByTableBaseFailsClosedBeforePublication()
     {
         using var temporary = new TemporaryDirectory();
@@ -435,7 +1141,7 @@ public sealed class FunctionProtectionTests
         Assert.False(File.Exists(outputPath));
         var diagnostic = Assert.Single(result.Diagnostics, candidate =>
             candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
-        Assert.Contains("overwritten between B.HI and the indexed LDRSW", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("aliases the table-base register", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -514,7 +1220,7 @@ public sealed class FunctionProtectionTests
         Assert.False(result.IsSuccess);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("overwritten", StringComparison.Ordinal));
+            && diagnostic.Message.Contains("aliases the table-base register", StringComparison.Ordinal));
     }
 
     [Theory]
@@ -522,7 +1228,7 @@ public sealed class FunctionProtectionTests
     [InlineData("target-add-index-alias")]
     [InlineData("adr-overwrites-displacement")]
     [Trait("Category", "Protect")]
-    public void RelativeJumpTableRejectsPostLoadArchitecturalRegisterAliases(string mutation)
+    public void RelativeJumpTableChecksArchitecturalRegisterAliasesAtTheirUsePoint(string mutation)
     {
         var source = ElfFixture.RelativeJumpTableFunctionPie();
         switch (mutation)
@@ -567,11 +1273,19 @@ public sealed class FunctionProtectionTests
                 new[] { FunctionSelector.ByAddress(0x1200) },
                 new[] { ProtectionPass.ControlFlowFlattening }));
 
-        Assert.False(result.IsSuccess);
-        Assert.Null(result.Plan);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("overwrit", StringComparison.OrdinalIgnoreCase));
+        if (mutation == "adr-overwrites-displacement")
+        {
+            Assert.False(result.IsSuccess);
+            Assert.Null(result.Plan);
+            Assert.Contains(result.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+                && diagnostic.Message.Contains("overwrites the loaded signed displacement", StringComparison.Ordinal));
+            return;
+        }
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        var table = Assert.Single(result.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(4, table.Entries.Count);
     }
 
     [Fact]

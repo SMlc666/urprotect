@@ -74,13 +74,22 @@ locked packages. `libicu` 79.1 was already refreshed. This round adds the
 Termux `libc++` 30 archive as a data-only override of base-image `libc++` 29
 (its exported dynamic symbol table contains the missing symbol), and refreshes
 the mirror-rotated c-ares 1.34.8 → 1.34.9, libsqlite 3.53.4 → 3.54.1-2, and
-npm 11.20.0 → 12.2.3 archives. The exact package index digest and package
-hashes are recorded in the lock. A local preflight now re-reads the locked
-ELF and rejects any direct SONAME or version need not covered by that closure.
-Run #48070954614 records the required baseline and outer-wrapper results for
-the PR tier; nightly and release remain open. Bionic qualification remains
-`not-established` / `runtimeEvidence=false`; this runtime observation does not
-validate `nodejs` as transformed.
+npm 11.20.0 → 12.2.3 archives. The 3.54.1-2 libsqlite pin is historical; the
+CF pool has since rotated it out. The current lock pins libsqlite 3.55.0 from
+the current CF index (691,112 bytes, SHA-256
+`0c8374c392f60b43eb61437dae1b30d1a45807960a6b80f356a398b6b722ea3a`). Its
+downloaded bytes match the index size and digest. The index digest and archive
+hashes are recorded in the lock. A local preflight re-reads the locked ELF and
+rejects any direct SONAME or version need not covered by that closure. Run
+#48070954614 passed the PR-tier baseline and outer-wrapper checks with the
+previous 3.54.1-2 closure; the result is historical for that package set.
+Runs #48349192649 and its rerun failed during preflight archive acquisition
+for `libsqlite`, before Node.js execution. Run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`, confirms PR-tier baseline and outer-wrapper
+`accepted-and-runs` with the 3.55.0 closure. Nightly and release remain open.
+Bionic qualification remains `not-established` / `runtimeEvidence=false`; no
+transformed-function acceptance is claimed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -211,12 +220,23 @@ Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
 recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
 #48059085142 then recorded the libc++ 29/30 symbol mismatch. Run
 [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/48070954614)
-is the current PR-tier runtime evidence: baseline and outer-wrapper both
-exited 0, printed `v26.14.0`, and were behavior-equivalent with the refreshed
-closure. The lock pins libc++ 30 over image libc++ 29 and updates c-ares to
-1.34.9, libsqlite to 3.54.1-2, and npm to 12.2.3 from the captured mirror
-index; all direct Node.js SONAMEs and GNU version needs are bound by the local
-preflight. Nightly and release remain open, and Bionic remains unqualified.
+passed PR-tier baseline and outer-wrapper with the then-current 3.54.1-2
+libsqlite archive; that package pin is now historical. The current lock uses
+libc++ 30 over image libc++ 29, c-ares 1.34.9, libsqlite 3.55.0, and npm
+12.2.3. The Node.js binary's `DT_NEEDED` remains `libsqlite3.so`; the new
+archive supplies that path as a symlink to `libsqlite3.so.3.55.0`. Its
+transitive `DT_NEEDED` entries are covered by the existing closure, and the
+Node.js binary's 12 direct SONAMEs and six GNU version-needs groups are
+unchanged. Runs #48349192649 and its rerun failed before target execution at
+preflight acquisition of the old `libsqlite` archive. Run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`, now confirms that baseline and
+outer-wrapper both `accepted-and-runs` with the refreshed archive. This is
+PR-tier evidence only; nightly and release remain open, and Bionic remains
+unqualified. Run #48349192649's retained function-protection report
+records `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920 for the
+same Node.js ELF hash, matching the existing reviewed candidate outcome; the
+runtime dependency refresh does not change that function-row result.
 The same run's function-protection candidate replay exited 125 with empty
 stderr and non-empty stdout. The producer report was not retained, so the row
 was projected as `Unknown` / `ProducerOutcomeUnavailable`; the local CLI's
@@ -662,8 +682,8 @@ is fully green and bound to code/evidence head `edf2e9d`. It records **14
 validated positives and 20 rejections among the 34 selected rows**: `bind9`,
 `ffmpeg`, `gdb`, `gnu-bash`, `htop`, `iproute2`, `mpv`, `nmap`, `php`,
 `postgresql`, `python`, `traceroute`, `wget`, and `zip` are validated
-positives. This documentation commit will become the new PR head; the evidence
-remains attributed to `edf2e9d`.
+positives. This remains the PR #59 evidence of record at code/evidence head
+`edf2e9d`; the later PR #60 result is recorded separately below.
 
 The external `Branch26` rebind resolved the stale-branch behavior failures for
 `php`, `htop`, and `mpv`; all three pass behavior. The corrected locked probes
@@ -672,3 +692,76 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 `3,458,019` and `UnwindMetadataUnsupported` at `3,457,980`. This is PR-tier
 evidence only; nightly and release remain open, and the Bionic lock remains
 unqualified.
+
+### Elimination Slice 7: jump-table target resolution
+
+The hosted evidence for the 14/20 row totals is run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`. It passed with **14 validated positives
+and 20 rejections**. `apache2` `dynsym:3347` is `Unknown` /
+`ProducerOutcomeUnavailable` with no diagnostic offset retained; `neovim`
+`dynsym:2543` is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+554,460; and `nginx` `dynsym:1073` is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140. Run
+[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597)
+at code head `9ebc3ac` and run
+[#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
+at `b2d5fca` are historical Slice 7 records. Run `48233350534` at code head
+`edf2e9d` remains the historical PR #59 snapshot.
+
+The resolver rejects guard re-entry without a fresh CMP, proves the ADRP/ADD
+table-base producer across modeled CFG routes and dispatch cycles, and fails
+closed when a checked index or NZCV may not survive to the next load. Commit
+`0935d00` adds a regression with a signed-16 entry targeting B.LS and a target
+ADD that overwrites the checked index; analysis and workflow reject it before
+candidate publication. Fresh locked Release CLI replays after this fix reject
+all three rows with no candidate published. Apache2's precise local result is
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 because a
+resolved dispatch destination can reach the indexed load without a fresh
+bounds guard; the hosted artifact instead projects `Unknown` /
+`ProducerOutcomeUnavailable` without an offset. Neovim is
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460 both locally
+and hosted. Nginx is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+153,140 both locally and hosted; the current local guard walk also rejects a
+resolved destination that can reach the indexed load without a fresh bounds
+guard.
+
+Hosted run
+[#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256)
+evaluated code/PR head `927bf35`. Its real-sample matrix and CI quality gate
+passed, and managed tests passed after the FIFO-flake rerun; the director-verified
+rerun result is 845/845. This confirms the guard-proof change in `0935d00` on
+that code head. Hosted run
+[#48450635664](https://github.com/SMlc666/urprotect/actions/runs/48450635664)
+completed successfully at code/PR head `9630112`; its real-sample matrix,
+managed tests, and CI quality gate passed, with artifacts bound to that head.
+The director-verified summary was 18 passing / 24 skipped with no rerun. It
+confirms the call-target modeling in `26ea809`. Hosted run
+[#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407)
+completed successfully at code/PR head `584ada6`; the real-sample matrix,
+managed tests, and CI quality gate passed, with a director-verified summary of
+18 passed / 24 skipped. It confirms the `RET Xn` operand-specific fail-closed
+change in `3627a3c`. The **14 positives / 20 rejections** above remain attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code head `a424d30`. The newer X30-value tracking and bounded-fallthrough
+changes are confirmed by hosted run
+[#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742)
+at code/PR head `6ab9dc5` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded). The newer external-branch LR check and missing-call-
+continuation checks are confirmed by hosted run
+[#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570)
+at code/PR head `853eefb` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded). This confirms `227b0e6`. The **14 positives / 20
+rejections** remain attributed to run #48424666886 at `a424d30`. The newer
+entry-prefix and base-dominance X30 propagation fix is confirmed by hosted run
+[#48487358297](https://github.com/SMlc666/urprotect/actions/runs/48487358297)
+at code/PR head `c8ae262` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded); this confirms `c1787de`. The **14 positives / 20
+rejections** still belong to run #48424666886 at `a424d30`. The additional
+exit-aware `HasCallOrClobberOnPath` update is confirmed by hosted run
+[#48493967394](https://github.com/SMlc666/urprotect/actions/runs/48493967394)
+at code/PR head `d4da65e` (18 passed / 24 skipped; matrix, managed tests, and
+quality gate succeeded); this confirms `f163cef`. The **14 positives / 20
+rejections** still belong to run #48424666886 at `a424d30`. This docs-only
+commit is the PR head; CI on it confirms documentation only, not a new evidence
+run. Nightly and release remain open.

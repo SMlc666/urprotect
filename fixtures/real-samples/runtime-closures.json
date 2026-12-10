@@ -29,7 +29,7 @@
       "resolver": "termux-container-v1",
       "execution": "locked-native-arm64-termux-container",
       "nodejsLock": "bionic-node-runtime-lock.json",
-      "nodejsLockSha256": "caa19925c71504f1f70f3dd1c3277b95732c92d12324ff10ebef3a266b2ddad8",
+      "nodejsLockSha256": "b77f83feb3cf88bf98f5dc5cccc5edc56d3754ce097759f1902842c592b159e7",
       "packageRepository": "https://packages-cf.termux.dev/apt/termux-main",
       "image": "termux/termux-docker@sha256:e19ea56dd687563849826cbda57da714ae23277ee463e21f39917dbc0a59bab4",
       "imageId": "sha256:4afeef45d346a5e377724efede889c9ccad1046a71e097037494d16f15467c2e"
@@ -401,7 +401,7 @@
         "expectedStatus": 0,
         "invocation": "declared-artifact-version",
         "mode": "runtime-closure",
-        "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48070954614 acquired Node.js 26.14.0 using the exact libc++ 30 overlay and refreshed package archives; baseline and outer-wrapper both exited 0, printed v26.14.0, and were behavior-equivalent. This is PR-tier evidence only: nightly/release evidence and Bionic lock qualification remain open. The same run's function-protection candidate replay has a separate producer-output capture failure, recorded in the Phase 2 plan.",
+        "reason": "Run 48070954614 is historical evidence for the earlier libsqlite 3.54.1-2 closure. Runs 48349192649 and its rerun failed preflight acquisition of that rotated archive before Node.js execution. Run 48424666886, bound to code/evidence head a424d30, confirms accepted-and-runs with the hash-bound libsqlite 3.55.0 package at PR tier. Nightly/release and Bionic lock qualification remain open.",
         "reviewStatus": "passed-pr-tier"
       },
       "outerWrapper": {
@@ -413,7 +413,7 @@
         "expectedResult": "accepted-and-runs",
         "expectedStatus": 0,
         "mode": "outer-path-preserving",
-        "reason": "The removed Node.js 26.4.0-1 archive was verified unavailable on five mirrors. Run 48070954614 acquired Node.js 26.14.0 using the exact libc++ 30 overlay and refreshed package archives; baseline and outer-wrapper both exited 0, printed v26.14.0, and were behavior-equivalent. This is PR-tier evidence only: nightly/release evidence and Bionic lock qualification remain open. The same run's function-protection candidate replay has a separate producer-output capture failure, recorded in the Phase 2 plan.",
+        "reason": "Run 48070954614 is historical evidence for the earlier libsqlite 3.54.1-2 closure. Runs 48349192649 and its rerun failed preflight acquisition of that rotated archive before Node.js execution. Run 48424666886, bound to code/evidence head a424d30, confirms accepted-and-runs with the hash-bound libsqlite 3.55.0 package at PR tier. Nightly/release and Bionic lock qualification remain open.",
         "reviewStatus": "passed-pr-tier"
       }
     },
