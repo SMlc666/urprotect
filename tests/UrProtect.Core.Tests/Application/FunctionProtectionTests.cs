@@ -846,6 +846,90 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchWithClobberedX30CannotTreatExternalTailBranchAsExit()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableExternalBranchAfterLinkRegisterClobberPie();
+        Assert.Equal(0x52800080u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x224, sizeof(uint))));
+        Assert.Equal(0x10FFFF7Eu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x228, sizeof(uint))));
+        Assert.Equal(0x14000009u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x22C, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x250, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1250
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var externalBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x122C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, externalBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1250UL, externalBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchCallAtDecodedEndCannotAssumeExternalTailReturnIsTerminal()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableCallAtDecodedRangeEndToExternalTailPie();
+        Assert.Equal(0x14000007u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x244, sizeof(uint))));
+        Assert.Equal(0x97FFFFFEu, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x24C, sizeof(uint))));
+        Assert.Equal(0xD65F03C0u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x260, sizeof(uint))));
+
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        Assert.Contains(parse.File!.FunctionSymbols, function =>
+            function.Name == "tail_target"
+            && function.Value == 0x1260
+            && function.Size == sizeof(uint));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+        var finalInstruction = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x124C);
+        Assert.Equal(Aarch64ControlFlowKind.DirectCall, finalInstruction.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1244UL, finalInstruction.Decode.Instruction.DirectTarget);
+        var calleeTailBranch = Assert.Single(analysis.Instructions, instruction => instruction.Address == 0x1244);
+        Assert.Equal(Aarch64ControlFlowKind.DirectBranch, calleeTailBranch.Decode.Instruction!.ControlFlow);
+        Assert.Equal(0x1260UL, calleeTailBranch.Decode.Instruction.DirectTarget);
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SignedHalfwordDispatchNonControlFallthroughAtFunctionEndFailsClosedBeforePublication()
     {
         using var temporary = new TemporaryDirectory();

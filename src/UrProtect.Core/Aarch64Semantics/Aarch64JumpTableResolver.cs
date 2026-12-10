@@ -172,6 +172,7 @@ public static class Aarch64JumpTableResolver
     private sealed record JumpTableControlFlowGraph(
         int[][] Successors,
         bool[] HasUnresolvedControlFlowEdge,
+        bool[] HasExternalDirectBranchExit,
         Dictionary<ulong, int> InstructionIndicesByAddress);
 
     public static bool TryResolve(
@@ -2794,6 +2795,14 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
+            if (graph.HasExternalDirectBranchExit[instructionIndex]
+                && !externalLinkRegister)
+            {
+                // The external target may return through X30. Its ownership
+                // is not evidence that a clobbered link register is harmless.
+                return false;
+            }
+
             if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
                 && !externalLinkRegister)
             {
@@ -2871,6 +2880,7 @@ public static class Aarch64JumpTableResolver
         if (instructions.Count == 0
             || graph.Successors.Length != instructions.Count
             || graph.HasUnresolvedControlFlowEdge.Length != instructions.Count
+            || graph.HasExternalDirectBranchExit.Length != instructions.Count
             || !graph.InstructionIndicesByAddress.TryGetValue(functionStart, out var entryIndex))
         {
             return false;
@@ -2976,6 +2986,7 @@ public static class Aarch64JumpTableResolver
         graph = new JumpTableControlFlowGraph(
             Array.Empty<int[]>(),
             Array.Empty<bool>(),
+            Array.Empty<bool>(),
             new Dictionary<ulong, int>());
         var indicesByAddress = new Dictionary<ulong, int>(instructions.Count);
         for (var index = 0; index < instructions.Count; index++)
@@ -2989,6 +3000,7 @@ public static class Aarch64JumpTableResolver
 
         var successors = new int[instructions.Count][];
         var unresolvedControlFlowEdges = new bool[instructions.Count];
+        var externalDirectBranchExits = new bool[instructions.Count];
         if (instructions[^1].Address > ulong.MaxValue - InstructionSize)
         {
             return false;
@@ -3050,6 +3062,13 @@ public static class Aarch64JumpTableResolver
                     {
                         edges.Add(index + 1);
                     }
+                    else
+                    {
+                        // Without a decoded continuation, a returning call
+                        // can leave this bounded proof. No non-return proof is
+                        // available for this call, so fail closed.
+                        unresolvedControlFlowEdges[index] = true;
+                    }
 
                     break;
                 case Aarch64ControlFlowKind.ConditionalBranch:
@@ -3084,6 +3103,12 @@ public static class Aarch64JumpTableResolver
                         }
 
                         edges.Add(directTargetIndex);
+                    }
+                    else
+                    {
+                        // A validated external owner can still return through
+                        // X30, so the guard walk must validate LR provenance.
+                        externalDirectBranchExits[index] = true;
                     }
 
                     break;
@@ -3140,7 +3165,11 @@ public static class Aarch64JumpTableResolver
             successors[index] = edges.Distinct().ToArray();
         }
 
-        graph = new JumpTableControlFlowGraph(successors, unresolvedControlFlowEdges, indicesByAddress);
+        graph = new JumpTableControlFlowGraph(
+            successors,
+            unresolvedControlFlowEdges,
+            externalDirectBranchExits,
+            indicesByAddress);
         return true;
     }
 

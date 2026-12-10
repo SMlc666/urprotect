@@ -7,6 +7,139 @@ namespace UrProtect.Core.Tests.Structural;
 
 internal static partial class ElfFixture
 {
+    public static byte[] RelativeJumpTableExternalBranchAfterLinkRegisterClobberPie()
+    {
+        var bytes = RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetFallsThroughFunctionEnd: true);
+        PrepareRelativeJumpTableExternalTailTarget(bytes, 0x1250);
+
+        var words = new uint[]
+        {
+            0x90000001, // ADRP X1, table page
+            0x91096021, // ADD X1, X1, #0x258
+            0x71000C1F, // CMP W0, #3
+            0x54000049, // B.LS in-range table load
+            0x1400000E, // B to default at 0x1248
+            0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+            0x10000063, // ADR X3, case0
+            0x8B22A861, // ADD X1, X3, W2, SXTH #2
+            0xD61F0020, // BR X1
+            0x52800080, // case0: MOV W0, #4; clobber the checked index
+            0x10FFFF7E, // ADR X30, indexed load at 0x1214
+            0x14000009, // B to owned external function at 0x1250
+            0x52800CE0, // case1: MOV W0, #103
+            0xD65F03C0, // RET
+            0x128000C0, // case2: MOV W0, #-7
+            0xD65F03C0, // RET
+            0x52800B60, // case3: MOV W0, #91
+            0xD65F03C0, // RET
+            0x12800000, // default: MOV W0, #-1
+            0xD65F03C0, // RET
+        };
+        WriteWords(bytes, words);
+        WriteUInt32(bytes.AsSpan(), 0x250, 0xD65F03C0); // tail_target: RET X30
+        WriteSignedHalfwordJumpTable(bytes, new short[] { 0, 3, 5, 7 });
+        return bytes;
+    }
+
+    public static byte[] RelativeJumpTableCallAtDecodedRangeEndToExternalTailPie()
+    {
+        var bytes = RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetFallsThroughFunctionEnd: true);
+        PrepareRelativeJumpTableExternalTailTarget(bytes, 0x1260);
+
+        var words = new uint[]
+        {
+            0x90000001, // ADRP X1, table page
+            0x91096021, // ADD X1, X1, #0x258
+            0x71000C1F, // CMP W0, #3
+            0x54000049, // B.LS in-range table load
+            0x14000005, // B to the in-range no-op block at 0x1224
+            0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+            0x10000063, // ADR X3, case0
+            0x8B22A861, // ADD X1, X3, W2, SXTH #2
+            0xD61F0020, // BR X1
+            0xD503201F, // dispatch destination with ordinary fallthrough
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0xD503201F,
+            0x14000007, // helper: tail branch to owned external function at 0x1260
+            0xD503201F, // table destination falls through to the final BL
+            0x97FFFFFE, // final decoded instruction: BL helper at 0x1244
+        };
+        WriteWords(bytes, words);
+        WriteUInt32(bytes.AsSpan(), 0x260, 0xD65F03C0); // tail_target: RET X30
+        WriteSignedHalfwordJumpTable(bytes, new short[] { 0, 9, 8, 7 });
+        return bytes;
+    }
+
+    private static void PrepareRelativeJumpTableExternalTailTarget(byte[] bytes, ulong targetAddress)
+    {
+        const int codeOffset = 0x200;
+        const int functionSize = 0x50;
+        const int originalTableOffset = codeOffset + functionSize;
+        const int tableOffset = originalTableOffset + (2 * sizeof(uint));
+        const int tableSize = 4 * sizeof(short);
+        const int symbolTableOffset = 0x500;
+        const int sectionHeaderOffset = 0x300;
+        const int targetSymbolIndex = 3;
+
+        bytes.AsSpan(originalTableOffset, tableSize).CopyTo(bytes.AsSpan(tableOffset));
+        bytes.AsSpan(originalTableOffset, 2 * sizeof(uint)).Clear();
+        WriteUInt32(bytes.AsSpan(), originalTableOffset + sizeof(uint), 0xD503201F);
+
+        var targetFileOffset = checked(codeOffset + (int)(targetAddress - 0x1200));
+        var loadEndOffset = Math.Max(tableOffset + tableSize, targetFileOffset + sizeof(uint));
+        var loadSize = checked((ulong)(loadEndOffset - codeOffset));
+        WriteUInt64(bytes.AsSpan(), SecondProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize, loadSize);
+        WriteUInt64(bytes.AsSpan(), SecondProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize, loadSize);
+        WriteUInt64(
+            bytes.AsSpan(),
+            sectionHeaderOffset + (4 * ElfConstants.SectionHeaderSize64) + 32,
+            checked((ulong)(targetFileOffset + sizeof(uint) - codeOffset)));
+
+        var strings = Encoding.ASCII.GetBytes("\0tls_value\0tail_selected\0tail_target\0");
+        var targetNameOffset = checked((uint)strings.Length - (uint)"tail_target\0".Length);
+        strings.CopyTo(bytes.AsSpan(0x580));
+        WriteUInt64(bytes.AsSpan(), sectionHeaderOffset + ElfConstants.SectionHeaderSize64 + 24, 0x580);
+        WriteUInt64(bytes.AsSpan(), sectionHeaderOffset + ElfConstants.SectionHeaderSize64 + 32, checked((ulong)strings.Length));
+        WriteUInt64(
+            bytes.AsSpan(),
+            sectionHeaderOffset + (2 * ElfConstants.SectionHeaderSize64) + 32,
+            checked((ulong)((targetSymbolIndex + 1) * ElfConstants.SymbolEntrySize64)));
+
+        var targetSymbolOffset = symbolTableOffset + (targetSymbolIndex * ElfConstants.SymbolEntrySize64);
+        WriteUInt32(bytes.AsSpan(), targetSymbolOffset, targetNameOffset);
+        bytes[targetSymbolOffset + 4] = (byte)((1 << 4) | ElfConstants.SttFunc);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(targetSymbolOffset + 6), 4);
+        WriteUInt64(bytes.AsSpan(), targetSymbolOffset + 8, targetAddress);
+        WriteUInt64(bytes.AsSpan(), targetSymbolOffset + 16, sizeof(uint));
+    }
+
+    private static void WriteWords(byte[] bytes, IReadOnlyList<uint> words)
+    {
+        for (var index = 0; index < words.Count; index++)
+        {
+            WriteUInt32(bytes.AsSpan(), 0x200 + (index * sizeof(uint)), words[index]);
+        }
+    }
+
+    private static void WriteSignedHalfwordJumpTable(byte[] bytes, IReadOnlyList<short> entries)
+    {
+        for (var index = 0; index < entries.Count; index++)
+        {
+            BinaryPrimitives.WriteInt16LittleEndian(bytes.AsSpan(0x258 + (index * sizeof(short))), entries[index]);
+        }
+    }
+
     public static byte[] DirectTailTransferToSymbolPie()
     {
         var bytes = ExactIndirectBranchFunctionPie();
