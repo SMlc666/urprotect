@@ -612,6 +612,59 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SignedHalfwordDispatchTargetCannotReenterGuardAfterOverwritingCheckedIndex()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = ElfFixture.RelativeJumpTableFunctionPie(
+            useSignedHalfwordScaledTable: true,
+            useGuardedBranchToHalfwordTable: true,
+            dispatchTargetReentersGuardAfterIndexClobber: true);
+        Assert.Equal(0x54000049u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x204, sizeof(uint))));
+        Assert.Equal(0x8B22A860u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x21C, sizeof(uint))));
+        Assert.Equal(0xD61F0000u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(0x220, sizeof(uint))));
+        Assert.Equal((short)-8, BinaryPrimitives.ReadInt16LittleEndian(source.AsSpan(0x250, sizeof(short))));
+        Assert.Equal(0x1204UL, 0x1224UL - (8UL * 4));
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByAddress(0x1200) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var parse = ElfParser.Parse(source);
+        Assert.True(parse.IsSuccess, string.Join(Environment.NewLine, parse.Diagnostics));
+        var selected = Assert.Single(parse.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.JumpTableResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+
+        File.WriteAllBytes(inputPath, source);
+
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(
+                inputPath,
+                outputPath,
+                null,
+                options));
+
+        Assert.False(result.Protection.IsSuccess);
+        Assert.False(result.OutputPublished);
+        Assert.Null(result.Protection.OutputBytes);
+        Assert.False(File.Exists(outputPath));
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains(
+                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RelativeJumpTableWithCheckedIndexClobberedByTableBaseFailsClosedBeforePublication()
     {
         using var temporary = new TemporaryDirectory();

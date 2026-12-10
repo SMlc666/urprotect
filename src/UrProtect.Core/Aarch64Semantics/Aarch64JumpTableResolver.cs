@@ -370,6 +370,8 @@ public static class Aarch64JumpTableResolver
                 defaultTarget,
                 tableBaseRegister,
                 tableAddressProducerIndices,
+                compareIndex,
+                indexRegister,
                 out failure))
         {
             return false;
@@ -1699,30 +1701,37 @@ public static class Aarch64JumpTableResolver
              instructionIndex++)
         {
             var instruction = instructions[instructionIndex].Decode.Instruction;
-            if (instruction is null)
+            if (instruction is null || WritesArchitecturalRegister(instruction, indexRegister))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool WritesArchitecturalRegister(
+        Aarch64Instruction instruction,
+        Aarch64RegisterView register)
+    {
+        foreach (var operand in instruction.Operands)
+        {
+            if (operand.Direction is not (Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput))
+            {
+                continue;
+            }
+
+            if (operand.Kind == Aarch64OperandKind.Register
+                && operand.Register is { } writtenRegister
+                && IsSameArchitecturalGpr(writtenRegister, register))
             {
                 return true;
             }
 
-            foreach (var operand in instruction.Operands)
+            if (operand.Kind is Aarch64OperandKind.RegisterPair or Aarch64OperandKind.RegisterList
+                && operand.Registers.Any(writtenRegister => IsSameArchitecturalGpr(writtenRegister, register)))
             {
-                if (operand.Direction is not (Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput))
-                {
-                    continue;
-                }
-
-                if (operand.Kind == Aarch64OperandKind.Register
-                    && operand.Register is { } register
-                    && IsSameArchitecturalGpr(register, indexRegister))
-                {
-                    return true;
-                }
-
-                if (operand.Kind is Aarch64OperandKind.RegisterPair or Aarch64OperandKind.RegisterList
-                    && operand.Registers.Any(register => IsSameArchitecturalGpr(register, indexRegister)))
-                {
-                    return true;
-                }
+                return true;
             }
         }
 
@@ -2588,6 +2597,8 @@ public static class Aarch64JumpTableResolver
         ulong defaultTarget,
         Aarch64RegisterView tableBaseRegister,
         IReadOnlyList<int> producerIndices,
+        int checkedIndexCompareIndex,
+        Aarch64RegisterView checkedIndexRegister,
         out string failure)
     {
         failure = "The indexed jump-table load does not have a proven ADRP/ADD producer on every function CFG path.";
@@ -2633,6 +2644,18 @@ public static class Aarch64JumpTableResolver
             .Distinct()
             .ToArray();
 
+        if (!EveryDispatchRoutePassesFreshBoundsGuard(
+                graph,
+                dispatchTargetIndices,
+                instructions,
+                checkedIndexCompareIndex,
+                indexedLoadIndex,
+                checkedIndexRegister))
+        {
+            failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard.";
+            return false;
+        }
+
         for (var chainIndex = 0; chainIndex < chain.Length - 1; chainIndex++)
         {
             var producerIndex = chain[chainIndex];
@@ -2674,6 +2697,140 @@ public static class Aarch64JumpTableResolver
         }
 
         failure = string.Empty;
+        return true;
+    }
+
+    private static bool EveryDispatchRoutePassesFreshBoundsGuard(
+        JumpTableControlFlowGraph graph,
+        IReadOnlyList<int> dispatchTargetIndices,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int compareIndex,
+        int indexedLoadIndex,
+        Aarch64RegisterView indexRegister)
+    {
+        const byte Unchecked = 0;
+        const byte FreshCompare = 1;
+        const byte GuardPassed = 2;
+
+        var guardIndex = compareIndex + 1;
+        if (dispatchTargetIndices.Count == 0
+            || compareIndex < 0
+            || guardIndex >= graph.Successors.Length
+            || indexedLoadIndex < 0
+            || indexedLoadIndex >= graph.Successors.Length
+            || graph.Successors.Length != instructions.Count
+            || instructions[compareIndex].Decode.Instruction is not { } compare
+            || !compare.Properties.HasFlag(Aarch64InstructionProperties.WritesNzcv)
+            || instructions[guardIndex].Decode.Instruction is not { ControlFlow: Aarch64ControlFlowKind.ConditionalBranch } guard
+            || !TryGetConditionCode(guard, out var conditionCode)
+            || conditionCode is not (8 or 9)
+            || guard.DirectTarget is not { } takenTarget
+            || !graph.InstructionIndicesByAddress.TryGetValue(takenTarget, out var takenIndex)
+            || guardIndex + 1 >= graph.Successors.Length)
+        {
+            return false;
+        }
+
+        var fallthroughIndex = guardIndex + 1;
+        var inRangeIndex = conditionCode == 9 ? takenIndex : fallthroughIndex;
+        var outOfRangeIndex = conditionCode == 9 ? fallthroughIndex : takenIndex;
+        if (inRangeIndex == outOfRangeIndex
+            || !graph.Successors[guardIndex].Contains(inRangeIndex)
+            || !graph.Successors[guardIndex].Contains(outOfRangeIndex))
+        {
+            return false;
+        }
+
+        var pending = new Stack<(int InstructionIndex, byte GuardState)>();
+        foreach (var dispatchTargetIndex in dispatchTargetIndices)
+        {
+            pending.Push((dispatchTargetIndex, Unchecked));
+        }
+
+        var visited = new HashSet<(int InstructionIndex, byte GuardState)>();
+        while (pending.Count > 0)
+        {
+            var (instructionIndex, guardState) = pending.Pop();
+            if (instructionIndex < 0 || instructionIndex >= instructions.Count)
+            {
+                return false;
+            }
+
+            if (instructionIndex == indexedLoadIndex)
+            {
+                if (guardState != GuardPassed)
+                {
+                    return false;
+                }
+
+                // Prove the next table read only; every resolved destination
+                // is also a root, making this check inductive across dispatches.
+                continue;
+            }
+
+            if (!visited.Add((instructionIndex, guardState)))
+            {
+                continue;
+            }
+
+            if (graph.HasUnresolvedIndirectEdge[instructionIndex]
+                || instructions[instructionIndex].Decode.Instruction is not { } instruction)
+            {
+                return false;
+            }
+
+            if (instructionIndex == guardIndex)
+            {
+                // A resolved table destination that lands on B.LS reaches it
+                // without the preceding CMP, even if the old NZCV happens to
+                // still authorize the branch.
+                if (guardState != FreshCompare)
+                {
+                    return false;
+                }
+
+                foreach (var successor in graph.Successors[instructionIndex])
+                {
+                    if (successor == inRangeIndex)
+                    {
+                        pending.Push((successor, GuardPassed));
+                    }
+                    else if (successor == outOfRangeIndex)
+                    {
+                        pending.Push((successor, Unchecked));
+                    }
+                    else
+                    {
+                        return false;
+                    }
+                }
+
+                continue;
+            }
+
+            var nextGuardState = guardState;
+            if (instructionIndex == compareIndex)
+            {
+                nextGuardState = FreshCompare;
+            }
+            else if (instruction.ControlFlow is Aarch64ControlFlowKind.DirectCall
+                || instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+                    && instruction.Properties.HasFlag(Aarch64InstructionProperties.Call)
+                || WritesArchitecturalRegister(instruction, indexRegister)
+                || guardState == FreshCompare
+                    && instruction.Properties.HasFlag(Aarch64InstructionProperties.WritesNzcv))
+            {
+                // Calls may change both the comparison flags and caller-saved
+                // index GPRs. Any observed index write invalidates the guard.
+                nextGuardState = Unchecked;
+            }
+
+            foreach (var successor in graph.Successors[instructionIndex])
+            {
+                pending.Push((successor, nextGuardState));
+            }
+        }
+
         return true;
     }
 
