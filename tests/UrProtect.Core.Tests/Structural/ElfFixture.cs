@@ -1164,7 +1164,11 @@ internal static partial class ElfFixture
         bool dispatchTargetBackedgeClobbersTableBase = false,
         bool dispatchTargetReentersGuardAfterIndexClobber = false,
         bool dispatchTargetCallsIndexedLoad = false,
-        bool dispatchTargetReturnsToIndexedLoad = false)
+        bool dispatchTargetReturnsToIndexedLoad = false,
+        bool dispatchTargetReturnsToIndexedLoadThroughLinkRegister = false,
+        bool dispatchTargetCallsBeforeLinkRegisterReturn = false,
+        bool dispatchTargetFallsThroughFunctionEnd = false,
+        bool dispatchTargetConditionalFallsThroughFunctionEnd = false)
     {
         if (new[]
             {
@@ -1175,6 +1179,10 @@ internal static partial class ElfFixture
                 dispatchTargetReentersGuardAfterIndexClobber,
                 dispatchTargetCallsIndexedLoad,
                 dispatchTargetReturnsToIndexedLoad,
+                dispatchTargetReturnsToIndexedLoadThroughLinkRegister,
+                dispatchTargetCallsBeforeLinkRegisterReturn,
+                dispatchTargetFallsThroughFunctionEnd,
+                dispatchTargetConditionalFallsThroughFunctionEnd,
             }.Count(value => value) > 1)
         {
             throw new ArgumentException("Select only one jump-table control-flow regression fixture.");
@@ -1215,6 +1223,16 @@ internal static partial class ElfFixture
                 "The dispatch-target return fixture requires a guarded signed-halfword table.");
         }
 
+        if ((dispatchTargetReturnsToIndexedLoadThroughLinkRegister
+                || dispatchTargetCallsBeforeLinkRegisterReturn
+                || dispatchTargetFallsThroughFunctionEnd
+                || dispatchTargetConditionalFallsThroughFunctionEnd)
+            && (!useSignedHalfwordScaledTable || !useGuardedBranchToHalfwordTable))
+        {
+            throw new ArgumentException(
+                "The dispatch-target control-flow fixture requires a guarded signed-halfword table.");
+        }
+
         if (negativeSignedHalfwordDisplacement
             && (!useSignedHalfwordScaledTable
                 || useGuardedBranchToHalfwordTable
@@ -1227,11 +1245,16 @@ internal static partial class ElfFixture
 
         var bytes = ExactIndirectBranchFunctionPie();
         const int codeOffset = 0x200;
-        var codeSize = reenterConditionalGuardAfterNzcvClobber
+        var codeSize = dispatchTargetReturnsToIndexedLoadThroughLinkRegister
+            ? 0x54
+            : reenterConditionalGuardAfterNzcvClobber
             || branchAroundTableBaseProducer
             || dispatchTargetReentersGuardAfterIndexClobber
             || dispatchTargetCallsIndexedLoad
             || dispatchTargetReturnsToIndexedLoad
+            || dispatchTargetCallsBeforeLinkRegisterReturn
+            || dispatchTargetFallsThroughFunctionEnd
+            || dispatchTargetConditionalFallsThroughFunctionEnd
             ? 0x50
             : useGuardedBranchToHalfwordTable ? 0x4C : 0x48;
         var tableOffset = codeOffset + codeSize;
@@ -1257,7 +1280,82 @@ internal static partial class ElfFixture
             symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16,
             checked((ulong)codeSize));
 
-        var words = dispatchTargetReturnsToIndexedLoad
+        var words = dispatchTargetReturnsToIndexedLoadThroughLinkRegister
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91095021, // ADD X1, X1, #0x254
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x1400000E, // B to out-of-range default
+                0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x52800080, // case0: MOV W0, #4; clobber the checked index
+                0x10FFFF7E, // ADR X30, indexed load at 0x1214
+                0xD65F03C0, // RET X30 to the indexed load without a fresh guard
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // RET
+                0xD503201F, // trailing alignment padding
+            }
+            : dispatchTargetCallsBeforeLinkRegisterReturn
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91094021, // ADD X1, X1, #0x250
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x1400000D, // B to out-of-range default
+                0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x94000009, // case0: BL to the in-function RET at 0x1248
+                0xD65F03C0, // continuation: RET X30 now holds an internal address
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0xD65F03C0, // RET
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // callee target: RET X30 to the call continuation
+                0xD503201F, // trailing alignment padding
+            }
+            : dispatchTargetFallsThroughFunctionEnd || dispatchTargetConditionalFallsThroughFunctionEnd
+            ? new uint[]
+            {
+                0x90000001, // ADRP X1, table page
+                0x91094021, // ADD X1, X1, #0x250
+                0x71000C1F, // CMP W0, #3
+                0x54000049, // B.LS in-range table load
+                0x1400000D, // B to out-of-range default
+                0x78605822, // load: LDRH W2, [X1, W0, UXTW #1]
+                0x10000063, // ADR X3, case0
+                0x8B22A861, // ADD X1, X3, W2, SXTH #2
+                0xD61F0020, // BR X1
+                0x52800220, // case0: MOV W0, #17
+                0xD65F03C0, // RET
+                0x52800CE0, // case1: MOV W0, #103
+                0xD65F03C0, // RET
+                0x128000C0, // case2: MOV W0, #-7
+                0x14000001, // B to case3 so every bounded block stays reachable
+                0x52800B60, // case3: MOV W0, #91
+                0xD65F03C0, // RET
+                0x12800000, // default: MOV W0, #-1
+                0xD65F03C0, // RET
+                dispatchTargetConditionalFallsThroughFunctionEnd
+                    ? EncodeConditionalBranch(0x124C, 0x1248, conditionCode: 0)
+                    : 0xD503201F, // final conditional branch or NOP at function end
+            }
+            : dispatchTargetReturnsToIndexedLoad
             ? new uint[]
             {
                 0x90000001, // ADRP X1, table page
@@ -1307,7 +1405,7 @@ internal static partial class ElfFixture
                 0xD503201F, // trailing alignment padding
                 0xD503201F,
             }
-            : dispatchTargetReentersGuardAfterIndexClobber
+                    : dispatchTargetReentersGuardAfterIndexClobber
             ? new uint[]
             {
                 0x71000C1F, // CMP W0, #3
@@ -1460,6 +1558,10 @@ internal static partial class ElfFixture
                 : useSignedHalfwordScaledTable
                     ? negativeSignedHalfwordDisplacement
                         ? new[] { 0xFFFEu, 0u, 2u, 4u }
+                        : dispatchTargetReturnsToIndexedLoadThroughLinkRegister
+                            ? new[] { 0u, 3u, 5u, 7u }
+                        : dispatchTargetFallsThroughFunctionEnd || dispatchTargetConditionalFallsThroughFunctionEnd
+                            ? new[] { 0u, 2u, 4u, 10u }
                         : dispatchTargetReentersGuardAfterIndexClobber
                         ? new[] { 0xFFF8u, 0u, 2u, 4u }
                         : dispatchTargetBackedgeClobbersTableBase
