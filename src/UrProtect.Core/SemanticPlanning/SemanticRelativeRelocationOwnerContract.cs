@@ -109,7 +109,8 @@ internal static class SemanticRelativeRelocationOwnerContract
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -172,7 +173,10 @@ internal static class SemanticRelativeRelocationOwnerContract
                 continue;
             }
 
-            var analyzer = new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindFdeOwnerEvidenceProvider);
+            var analyzer = new Aarch64FunctionAnalyzer(
+                new AsmStoneAdapter(),
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider);
             Aarch64FunctionAnalysis analysis;
             if (externalProviderProofsByFunction.TryGetValue(key, out var externalProofs))
             {

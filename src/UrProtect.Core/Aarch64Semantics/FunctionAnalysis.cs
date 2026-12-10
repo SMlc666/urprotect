@@ -260,6 +260,7 @@ public sealed class Aarch64FunctionAnalyzer
     };
     private readonly AsmStoneAdapter decoder;
     private readonly IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider;
+    private readonly IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider;
 
     public Aarch64FunctionAnalyzer(AsmStoneAdapter? decoder = null)
     {
@@ -268,11 +269,13 @@ public sealed class Aarch64FunctionAnalyzer
 
     internal Aarch64FunctionAnalyzer(
         AsmStoneAdapter? decoder,
-        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider)
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
         : this(decoder)
     {
         this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
             ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
+        this.indirectCallFunctionOwnerEvidenceProvider = indirectCallFunctionOwnerEvidenceProvider;
     }
 
     public Aarch64FunctionAnalysis Analyze(
@@ -377,7 +380,8 @@ public sealed class Aarch64FunctionAnalyzer
             function,
             function.Value,
             functionEnd,
-            establishedProofContext);
+            establishedProofContext,
+            indirectCallFunctionOwnerEvidenceProvider);
         for (var instructionIndex = 0; instructionIndex < instructions.Count; instructionIndex++)
         {
             var instruction = instructions[instructionIndex];

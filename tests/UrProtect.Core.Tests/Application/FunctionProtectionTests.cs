@@ -15,6 +15,18 @@ public sealed class FunctionProtectionTests
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
     private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
+    private static readonly uint[] RelativePointerRegisterClobberSuffix =
+        [0xAA0003E2, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerCallClobberSuffix =
+        [0x97FFFFFE, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerMergeSuffix =
+        [0xB4000040, 0xAA0103E2, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerSameOwnerMergeSuffix =
+        [0xB4000040, 0xF9400142, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerCallCycleSuffix =
+        [0xD63F03C0, 0xB5FFFFE0, 0xD65F03C0];
+    private static readonly uint[] RelativePointerLinkRegisterTargetSuffix =
+        [0xD63F03C0, 0xD65F03C0];
     private static readonly string[] DuplicateSelectorDisplayValues =
     [
         "name=urp_api_v2, table=symtab, index=21",
@@ -173,6 +185,155 @@ public sealed class FunctionProtectionTests
             result.Functions,
             function => function.Transformed && function.Function.Value == 0x1200);
         Assert.All(result.Functions, function => Assert.Null(ProtectionOutcome(function)));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeRelocationPointerToExactImageFunctionOwnerIsProvenForBlr()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, symbol => symbol.Value == 0x1200);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(selected.Table, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.NotNull(result.OutputBytes);
+        Assert.Contains(result.Functions, function => function.Transformed && function.Function.Value == 0x1200);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerToFunctionInteriorIsNotAnExactBlrOwner()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie(relativeAddend: 0x1204);
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAfterExplicitTargetRegisterClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerRegisterClobberSuffix); // MOV X2, X0; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAfterCallerSavedCallClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerCallClobberSuffix); // BL function entry; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAControlFlowMergeWithAnUnknownTarget()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerMergeSuffix); // CBZ X0,+8; MOV X2,X1; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrAcceptsAMergeOnlyWhenEveryArmLoadsTheSameExactOwner()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerSameOwnerMergeSuffix); // prior LDR; CBZ X0,+8; LDR same slot; BLR X2; RET
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        var resolution = Assert.Single(proof.Resolutions.Values);
+        Assert.Equal(0x1210UL, resolution.SourceAddress);
+        Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.InImageFunction, resolution.OwnerKind);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsCallCycleReentryAfterLinkRegisterAndTargetClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerCallCycleSuffix, // BLR X30; CBNZ X0,-4; RET
+            targetRegister: 30);
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        Assert.Empty(proof.Resolutions);
+        Assert.Contains(proof.Failures, pair => pair.Key == 0x1208);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ExactRelativeFunctionPointerMayBeTheLinkRegisterCallTargetBeforeTheCall()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerLinkRegisterTargetSuffix,
+            targetRegister: 30);
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        var resolution = Assert.Single(proof.Resolutions.Values);
+        Assert.Equal(0x1208UL, resolution.SourceAddress);
+        Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.InImageFunction, resolution.OwnerKind);
+    }
+
+    private static Aarch64FunctionAnalysis AnalyzeRelativeFunctionPointerCall(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x1200);
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        return new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selected);
+    }
+
+    private static Aarch64IndirectCallProofResult AnalyzeRelativeFunctionPointerProof(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x1200);
+        Assert.True(selected.TryGetEnd(out var functionEnd));
+        var decoder = new AsmStoneAdapter();
+        var instructions = new List<Aarch64FunctionInstruction>(checked((int)(selected.Size / sizeof(uint))));
+        for (ulong index = 0; index < selected.Size / sizeof(uint); index++)
+        {
+            var address = selected.Value + (index * sizeof(uint));
+            Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(uint), out var offset));
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            instructions.Add(new Aarch64FunctionInstruction(offset.Value, address, encoding, decoder.Decode(encoding, address)));
+        }
+
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        return Aarch64IndirectCallProofAnalyzer.Analyze(
+            file,
+            instructions,
+            selected,
+            selected.Value,
+            functionEnd,
+            proofContext: null,
+            functionOwnerEvidenceProvider: ownerProvider);
     }
 
     [Fact]

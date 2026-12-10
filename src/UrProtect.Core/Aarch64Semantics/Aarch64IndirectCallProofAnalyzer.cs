@@ -40,7 +40,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFunctionSymbol selectedFunction,
         ulong functionStart,
         ulong functionEnd,
-        Aarch64HostContextProofContext? proofContext)
+        Aarch64HostContextProofContext? proofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(instructions);
@@ -107,6 +108,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 file,
                 instruction,
                 before,
+                functionOwnerEvidenceProvider,
                 addressReferences,
                 conflictingAddressReferences);
             foreach (var edge in successors[index])
@@ -152,7 +154,13 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 continue;
             }
 
-            if (TryProveCall(file, instruction, state, out var resolution, out var runtimeFailure))
+            if (TryProveCall(
+                    file,
+                    instruction,
+                    state,
+                    functionOwnerEvidenceProvider,
+                    out var resolution,
+                    out var runtimeFailure))
             {
                 resolutions.Add(instruction.Address, resolution);
                 continue;
@@ -674,6 +682,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFile file,
         Aarch64FunctionInstruction source,
         FlowState before,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
         ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
     {
@@ -738,7 +747,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     if (mnemonic.StartsWith("ldr", StringComparison.OrdinalIgnoreCase)
                         || mnemonic.StartsWith("ldp", StringComparison.OrdinalIgnoreCase))
                     {
-                        TransferLoad(file, source, before, state, addressReferences, conflictingAddressReferences);
+                        TransferLoad(
+                            file,
+                            source,
+                            before,
+                            state,
+                            functionOwnerEvidenceProvider,
+                            addressReferences,
+                            conflictingAddressReferences);
                     }
 
                     return state;
@@ -1026,6 +1042,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         Aarch64FunctionInstruction source,
         FlowState before,
         FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
         ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
     {
@@ -1122,6 +1139,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             .ToArray();
         RelaRelocation? owner = ownerFacts.Length == 1 ? ownerFacts[0] : null;
         Aarch64DynamicImportBinding? import = null;
+        Aarch64RelativeFunctionPointerOwnerEvidence? relativeFunctionPointerOwner = null;
         var invalidImportOwner = (string?)null;
         if (accessSize == sizeof(ulong)
             && destinations[0].Width == 64
@@ -1143,6 +1161,21 @@ internal static class Aarch64IndirectCallProofAnalyzer
             {
                 invalidImportOwner = importFailure;
             }
+        }
+
+        if (accessSize == sizeof(ulong)
+            && destinations[0].Width == 64
+            && baseValue.IsPageRelative
+            && baseValue.PageProducerAddress is not null
+            && owner is { Type: ElfConstants.RArm64Relative } relativeRelocation
+            && functionOwnerEvidenceProvider?.TryResolveRelativeFunctionPointerOwner(
+                file,
+                targetAddress,
+                relativeRelocation,
+                out relativeFunctionPointerOwner) == true)
+        {
+            // The Application provider proves the exact writable slot and
+            // same-image executable target extent from source ELF evidence.
         }
 
         if (baseValue.IsPageRelative
@@ -1189,6 +1222,19 @@ internal static class Aarch64IndirectCallProofAnalyzer
             state.Set(
                 RegisterKey.From(destinations[0]),
                 FlowValue.InvalidOwner(invalidImportOwner).AddProducer(source.Address));
+        }
+        else if (relativeFunctionPointerOwner is not null)
+        {
+            state.Set(
+                RegisterKey.From(destinations[0]),
+                FlowValue.ElfAddress(
+                        relativeFunctionPointerOwner.FunctionOwner.FunctionAddress,
+                        baseValue.PageProducerAddress,
+                        isPageRelative: true,
+                        baseValue.PageAddress)
+                    .WithRelativeFunctionPointerOwner(relativeFunctionPointerOwner)
+                    .WithProducers(baseValue.Producers, baseValue.ProducerOverflow)
+                    .AddProducer(source.Address));
         }
     }
 
@@ -1715,6 +1761,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFile file,
         Aarch64FunctionInstruction instruction,
         FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         out Aarch64RuntimeIndirectCallResolution resolution,
         out string? failure)
     {
@@ -1816,6 +1863,59 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 Aarch64RuntimeIndirectCallOwnerKind.DynamicImport,
                 importBinding: imported);
             return true;
+        }
+
+        if (value.Kind == FlowValueKind.ElfAddress
+            && functionOwnerEvidenceProvider is not null)
+        {
+            Aarch64IndirectCallFunctionOwnerEvidence? owner;
+            ulong? relativeSlot = null;
+            ulong? relativeRelocationSource = null;
+            if (value.RelativeFunctionPointerOwner is { } relativeOwner)
+            {
+                if (!functionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner(
+                        file,
+                        relativeOwner.SlotAddress,
+                        relativeOwner.Relocation,
+                        out var rederivedOwner)
+                    || rederivedOwner is null
+                    || rederivedOwner != relativeOwner
+                    || rederivedOwner.FunctionOwner.FunctionAddress != value.Address)
+                {
+                    failure = "The in-image BLR target's R_AARCH64_RELATIVE slot or function owner changed across the bounded dataflow route.";
+                    return false;
+                }
+
+                owner = rederivedOwner.FunctionOwner;
+                relativeSlot = rederivedOwner.SlotAddress;
+                relativeRelocationSource = rederivedOwner.Relocation.SourceAddress;
+            }
+            else if (!functionOwnerEvidenceProvider.TryResolveFunctionOwner(file, value.Address, out owner))
+            {
+                owner = null;
+            }
+
+            if (owner is not null
+                && owner.FunctionAddress == value.Address
+                && owner.FunctionSize > 0
+                && !string.IsNullOrWhiteSpace(owner.OwnerIdentity))
+            {
+                var relativeSuffix = relativeSlot is { } slot
+                    ? $":relative@{slot:X}:{relativeRelocationSource:X}"
+                    : string.Empty;
+                var binding = $"aarch64:in-image-function:{owner.FunctionAddress:X}:{owner.FunctionSize:X}:{owner.OwnerIdentity}{relativeSuffix}";
+                var proof = relativeSlot is { } relativeSlotAddress
+                    ? $"BLR target 0x{owner.FunctionAddress:X} is loaded through the uniquely owned R_AARCH64_RELATIVE slot 0x{relativeSlotAddress:X}; {owner.OwnerIdentity} identifies its exact same-image executable function extent of {owner.FunctionSize} bytes."
+                    : $"BLR target 0x{owner.FunctionAddress:X} is the exact entry of one same-image executable function extent of {owner.FunctionSize} bytes, owned by {owner.OwnerIdentity}.";
+                resolution = new Aarch64RuntimeIndirectCallResolution(
+                    instruction.Address,
+                    register,
+                    value.Producers,
+                    binding,
+                    proof,
+                    Aarch64RuntimeIndirectCallOwnerKind.InImageFunction);
+                return true;
+            }
         }
 
         if (value.Kind == FlowValueKind.InvalidOwner && value.Failure is not null)
@@ -2334,6 +2434,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ulong? PageAddress = null,
         bool IsPageRelative = false,
         Aarch64DynamicImportBinding? ImportBinding = null,
+        Aarch64RelativeFunctionPointerOwnerEvidence? RelativeFunctionPointerOwner = null,
         IReadOnlyList<ulong>? ProducerAddresses = null,
         string? Failure = null,
         bool ProducerOverflow = false)
@@ -2379,6 +2480,9 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 PageAddress: binding.PageAddress,
                 IsPageRelative: true);
 
+        public FlowValue WithRelativeFunctionPointerOwner(Aarch64RelativeFunctionPointerOwnerEvidence owner) =>
+            this with { RelativeFunctionPointerOwner = owner };
+
         public static FlowValue InvalidOwner(string failure) =>
             new(FlowValueKind.InvalidOwner, Failure: failure);
 
@@ -2422,6 +2526,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             && PageAddress == other.PageAddress
             && IsPageRelative == other.IsPageRelative
             && Equals(ImportBinding, other.ImportBinding)
+            && Equals(RelativeFunctionPointerOwner, other.RelativeFunctionPointerOwner)
             && string.Equals(Failure, other.Failure, StringComparison.Ordinal);
 
         public FlowValue MergeProducers(FlowValue other) =>
@@ -2444,6 +2549,7 @@ public enum Aarch64RuntimeIndirectCallOwnerKind
 {
     HostContextCallback,
     DynamicImport,
+    InImageFunction,
 }
 
 /// <summary>Exact dynamic relocation and symbol owner of a selected indirect-call target.</summary>

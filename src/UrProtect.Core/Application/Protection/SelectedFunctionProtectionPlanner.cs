@@ -106,6 +106,8 @@ internal sealed class SelectedFunctionProtectionPlanner
         var hasFlattening = orderedPasses.Contains(ProtectionPass.ControlFlowFlattening);
         var hasPermutation = orderedPasses.Contains(ProtectionPass.RegisterPermutation);
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(parsed.File);
+        var indirectCallFunctionOwnerEvidenceProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            unwindFdeOwnerEvidenceProvider);
         var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
             parsed.File,
             decoder,
@@ -115,7 +117,10 @@ internal sealed class SelectedFunctionProtectionPlanner
             var functionProofContext = proofContext is not null && proofContext.MatchesEntry(function)
                 ? proofContext
                 : null;
-            var analyzer = new Aarch64FunctionAnalyzer(decoder, unwindFdeOwnerEvidenceProvider);
+            var analyzer = new Aarch64FunctionAnalyzer(
+                decoder,
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider);
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);

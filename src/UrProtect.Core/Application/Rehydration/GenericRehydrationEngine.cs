@@ -426,17 +426,25 @@ public static class GenericRehydrationEngine
         }
 
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
+        var indirectCallFunctionOwnerEvidenceProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            unwindFdeOwnerEvidenceProvider);
         if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                diagnostics)
+            || !InImageFunctionCallOwnerValidator.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics)
