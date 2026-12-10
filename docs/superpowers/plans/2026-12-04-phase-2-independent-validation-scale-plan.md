@@ -649,9 +649,40 @@ native unwind/handoff oracle was not run locally. The test assembly builds with
 zero warnings/errors. Focused VSTest cannot connect to the testhost after the
 configured 180-second loopback wait and provides no suite result; an out-of-tree
 direct-method invoker independently ran the two new CFI inventory regressions
-and the updated HostContext producer test (3/3 passed). The next hosted run must
-pass the architecture check and complete the full `protection-and-tls` CFI
-evidence step; hosted CFI confirmation remains pending.
+and the updated HostContext producer test (3/3 passed at that point). The full
+native HostContext handoff still requires an AArch64 runner.
+
+**PR #61 CFI malformed-metadata negative correction (run #48636229704 at code
+head `72035f7`; hosted confirmation of this correction is pending).** The run
+confirms the architecture check and positive CFI lane, but the evidence checker
+fails the malformed-metadata negative: the retained `producer.stdout` and
+`stage.json` contain `IndirectTargetUnresolved` at the callback BLR instead of
+`UnwindMetadataMalformed`. The negative does reach the producer: it copies the
+valid fixture and changes the initial `.eh_frame` record length to `0xffff`.
+`HostContextClosedEntryInventory` parsed that section, then discarded the
+parser's error when it returned no inventory; the generic closed-entry failure
+therefore replaced the precise malformed-metadata diagnosis. The checker was
+right to reject the artifact.
+
+The correction retains the parser's `UnwindMetadataMalformed` diagnostic in
+the HostContext proof context, bound to the exact source digest and entry
+symbol, and carries that diagnostic through function analysis to the producer
+stage. Unsupported or incomplete inventories still fail closed with the
+closed-entry diagnostic; no checker assertion or malformed-negative
+expectation was relaxed. The malformed-record-length workflow regression now
+asserts `UnwindMetadataMalformed` and no publication. The separate malformed
+CIE augmentation regression also asserts the parser diagnosis. Locally, the
+exact hosted negative source exits 4 with `UnwindMetadataMalformed` and no
+artifact publication; four focused CFI methods pass through the direct-method
+harness, `tests.test_cfi_evidence` passes 27 tests, the Release test assembly
+builds with zero warnings/errors, and the architecture check passes. The
+run-named artifact's retained positive tree also passes both CFI and
+rehydration checkers after a local exact-source producer/stage replay replaces
+the malformed-negative records and the local root manifest is reclosed. This
+hybrid replay confirms checker/producer agreement but is not hosted evidence.
+The full CFI handoff script remains unavailable on this x86_64 host because it
+requires native AArch64. A fresh hosted run must pass both positive and
+malformed-negative CFI evidence checks.
 
 ## Plan End State
 

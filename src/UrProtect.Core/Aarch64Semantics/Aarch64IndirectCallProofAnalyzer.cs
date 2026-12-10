@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Aarch64Semantics;
@@ -7,7 +8,11 @@ internal sealed record Aarch64IndirectCallProofResult(
     IReadOnlyDictionary<ulong, Aarch64RuntimeIndirectCallResolution> Resolutions,
     IReadOnlyDictionary<ulong, Aarch64StaticFunctionPointerCallResolution> StaticFunctionPointerResolutions,
     IReadOnlyDictionary<ulong, string> Failures,
-    IReadOnlyList<Aarch64AddressReferenceResolution> AddressReferences);
+    IReadOnlyList<Aarch64AddressReferenceResolution> AddressReferences)
+{
+    public IReadOnlyDictionary<ulong, Diagnostic> FailureDiagnostics { get; init; } =
+        new Dictionary<ulong, Diagnostic>();
+}
 
 /// <summary>
 /// Resolves only selected-function indirect calls whose register, stack, CFG,
@@ -98,16 +103,32 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 functionOwnerEvidenceProvider))
         {
             const string closedEntryFailure = "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.";
+            var failureDiagnostics = new Dictionary<ulong, Diagnostic>();
             foreach (var pair in callIndices)
             {
-                failures[pair.instruction.Address] = closedEntryFailure;
+                if (proofContext is not null
+                    && proofContext.TryGetClosedEntryFailureDiagnostic(
+                        file,
+                        selectedFunction,
+                        out var parserDiagnostic))
+                {
+                    failures[pair.instruction.Address] = parserDiagnostic.Message;
+                    failureDiagnostics[pair.instruction.Address] = parserDiagnostic;
+                }
+                else
+                {
+                    failures[pair.instruction.Address] = closedEntryFailure;
+                }
             }
 
             return new Aarch64IndirectCallProofResult(
                 resolutions,
                 staticFunctionPointerResolutions,
                 failures,
-                Array.Empty<Aarch64AddressReferenceResolution>());
+                Array.Empty<Aarch64AddressReferenceResolution>())
+            {
+                FailureDiagnostics = failureDiagnostics,
+            };
         }
 
         var indexByAddress = instructions

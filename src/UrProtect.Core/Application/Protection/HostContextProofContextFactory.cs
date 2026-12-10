@@ -54,7 +54,10 @@ public static class HostContextProofContextFactory
         }
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span)).ToLowerInvariant();
-        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(file, entry);
+        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(
+            file,
+            entry,
+            out var closedEntryFailureDiagnostic);
         return new Aarch64HostContextProofContext(
             entry,
             sourceSha256,
@@ -68,6 +71,7 @@ public static class HostContextProofContextFactory
             HostContextContract.CreateImageThreadCallbackOffset,
             HostContextContract.JoinImageThreadCallbackOffset,
             (ulong)HostContextCapability.ThreadLifetime,
-            closedEntryEvidence);
+            closedEntryEvidence,
+            closedEntryFailureDiagnostic);
     }
 }

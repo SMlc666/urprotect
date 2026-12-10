@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
@@ -51,7 +52,7 @@ public sealed class HostContextClosedEntryInventoryTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void CfiFixtureWithUnsupportedLandingPadAugmentationRemainsFailClosed()
+    public void CfiFixtureWithMalformedLandingPadAugmentationRetainsParserFailureAndRemainsFailClosed()
     {
         var source = File.ReadAllBytes(Path.Combine(
             AppContext.BaseDirectory,
@@ -71,13 +72,15 @@ public sealed class HostContextClosedEntryInventoryTests
             "urp_entry");
         Assert.NotNull(proofContext);
         Assert.Null(proofContext!.ClosedEntryEvidence);
+        Assert.Equal(
+            UrProtect.Core.Diagnostics.DiagnosticCode.UnwindMetadataMalformed,
+            proofContext.ClosedEntryFailureDiagnostic?.Code);
 
         var analysis = new Aarch64FunctionAnalyzer().Analyze(file, function, proofContext);
 
         Assert.False(analysis.IsComplete);
         Assert.Contains(analysis.Diagnostics, diagnostic =>
-            diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
+            diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.UnwindMetadataMalformed);
 
         var temporaryRoot = Path.Combine(Path.GetTempPath(), $"urp-host-context-{Guid.NewGuid():N}");
         Directory.CreateDirectory(temporaryRoot);
@@ -96,7 +99,7 @@ public sealed class HostContextClosedEntryInventoryTests
                 manifestPath,
                 stagePath,
                 null,
-                "host-context-entry-unsupported-landing-pad",
+                "host-context-entry-malformed-landing-pad",
                 ProtectedImageProfile.HostContextEntry,
                 "host-context-proof-test",
                 null,
@@ -114,8 +117,79 @@ public sealed class HostContextClosedEntryInventoryTests
             Assert.False(File.Exists(artifactPath));
             Assert.False(File.Exists(rolePath));
             Assert.Contains(command.Diagnostics, diagnostic =>
-                diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.IndirectTargetUnresolved
-                && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
+                diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.UnwindMetadataMalformed);
+        }
+        finally
+        {
+            Directory.Delete(temporaryRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void MalformedEhFrameLengthRetainsTheParserDiagnosticAndPreventsPublication()
+    {
+        var source = File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so"));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var stringTable = file.SectionHeaders[file.Header.SectionNameIndex];
+        Assert.Equal(ElfConstants.ShtStrTab, stringTable.Type);
+        var sectionNames = file.Bytes.Slice(checked((int)stringTable.Offset), checked((int)stringTable.Size));
+        var ehFrame = Assert.Single(file.SectionHeaders, section =>
+        {
+            Assert.True(ElfParserUtilities.TryReadString(sectionNames, section.Name, out var name));
+            return name == ".eh_frame";
+        });
+
+        // Match the hosted negative fixture: corrupt the initial .eh_frame
+        // record length while leaving the ELF sections and HostContext entry intact.
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)ehFrame.Offset)), 0xffff);
+        var malformed = ElfParser.Parse(source);
+        Assert.True(malformed.IsSuccess, string.Join(Environment.NewLine, malformed.Diagnostics));
+        var malformedFile = malformed.File!;
+        var entry = Assert.Single(malformedFile.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+
+        var temporaryRoot = Path.Combine(Path.GetTempPath(), $"urp-host-context-malformed-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(temporaryRoot);
+        try
+        {
+            var sourcePath = Path.Combine(temporaryRoot, "input.elf");
+            var artifactPath = Path.Combine(temporaryRoot, "protected-image.bin");
+            var rolePath = Path.Combine(temporaryRoot, "protected-image.json");
+            var manifestPath = Path.Combine(temporaryRoot, "SHA256SUMS");
+            var stagePath = Path.Combine(temporaryRoot, "stage.json");
+            File.WriteAllBytes(sourcePath, source);
+            var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
+                sourcePath,
+                artifactPath,
+                rolePath,
+                manifestPath,
+                stagePath,
+                null,
+                "host-context-malformed-eh-frame",
+                ProtectedImageProfile.HostContextEntry,
+                "host-context-cfi-negative-test",
+                null,
+                "urprotect.rehydrator.v1",
+                null,
+                null,
+                new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening },
+                Array.Empty<string>(),
+                "test"));
+
+            Assert.False(command.IsSuccess);
+            Assert.False(command.Published);
+            Assert.Null(command.Role);
+            Assert.False(File.Exists(artifactPath));
+            Assert.False(File.Exists(rolePath));
+            Assert.Contains(command.Diagnostics, diagnostic =>
+                diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.UnwindMetadataMalformed
+                && diagnostic.Severity == UrProtect.Core.Diagnostics.DiagnosticSeverity.Error);
         }
         finally
         {

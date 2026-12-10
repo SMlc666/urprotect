@@ -461,12 +461,22 @@ public sealed class Aarch64FunctionAnalyzer
                     break;
                 case Aarch64ControlFlowKind.IndirectBranch
                     when decoded.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase):
-                    diagnostics.Error(
-                        DiagnosticCode.IndirectTargetUnresolved,
-                        indirectCallProof.Failures.TryGetValue(instruction.Address, out var proofFailure)
-                            ? proofFailure
-                            : "The indirect-call target has no complete register, stack, HostContext, or relocation-owner proof.",
-                        instruction.Address);
+                    if (indirectCallProof.FailureDiagnostics.TryGetValue(
+                            instruction.Address,
+                            out var proofDiagnostic))
+                    {
+                        diagnostics.Add(proofDiagnostic);
+                    }
+                    else
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.IndirectTargetUnresolved,
+                            indirectCallProof.Failures.TryGetValue(instruction.Address, out var proofFailure)
+                                ? proofFailure
+                                : "The indirect-call target has no complete register, stack, HostContext, or relocation-owner proof.",
+                            instruction.Address);
+                    }
+
                     return Failure(
                         function,
                         Aarch64FunctionAnalysisStatus.IncompleteControlFlow,

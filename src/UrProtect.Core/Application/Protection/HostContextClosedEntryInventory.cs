@@ -3,6 +3,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.UnwindMetadata;
 
@@ -25,8 +26,10 @@ internal static class HostContextClosedEntryInventory
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
-        ElfFunctionSymbol selectedFunction)
+        ElfFunctionSymbol selectedFunction,
+        out Diagnostic? closedEntryFailureDiagnostic)
     {
+        closedEntryFailureDiagnostic = null;
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(selectedFunction);
         if (file.Header.Machine != ElfConstants.MachineAarch64
@@ -77,7 +80,12 @@ internal static class HostContextClosedEntryInventory
             return null;
         }
 
-        if (!TryValidateUnwindEntryInventory(file, sectionNames, selectedFunction, out var unwindIdentity))
+        if (!TryValidateUnwindEntryInventory(
+                file,
+                sectionNames,
+                selectedFunction,
+                out var unwindIdentity,
+                out closedEntryFailureDiagnostic))
         {
             return null;
         }
@@ -154,9 +162,11 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         IReadOnlyList<string> sectionNames,
         ElfFunctionSymbol selectedFunction,
-        out string identity)
+        out string identity,
+        out Diagnostic? malformedMetadataDiagnostic)
     {
         identity = string.Empty;
+        malformedMetadataDiagnostic = null;
         if (sectionNames.Any(name => name is ".gcc_except_table" or ".ARM.exidx" or ".ARM.extab")
             || file.SectionHeaders.Any(section => section.Type == ShtArmExidx))
         {
@@ -193,6 +203,13 @@ internal static class HostContextClosedEntryInventory
             || model.Cies.Count == 0
             || model.Cies.Any(cie => cie.Augmentation is not ("" or "zR")))
         {
+            var parserFailure = parsed.Diagnostics.FirstOrDefault(diagnostic =>
+                diagnostic.IsError && diagnostic.Code == DiagnosticCode.UnwindMetadataMalformed);
+            if (parserFailure.Code == DiagnosticCode.UnwindMetadataMalformed)
+            {
+                malformedMetadataDiagnostic = parserFailure;
+            }
+
             return false;
         }
 
