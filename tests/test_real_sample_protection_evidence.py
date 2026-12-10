@@ -905,6 +905,64 @@ class RealSampleProtectionEvidenceTests(unittest.TestCase):
 
         self.assertEqual([], errors)
 
+    def test_closed_entry_indirect_target_summary_passes_the_sanitized_checker_contract(self) -> None:
+        errors, report, root = self.check_case("no-candidate")
+        self.assertEqual([], errors)
+        report["endToEnd"]["producerOutcome"] = {
+            "classification": "CandidateNeedsValidation",
+            "diagnostic": {
+                "code": "IndirectTargetUnresolved",
+                "message": (
+                    "BLR target provenance requires a source-bound closed-entry inventory "
+                    "for direct-control-flow, exception, and unwind transfers."
+                ),
+                "offset": 4740,
+            },
+        }
+        write_json(root / "report.json", report)
+        close_root(root)
+
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertEqual([], errors)
+
+        report["endToEnd"]["producerOutcome"]["diagnostic"]["message"] = (
+            "BLR target provenance requires a source-digest-bound closed-entry inventory covering "
+            "incoming direct-control-flow and exception/unwind landing-pad transfers for the selected "
+            "extent; current symbol/FDE and relocation evidence does not establish that inventory."
+        )
+        write_json(root / "report.json", report)
+        close_root(root)
+        errors = GATE.check_function_protection_report(
+            root,
+            expected_project_id=PROJECT_ID,
+            expected_identity_key=IDENTITY_KEY,
+            expected_member_path=MEMBER_PATH,
+            expected_archive_url=ARCHIVE_URL,
+            expected_archive_version=ARCHIVE_VERSION,
+            expected_archive_sha256=ARCHIVE_SHA256,
+            expected_runtime=RUNTIME,
+            expected_source_sha256=SOURCE_SHA256,
+            expected_runtime_closure_sha256=RUNTIME_CLOSURE_SHA256,
+            expected_passes=["control-flow-flattening"],
+            policy_selectors=["dynsym:17"],
+        )
+
+        self.assertTrue(any("producer outcome diagnostic message is not sanitized" in error for error in errors), errors)
+
     def test_candidate_rejection_cannot_relabel_the_generic_stage_failure_as_producer_cause(self) -> None:
         errors, report, root = self.check_case("no-candidate")
         self.assertEqual([], errors)
