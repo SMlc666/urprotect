@@ -401,8 +401,8 @@
         "expectedStatus": 0,
         "invocation": "declared-artifact-version",
         "mode": "runtime-closure",
-        "reason": "The previous PR-tier pass in run 48070954614 used the historical libsqlite 3.54.1-2 archive. Run 48349192649 and its rerun then failed preflight acquisition of that rotated archive before Node.js execution. The current lock uses the hash-bound libsqlite 3.55.0 package; this closure needs a hosted rerun. Keep requiring accepted-and-runs; no runtime success or Bionic qualification is inferred from archive unavailability.",
-        "reviewStatus": "pending-hosted-rerun"
+        "reason": "Run 48070954614 is historical evidence for the earlier libsqlite 3.54.1-2 closure. Runs 48349192649 and its rerun failed preflight acquisition of that rotated archive before Node.js execution. Run 48424666886, bound to code/evidence head a424d30, confirms accepted-and-runs with the hash-bound libsqlite 3.55.0 package at PR tier. Nightly/release and Bionic lock qualification remain open.",
+        "reviewStatus": "passed-pr-tier"
       },
       "outerWrapper": {
         "compare": [
@@ -413,8 +413,8 @@
         "expectedResult": "accepted-and-runs",
         "expectedStatus": 0,
         "mode": "outer-path-preserving",
-        "reason": "The previous PR-tier pass in run 48070954614 used the historical libsqlite 3.54.1-2 archive. Run 48349192649 and its rerun then failed preflight acquisition of that rotated archive before Node.js execution. The current lock uses the hash-bound libsqlite 3.55.0 package; this closure needs a hosted rerun. Keep requiring accepted-and-runs; no runtime success or Bionic qualification is inferred from archive unavailability.",
-        "reviewStatus": "pending-hosted-rerun"
+        "reason": "Run 48070954614 is historical evidence for the earlier libsqlite 3.54.1-2 closure. Runs 48349192649 and its rerun failed preflight acquisition of that rotated archive before Node.js execution. Run 48424666886, bound to code/evidence head a424d30, confirms accepted-and-runs with the hash-bound libsqlite 3.55.0 package at PR tier. Nightly/release and Bionic lock qualification remain open.",
+        "reviewStatus": "passed-pr-tier"
       }
     },
     "python": {

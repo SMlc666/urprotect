@@ -431,12 +431,14 @@ candidate subprocess now has a 16 MiB bound matching the producer-report limit.
 Runs [#48349192649](https://github.com/SMlc666/urprotect/actions/runs/48349192649)
 and its rerun failed before Node.js execution because preflight could not
 acquire the historical `libsqlite` 3.54.1-2 archive. The lock now uses 3.55.0;
-hosted confirmation for that refreshed closure is pending. This dependency
-refresh does not change the locked Node.js ELF or its reviewed function-row
-result: `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920. Bionic
-remains unqualified and the function row remains rejected. Run #48349192649's
-retained function-protection report carries that same outcome and source hash,
-so the closure acquisition failure does not disagree with the candidate gate.
+run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code/evidence head `a424d30` confirms the refreshed closure: Node.js baseline
+and outer-wrapper are `accepted-and-runs`. This PR-tier runtime result does not
+change the locked Node.js ELF or its reviewed function-row result:
+`InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920. Bionic remains
+unqualified and the function row remains rejected. Run #48349192649's retained
+function-protection report carries that same outcome and source hash, so its
+closure acquisition failure does not disagree with the candidate gate.
 The later run [#48080107831](https://github.com/SMlc666/urprotect/actions/runs/48080107831)
 retains producer exit 4 and the exact `InvalidInput` /
 `UnwindMetadataMalformed` outcome at offset 20,016,920. Its stage-level
@@ -627,9 +629,9 @@ selected function is `dynsym:260` `test_binop`. At that checkpoint, refreshed-
 binary run #48087701714 superseded the pre-refresh totals with six validated
 positives and 28 terminal rejections across all 34 selected functions. Run
 #48213475610 later recorded 8/26, and PR #59's final run #48233350534 records
-14/20. PR #60's run #48332112597 at code head `9ebc3ac` supplies the latest
-hosted Slice 7 snapshot below; run #48311229433 at `b2d5fca` is historical
-pre-fix evidence.
+14/20. PR #60's current hosted record is run #48424666886 at code/evidence head
+`a424d30`; run #48332112597 at `9ebc3ac` and run #48311229433 at `b2d5fca` are
+historical Slice 7 snapshots.
 
 **Local Elimination Slice 6 producer replay.**
 Fresh Release CLI replays used the six exact policy-locked archives and ELF
@@ -705,36 +707,36 @@ validate `bind9`, `iproute2`, and `ffmpeg`. Perl remains rejected as hosted
 `3,457,980`. These are PR-tier results only; nightly and release remain open,
 and the Bionic lock remains unqualified.
 
-**Elimination Slice 7 hosted evidence and review-fix replay.** Hosted run
-[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597)
-passed at code/evidence head `9ebc3ac`, with **14 validated positives and 20
+**Elimination Slice 7 hosted evidence and guard-proof review fix.** Hosted run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+passed at code/evidence head `a424d30`, with **14 validated positives and 20
 rejections**. It records `apache2` `dynsym:3347` as `Unknown` /
 `ProducerOutcomeUnavailable` with no diagnostic offset retained; `neovim`
 `dynsym:2543` as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
-554,460; and `nginx` `dynsym:1073` as `PassUnsupported` /
-`ProtectionUnsupportedInstruction` at 153,144. The earlier run
+554,460; and `nginx` `dynsym:1073` as `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140. These are the latest hosted
+classifications for those rows. Run [#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597)
+at code head `9ebc3ac` and the earlier run
 [#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
-at code head `b2d5fca` is historical pre-fix evidence.
+at `b2d5fca` are historical snapshots.
 
-The resolver rejects conditional-guard re-entry that skips its comparison,
-proves the ADRP/ADD table-base producer dominates the indexed load on modeled
-CFG paths, and checks the invariant across dispatch cycles. For the cycle proof,
-each resolved dispatch/default destination is treated as having an invalid
-table base; every producer in the chain must then dominate the next dependent
-step and any later indexed load reachable from those destinations. This
-rejects a backedge that reaches the load after target calculation overwrote
-the base register. Fresh locked Release CLI replays reject all three rows and
-publish no candidate. Apache2's local producer reports
+The resolver proves the ADRP/ADD table-base producer dominates each dependent
+step and indexed load across modeled CFG paths. It checks every resolved table
+and default destination for dispatch cycles, rejects conditional-guard re-entry
+without a fresh CMP, and fails closed if the checked index or NZCV cannot be
+shown to survive to the next load. Commit `0935d00` adds a regression where a
+signed-16 table entry targets B.LS and the post-load target ADD overwrites the
+checked index; both analysis and workflow reject it before candidate
+publication. Fresh locked Release CLI replays after this fix reject all three
+rows and publish no candidate. Apache2 locally reports
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 (a call or
-alternate register/stack write can invalidate the producer); its hosted
-projection is the distinct `Unknown` / `ProducerOutcomeUnavailable` with no
-offset. Neovim remains `CandidateNeedsValidation` / `IndirectTargetUnresolved`
-at 554,460 both locally and in the hosted artifact. Nginx now fails locally at
-`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 153,140 because a
-resolved dispatch target can reach the load without rebuilding the producer;
-this differs from the hosted `PassUnsupported` at 153,144, so confirmation is
-pending the next hosted run. The hosted 14/20 totals remain evidence for
-`9ebc3ac`; nightly and release remain open.
+alternate register/stack write can invalidate the producer), while its hosted
+projection is `Unknown` / `ProducerOutcomeUnavailable` with no offset. Neovim
+is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460 both
+locally and hosted. Nginx is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 both locally and hosted. Run
+`48424666886` predates commit `0935d00`; hosted confirmation of this guard-proof
+change awaits CI for the new code head. Nightly and release remain open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

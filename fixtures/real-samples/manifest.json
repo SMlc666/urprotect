@@ -2857,9 +2857,9 @@
             "status": "accepted-pr-tier-only",
             "historical": true,
             "supersededBy": {
-              "hostedRunIds": [48349192649],
-              "status": "pending-hosted-rerun",
-              "reason": "The hosted baseline and outer-wrapper preflight could not acquire the rotated libsqlite archive.",
+              "hostedRunIds": [48349192649, 48424666886],
+              "status": "passed-pr-tier",
+              "reason": "Run 48349192649 and its rerun failed preflight acquisition of the rotated libsqlite 3.54.1-2 archive. Run 48424666886, bound to code/evidence head a424d30, confirms baseline and outerWrapper accepted-and-runs with the hash-bound 3.55.0 package at PR tier; nightly/release and Bionic qualification remain open.",
               "package": {
                 "package": "libsqlite",
                 "fromVersion": "3.54.1-2",

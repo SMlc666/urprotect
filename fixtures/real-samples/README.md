@@ -84,10 +84,12 @@ rejects any direct SONAME or version need not covered by that closure. Run
 #48070954614 passed the PR-tier baseline and outer-wrapper checks with the
 previous 3.54.1-2 closure; the result is historical for that package set.
 Runs #48349192649 and its rerun failed during preflight archive acquisition
-for `libsqlite`, before Node.js execution. Hosted confirmation of the 3.55.0
-closure is pending. Nightly and release remain open. Bionic qualification
-remains `not-established` / `runtimeEvidence=false`; no transformed-function
-acceptance is claimed.
+for `libsqlite`, before Node.js execution. Run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`, confirms PR-tier baseline and outer-wrapper
+`accepted-and-runs` with the 3.55.0 closure. Nightly and release remain open.
+Bionic qualification remains `not-established` / `runtimeEvidence=false`; no
+transformed-function acceptance is claimed.
 
 The Debian closure for `mpv` keeps the existing 256-unique-package bound. It
 resolves to 246 unique packages from the registry-locked Debian index; package
@@ -226,9 +228,12 @@ archive supplies that path as a symlink to `libsqlite3.so.3.55.0`. Its
 transitive `DT_NEEDED` entries are covered by the existing closure, and the
 Node.js binary's 12 direct SONAMEs and six GNU version-needs groups are
 unchanged. Runs #48349192649 and its rerun failed before target execution at
-preflight acquisition of the old `libsqlite` archive, so hosted verification
-of the new archive is pending. Nightly and release remain open, and Bionic
-remains unqualified. The run's retained function-protection report still
+preflight acquisition of the old `libsqlite` archive. Run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`, now confirms that baseline and
+outer-wrapper both `accepted-and-runs` with the refreshed archive. This is
+PR-tier evidence only; nightly and release remain open, and Bionic remains
+unqualified. Run #48349192649's retained function-protection report
 records `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920 for the
 same Node.js ELF hash, matching the existing reviewed candidate outcome; the
 runtime dependency refresh does not change that function-row result.
@@ -690,33 +695,32 @@ unqualified.
 
 ### Elimination Slice 7: jump-table target resolution
 
-The latest hosted evidence is run
-[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597),
-bound to code/evidence head `9ebc3ac`. It passed with **14 validated positives
+The current hosted evidence is run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886),
+bound to code/evidence head `a424d30`. It passed with **14 validated positives
 and 20 rejections**. `apache2` `dynsym:3347` is `Unknown` /
 `ProducerOutcomeUnavailable` with no diagnostic offset retained; `neovim`
 `dynsym:2543` is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
-554,460; and `nginx` `dynsym:1073` is `PassUnsupported` /
-`ProtectionUnsupportedInstruction` at 153,144. Run
+554,460; and `nginx` `dynsym:1073` is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140. Run
+[#48332112597](https://github.com/SMlc666/urprotect/actions/runs/48332112597)
+at code head `9ebc3ac` and run
 [#48311229433](https://github.com/SMlc666/urprotect/actions/runs/48311229433)
-at code head `b2d5fca` is historical pre-fix evidence. Run `48233350534` at
-code head `edf2e9d` remains the historical PR #59 snapshot.
+at `b2d5fca` are historical Slice 7 records. Run `48233350534` at code head
+`edf2e9d` remains the historical PR #59 snapshot.
 
-The resolver rejects conditional re-entry that bypasses the CMP, proves the
-ADRP/ADD table-base producer dominates the indexed load across modeled CFG
-paths, and checks the producer invariant across dispatch cycles. Each resolved
-table/default destination is treated as if target calculation invalidated the
-base; the complete producer chain must run before a later indexed load on every
-modeled route from those destinations. Fresh locked Release CLI replays reject
+The resolver rejects guard re-entry without a fresh CMP, proves the ADRP/ADD
+table-base producer across modeled CFG routes and dispatch cycles, and fails
+closed when a checked index or NZCV may not survive to the next load. Commit
+`0935d00` adds a regression with a signed-16 entry targeting B.LS and a target
+ADD that overwrites the checked index; analysis and workflow reject it before
+candidate publication. Fresh locked Release CLI replays after this fix reject
 all three rows with no candidate published. Apache2's precise local result is
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672 because a
 call or alternate register/stack write can invalidate the producer; the hosted
 artifact instead projects `Unknown` / `ProducerOutcomeUnavailable` without an
-offset. Neovim remains `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at 554,460 both locally and in the hosted run.
-Nginx now fails locally at `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at 153,140 because a resolved dispatch target can
-reach the load without rebuilding the producer. This differs from the hosted
-`PassUnsupported` at 153,144, so confirmation is pending the next hosted run.
-The 14/20 count is still the hosted record for `9ebc3ac`; nightly and release
-remain open.
+offset. Neovim is `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+554,460 both locally and hosted. Nginx is `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 locally and hosted. Run `48424666886`
+predates commit `0935d00`; hosted confirmation of this guard-proof change
+awaits CI for the new code head. Nightly and release remain open.

@@ -125,7 +125,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         errors = self.module.validate_lock_document(document, manifest=self.manifest)
         self.assertTrue(any("sourceArchiveLock url" in error for error in errors), errors)
 
-    def test_previous_hosted_runtime_pass_and_later_archive_acquisition_failure_are_distinct(self) -> None:
+    def test_historical_runtime_pass_archive_failure_and_refreshed_closure_pass_are_distinct(self) -> None:
         project = next(
             item for item in self.manifest["corpus"]["projects"]
             if item["projectId"] == "nodejs"
@@ -179,9 +179,9 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
             "status": "accepted-pr-tier-only",
             "historical": True,
             "supersededBy": {
-                "hostedRunIds": [48349192649],
-                "status": "pending-hosted-rerun",
-                "reason": "The hosted baseline and outer-wrapper preflight could not acquire the rotated libsqlite archive.",
+                "hostedRunIds": [48349192649, 48424666886],
+                "status": "passed-pr-tier",
+                "reason": "Run 48349192649 and its rerun failed preflight acquisition of the rotated libsqlite 3.54.1-2 archive. Run 48424666886, bound to code/evidence head a424d30, confirms baseline and outerWrapper accepted-and-runs with the hash-bound 3.55.0 package at PR tier; nightly/release and Bionic qualification remain open.",
                 "package": {
                     "package": "libsqlite",
                     "fromVersion": "3.54.1-2",
@@ -202,7 +202,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
         for layer in ("baseline", "outerWrapper"):
             self.assertEqual(
                 closures["projects"]["nodejs"][layer]["reviewStatus"],
-                "pending-hosted-rerun",
+                "passed-pr-tier",
             )
             self.assertEqual(closures["projects"]["nodejs"][layer]["expectedResult"], "accepted-and-runs")
         self.assertFalse(self.lock["runtimeEvidence"])
