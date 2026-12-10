@@ -209,6 +209,20 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void WRegisterAddCannotRetainAnUntruncatedElfAddressForBlr()
+    {
+        var (file, selected) = CreateWRegisterTruncatingIndirectCallElf();
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
+        var analysis = new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RelativeFunctionPointerToFunctionInteriorIsNotAnExactBlrOwner()
     {
         var source = ElfFixture.RelativeGotFunctionPointerCallPie(relativeAddend: 0x1204);
@@ -304,6 +318,107 @@ public sealed class FunctionProtectionTests
         var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider);
         return new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
             .Analyze(file, selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateWRegisterTruncatingIndirectCallElf()
+    {
+        const ulong selectedStart = 0x1_0000_0200;
+        const ulong targetStart = 0x1_0000_0220;
+        const int codeFileOffset = 0x200;
+        const int codeSize = 0x24;
+        var bytes = new byte[codeFileOffset + codeSize];
+        var adrp = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            Address: selectedStart,
+            TargetOrImmediate: selectedStart & ~0xFFFUL,
+            DestinationRegister: 2));
+        if (!adrp.IsSuccess)
+        {
+            throw new InvalidOperationException(adrp.Diagnostic);
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset), adrp.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 4), 0x11088042); // ADD W2, W2, #0x220
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 8), 0xD63F0040); // BLR X2
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 12), 0xD65F03C0); // RET
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x220), 0xD65F03C0); // owner RET
+
+        var programHeaders = new[]
+        {
+            new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfX,
+                codeFileOffset,
+                selectedStart,
+                0,
+                codeSize,
+                codeSize,
+                4),
+        };
+        var sectionHeaders = new[]
+        {
+            default,
+            new SectionHeader(
+                0,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc | ElfConstants.ShfExecInstr,
+                selectedStart,
+                codeFileOffset,
+                codeSize,
+                0,
+                0,
+                sizeof(uint),
+                0),
+        };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            1,
+            0,
+            1,
+            selectedStart,
+            16);
+        var target = new ElfFunctionSymbol(
+            "owner",
+            ElfSymbolTableKind.Static,
+            2,
+            1,
+            0,
+            1,
+            targetStart,
+            sizeof(uint));
+        var file = new ElfFile(
+            bytes,
+            new ElfHeader(
+                ElfConstants.TypeDyn,
+                ElfConstants.MachineAarch64,
+                ElfConstants.HeaderVersionCurrent,
+                selectedStart,
+                0,
+                0,
+                0,
+                ElfConstants.HeaderSize64,
+                ElfConstants.ProgramHeaderSize64,
+                checked((ushort)programHeaders.Length),
+                ElfConstants.SectionHeaderSize64,
+                checked((ushort)sectionHeaders.Length),
+                0),
+            programHeaders,
+            sectionHeaders,
+            LoadMap.Create(programHeaders),
+            Array.Empty<ElfNote>(),
+            ElfDynamicMetadata.Empty,
+            ElfSymbolVersionMetadata.Empty,
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<ElfSectionRelocation>(),
+            Array.Empty<RelrWord>(),
+            Array.Empty<AndroidPackedRelocationTable>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected, target },
+            ElfTlsMetadata.Empty);
+        return (file, selected);
     }
 
     private static Aarch64IndirectCallProofResult AnalyzeRelativeFunctionPointerProof(byte[] source)

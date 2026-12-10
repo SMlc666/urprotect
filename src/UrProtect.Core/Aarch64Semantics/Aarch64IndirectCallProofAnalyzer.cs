@@ -999,6 +999,28 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
         var source = ReadRegister(before, inputs[0]);
         var adjustment = isSubtract ? -immediates[0] : immediates[0];
+        if (outputs[0].Width != 64)
+        {
+            // A W-register destination zero-extends the low 32-bit result into
+            // Xn.  It cannot preserve a full ELF/HostContext/stack address fact.
+            // Keep only constant arithmetic, with the architectural modulo-2^32
+            // result; otherwise drop provenance rather than retaining the
+            // pre-truncation address.
+            if (source.Kind == FlowValueKind.Constant
+                && TryAdjustSigned(source.ConstantValue, adjustment, out var wordConstant))
+            {
+                state.Set(
+                    RegisterKey.From(outputs[0]),
+                    FlowValue.Constant(unchecked((uint)wordConstant)).AddProducer(address));
+            }
+            else
+            {
+                state.Set(RegisterKey.From(outputs[0]), FlowValue.Unknown);
+            }
+
+            return true;
+        }
+
         if (TryAdjustAddress(source, adjustment, out var adjusted))
         {
             state.Set(RegisterKey.From(outputs[0]), adjusted.AddProducer(address));
