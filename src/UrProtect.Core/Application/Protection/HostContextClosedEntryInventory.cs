@@ -673,6 +673,15 @@ internal static class HostContextClosedEntryInventory
         ulong rangeSize)
     {
         var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
+        if (!LifecycleArrayRelocationIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations.Select(row => row.Relocation),
+                out var lifecycleRelocations)
+            || lifecycleRelocations is null)
+        {
+            return true;
+        }
+
         var lifecycleTags = new HashSet<ulong>
         {
             ElfConstants.DtInit,
@@ -736,7 +745,8 @@ internal static class HostContextClosedEntryInventory
                     sizeRows[0].Value,
                     rangeStart,
                     rangeSize,
-                    lifecycleArrayBudget))
+                    lifecycleArrayBudget,
+                    lifecycleRelocations))
             {
                 return true;
             }
@@ -766,7 +776,8 @@ internal static class HostContextClosedEntryInventory
                     section.Size,
                     rangeStart,
                     rangeSize,
-                    lifecycleArrayBudget))
+                    lifecycleArrayBudget,
+                    lifecycleRelocations))
             {
                 return true;
             }
@@ -781,7 +792,8 @@ internal static class HostContextClosedEntryInventory
         ulong arraySize,
         ulong rangeStart,
         ulong rangeSize,
-        LifecycleArrayWorkBudget lifecycleArrayBudget)
+        LifecycleArrayWorkBudget lifecycleArrayBudget,
+        LifecycleArrayRelocationIndex lifecycleRelocations)
     {
         if (arraySize == 0)
         {
@@ -825,7 +837,7 @@ internal static class HostContextClosedEntryInventory
             var slotAddress = checked(arrayAddress + relative);
             var slotOffset = checked((int)(fileOffset.Value + relative));
             var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(slotOffset, sizeof(ulong)));
-            if (!TryResolveLifecycleArrayTarget(file, slotAddress, rawTarget, out var target))
+            if (!lifecycleRelocations.TryResolve(slotAddress, rawTarget, out var target))
             {
                 return false;
             }
@@ -848,39 +860,6 @@ internal static class HostContextClosedEntryInventory
             }
         }
 
-        return true;
-    }
-
-    private static bool TryResolveLifecycleArrayTarget(
-        ElfFile file,
-        ulong slotAddress,
-        ulong rawTarget,
-        out ulong target)
-    {
-        target = rawTarget;
-        var relocations = file.RelaRelocations
-            .Concat(file.SectionRelocations.Select(row => row.Relocation))
-            .Where(relocation => relocation.Offset == slotAddress)
-            .DistinctBy(relocation => (
-                relocation.Offset,
-                relocation.Info,
-                relocation.Addend,
-                relocation.SourceAddress,
-                relocation.IsPlt))
-            .ToArray();
-        if (relocations.Length == 0)
-        {
-            return true;
-        }
-
-        if (relocations.Length != 1
-            || relocations[0].Type != ElfConstants.RArm64Relative
-            || relocations[0].Addend < 0)
-        {
-            return false;
-        }
-
-        target = checked((ulong)relocations[0].Addend);
         return true;
     }
 

@@ -821,6 +821,16 @@ internal static class HostContextLinkRegisterRouteInventory
     {
         var roots = new HashSet<int>();
         var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
+        if (!LifecycleArrayRelocationIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations.Select(row => row.Relocation),
+                out var lifecycleRelocations)
+            || lifecycleRelocations is null)
+        {
+            valid = false;
+            return roots;
+        }
+
         var rootsValid = true;
         foreach (var function in file.FunctionSymbols)
         {
@@ -923,7 +933,7 @@ internal static class HostContextLinkRegisterRouteInventory
             for (ulong relative = 0; relative < size; relative += sizeof(ulong))
             {
                 var slotAddress = address + relative;
-                if (!TryReadRelocatedPointer(file, slotAddress, out var target))
+                if (!TryReadLifecycleArrayPointer(file, slotAddress, lifecycleRelocations, out var target))
                 {
                     rootsValid = false;
                     return;
@@ -937,6 +947,28 @@ internal static class HostContextLinkRegisterRouteInventory
                 AddRoot(target);
             }
         }
+    }
+
+    private static bool TryReadLifecycleArrayPointer(
+        ElfFile file,
+        ulong slotAddress,
+        LifecycleArrayRelocationIndex relocations,
+        out ulong target)
+    {
+        target = default;
+        if (!file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(slotAddress),
+                sizeof(ulong),
+                out var offset)
+            || offset.Value > (ulong)file.Bytes.Length
+            || sizeof(ulong) > (ulong)file.Bytes.Length - offset.Value)
+        {
+            return false;
+        }
+
+        var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
+            checked((int)offset.Value), sizeof(ulong)));
+        return relocations.TryResolve(slotAddress, rawTarget, out target);
     }
 
     private static bool IsUnsafeReturn(
