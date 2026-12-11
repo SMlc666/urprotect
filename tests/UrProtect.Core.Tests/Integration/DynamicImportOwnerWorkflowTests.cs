@@ -163,7 +163,9 @@ public sealed class DynamicImportOwnerWorkflowTests
         Assert.Null(result.NativeImage);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+            && diagnostic.Message.Contains(
+                "no recognized source-revalidated owner contract",
+                StringComparison.Ordinal));
     }
 
     [Fact]
@@ -446,6 +448,24 @@ public sealed class DynamicImportOwnerWorkflowTests
         var scenario = edge == "intervening-edge-forged-runtime-binding"
             ? CreateScenarioWithInterveningControlFlowEdge()
             : CreateScenario();
+        if (edge == "intervening-edge-forged-runtime-binding")
+        {
+            // Keep the interval-specific negative meaningful: the intact claim
+            // must fail because the source provenance interval crosses the edge.
+            // The forged variant below is rejected earlier by exhaustive BLR
+            // dispatch because it no longer carries a recognized owner.
+            var intervalResult = GenericRehydrationEngine.Rehydrate(
+                scenario.Source,
+                scenario.Artifact,
+                scenario.RehydrationOptions);
+            Assert.False(intervalResult.IsSuccess);
+            Assert.Null(intervalResult.NativeImage);
+            Assert.Contains(intervalResult.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
+                && diagnostic.Message.Contains(
+                    "not contained in one canonical source basic block",
+                    StringComparison.Ordinal));
+        }
         var tamperedArtifact = edge is "producer-after-call" or "adrp-target"
             ? RefreshChecksumsAfterRawSnapshotTamper(scenario, edge)
             : RefreshChecksumsAfterTamper(scenario, edge);
@@ -456,23 +476,23 @@ public sealed class DynamicImportOwnerWorkflowTests
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
-        if (edge == "remove-owner-forged-runtime-binding")
+        if (edge is "call"
+            or "remove-owner-edges"
+            or "remove-owner-forged-runtime-binding"
+            or "intervening-edge-forged-runtime-binding")
         {
             Assert.Contains(result.Diagnostics, diagnostic =>
-                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
+                diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
                 && diagnostic.Message.Contains(
-                    "owner set does not match BLR calls independently derived",
+                    "no recognized source-revalidated owner contract",
                     StringComparison.Ordinal));
         }
-        else if (edge == "intervening-edge-forged-runtime-binding")
+        else
         {
+            // These mutations preserve a recognized owner carrier and continue
+            // through to the dynamic-import source rederivation diagnostics.
             Assert.Contains(result.Diagnostics, diagnostic =>
-                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
-                && diagnostic.Message.Contains(
-                    "provenance interval reaches a control-flow edge before its BLR call",
-                    StringComparison.Ordinal));
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
         }
     }
 

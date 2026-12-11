@@ -277,8 +277,10 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("without exactly one carried typed owner", StringComparison.Ordinal));
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(
+                "no recognized source-revalidated owner contract",
+                StringComparison.Ordinal));
     }
 
     [Fact]

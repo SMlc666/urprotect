@@ -209,6 +209,19 @@ public sealed class GenericRehydrationTests
         var tamperedArtifact = ProtectedImageCodec.Encode(image.Image with { Operations = operations });
         Assert.True(tamperedArtifact.IsSuccess, string.Join(Environment.NewLine, tamperedArtifact.Diagnostics));
 
+        // Keep the no-inventory proof independent from the tampered-owner case:
+        // the intact retained claim reaches the closed-entry gate, while the
+        // omitted claim is rejected earlier by exhaustive BLR-owner dispatch.
+        var intactResult = GenericRehydrationEngine.Rehydrate(
+            source,
+            producer.ArtifactBytes!,
+            Options(source, producer.Role.RequestSha256));
+        Assert.False(intactResult.IsSuccess);
+        Assert.Null(intactResult.NativeImage);
+        Assert.Contains(intactResult.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+
         var result = GenericRehydrationEngine.Rehydrate(
             source,
             tamperedArtifact.ArtifactBytes!,
@@ -218,7 +231,9 @@ public sealed class GenericRehydrationTests
         Assert.Null(result.NativeImage);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+            && diagnostic.Message.Contains(
+                "no recognized source-revalidated owner contract",
+                StringComparison.Ordinal));
     }
 
     [Fact]
@@ -508,7 +523,7 @@ public sealed class GenericRehydrationTests
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
             && diagnostic.Message.Contains(
-                "retained HostContext callback target inventory differs",
+                "no recognized source-revalidated owner contract",
                 StringComparison.Ordinal));
     }
 
