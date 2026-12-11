@@ -265,9 +265,14 @@ tests plus the relevant malformed-input path:
 - HostContext callback rederivation is claim-specific. The loader profile alone
   does not make every selected helper a HostContext callback entry. A retained
   HostContext callback claim always requires source rederivation. With no such
-  claim, an exact selected `urp_entry` containing BLR must still be analyzed and
-  its complete source-derived callback set compared with the retained (possibly
-  empty) set, so omission remains a rejection. An exact selected entry with no
+  claim, an exact selected `urp_entry` containing a BLR that does not satisfy
+  the complete source-bound TLSDESC validator must still be analyzed and its
+  complete source-derived callback set compared with the retained (possibly
+  empty) set, so omission remains a rejection. A TLSDESC BLR is excluded from
+  callback applicability only when its binding, descriptor ownership, ordered
+  relocation markers, decoded source instructions, and retained snapshot
+  projection all match that validator. Malformed or mismatched markers receive
+  no bypass and remain fail-closed. An exact selected entry with no applicable
   BLR has no callback target to rederive; an unrelated helper selected under the
   HostContext loader profile likewise does not consume the X0 callback ABI.
   These scope cases do not bypass the common publication-time closed-entry
