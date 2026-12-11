@@ -459,8 +459,7 @@ public sealed class Aarch64FunctionAnalyzer
                         && externalConsumer is not null:
                     externalJumpTableConsumers.Add(instruction.Address, externalConsumer);
                     break;
-                case Aarch64ControlFlowKind.IndirectBranch
-                    when decoded.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase):
+                case Aarch64ControlFlowKind.IndirectBranch when decoded.IsIndirectCall:
                     if (indirectCallProof.FailureDiagnostics.TryGetValue(
                             instruction.Address,
                             out var proofDiagnostic))

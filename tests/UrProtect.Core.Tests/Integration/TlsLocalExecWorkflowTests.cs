@@ -304,12 +304,12 @@ public sealed class TlsLocalExecWorkflowTests
             new VirtualAddress(checked(selected.Value + (3 * sizeof(uint))))),
             "The fixture must carry the exact source and snapshot-bound TLSDESC marker before callback applicability skips it.");
 
-        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescBlr(
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescIndirectCall(
             sourceFile,
             snapshotResult.Snapshot!,
             selected,
-            out var containsUnvalidatedBlr));
-        Assert.False(containsUnvalidatedBlr,
+            out var containsUnvalidatedIndirectCall));
+        Assert.False(containsUnvalidatedIndirectCall,
             "The exact marker-validated TLSDESC resolver call must not be treated as a HostContext callback.");
 
         var changedSource = source.ToArray();
@@ -320,12 +320,12 @@ public sealed class TlsLocalExecWorkflowTests
             changedFile,
             snapshotResult.Snapshot!,
             new VirtualAddress(checked(changedSelected.Value + (3 * sizeof(uint))))));
-        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescBlr(
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescIndirectCall(
             changedFile,
             snapshotResult.Snapshot!,
             changedSelected,
-            out containsUnvalidatedBlr));
-        Assert.True(containsUnvalidatedBlr,
+            out containsUnvalidatedIndirectCall));
+        Assert.True(containsUnvalidatedIndirectCall,
             "A BLR whose source bytes no longer match the retained TLSDESC marker must not receive the bypass.");
     }
 

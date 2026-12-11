@@ -2134,9 +2134,8 @@ public static class Aarch64JumpTableResolver
                         pending.Enqueue(next);
                     }
                     break;
-                case Aarch64ControlFlowKind.IndirectBranch when
-                    string.Equals(instruction.Mnemonic, "blr", StringComparison.OrdinalIgnoreCase):
-                    // BLR transfers to a call target and resumes at the next
+                case Aarch64ControlFlowKind.IndirectBranch when instruction.IsIndirectCall:
+                    // An indirect call transfers to a call target and resumes at the next
                     // selected instruction if it returns. Its target does not
                     // create a local branch edge to the table load.
                     if (next < functionEnd)

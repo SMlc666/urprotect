@@ -439,7 +439,7 @@ public static class GenericRehydrationEngine
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
         var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
             ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
-        if (!ValidateRetainedBlrOwnerDispatch(source, decoded.Snapshot, diagnostics)
+        if (!ValidateRetainedIndirectCallOwnerDispatch(source, decoded.Snapshot, diagnostics)
             || !ValidateClosedEntryForSelectedIndirectCalls(
                 source,
                 document,
@@ -1243,7 +1243,7 @@ public static class GenericRehydrationEngine
         }
 
         // The snapshot cannot erase all three import-owner carriers to evade per-owner
-        // validation: every source BLR inside a selected emitted region retains one
+        // validation: every source indirect call inside a selected emitted region retains one
         // independently projected instruction and one indirect-target extension.
         foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
         {
@@ -1292,9 +1292,18 @@ public static class GenericRehydrationEngine
                     raw,
                     decoded));
 
-                if (!string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
-                    || decoded.Instruction.ControlFlow != Aarch64ControlFlowKind.IndirectBranch)
+                if (!decoded.Instruction.IsIndirectCall)
                 {
+                    continue;
+                }
+
+                if (!string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected indirect call form has no recognized source-revalidated owner contract.",
+                        address.Value);
+                    valid = false;
                     continue;
                 }
 
@@ -1434,7 +1443,7 @@ public static class GenericRehydrationEngine
         return binding.StartsWith("aarch64:in-image-function:", StringComparison.Ordinal);
     }
 
-    internal static bool ValidateRetainedBlrOwnerDispatch(
+    internal static bool ValidateRetainedIndirectCallOwnerDispatch(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics)
@@ -1443,11 +1452,21 @@ public static class GenericRehydrationEngine
             .OfType<SemanticIndirectTargetExtension>()
             .GroupBy(extension => extension.SourceAddress.Value)
             .ToDictionary(group => group.Key, group => group.ToArray());
-        foreach (var instruction in snapshot.Plan.Instructions.Where(instruction =>
-                     instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
-                     && string.Equals(instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)))
+        foreach (var instruction in snapshot.Plan.Instructions.Where(
+                     SemanticIndirectCallClassifier.IsIndirectCall))
         {
             var address = instruction.SourceVirtualAddress;
+            if (!TryDecodeSourceInstruction(source, address.Value, out var decodedSourceCall)
+                || !decodedSourceCall.IsIndirectCall
+                || !string.Equals(decodedSourceCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A retained indirect call form has no recognized source-revalidated owner contract.",
+                    address.Value);
+                return false;
+            }
+
             if (IsValidatedTlsDescCall(source, snapshot, address))
             {
                 continue;
@@ -1459,12 +1478,40 @@ public static class GenericRehydrationEngine
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
-                    "A retained BLR target has no recognized source-revalidated owner contract.",
+                    "A retained indirect-call target has no recognized source-revalidated owner contract.",
                     address.Value);
                 return false;
             }
         }
 
+        return true;
+    }
+
+    private static bool TryDecodeSourceInstruction(
+        ElfFile source,
+        ulong address,
+        out Aarch64Instruction instruction)
+    {
+        instruction = null!;
+        if (!source.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(address),
+                sizeof(uint),
+                out var fileOffset)
+            || fileOffset.Value > (ulong)source.Bytes.Length
+            || sizeof(uint) > (ulong)source.Bytes.Length - fileOffset.Value)
+        {
+            return false;
+        }
+
+        var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+            source.Bytes.Span.Slice(checked((int)fileOffset.Value), sizeof(uint)));
+        var decoded = new AsmStoneAdapter().Decode(encoding, address);
+        if (!decoded.IsSuccess || decoded.Instruction is null)
+        {
+            return false;
+        }
+
+        instruction = decoded.Instruction;
         return true;
     }
 
@@ -1492,7 +1539,7 @@ public static class GenericRehydrationEngine
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
-                    "A selected region cannot be scanned for BLR claims during closed-entry publication revalidation.",
+                    "A selected region cannot be scanned for indirect-call claims during closed-entry publication revalidation.",
                     region.SourceAddress.Value);
                 return false;
             }
@@ -1520,7 +1567,7 @@ public static class GenericRehydrationEngine
                 {
                     diagnostics.Error(
                         DiagnosticCode.SemanticPlanMalformed,
-                        "A selected source instruction cannot be decoded for closed-entry BLR revalidation.",
+                    "A selected source instruction cannot be decoded for closed-entry indirect-call revalidation.",
                         address);
                     return false;
                 }
@@ -1558,16 +1605,21 @@ public static class GenericRehydrationEngine
 
         foreach (var instruction in sourceInstructions)
         {
-            if (instruction.Decode.Instruction is not
-                {
-                    Mnemonic: var mnemonic,
-                    ControlFlow: Aarch64ControlFlowKind.IndirectBranch,
-                }
-                || !string.Equals(mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
+            if (instruction.Decode.Instruction is not { IsIndirectCall: true } decodedCall
                 || !selectedRanges.Any(range => instruction.Address >= range.VirtualAddress.Value
                     && instruction.Address - range.VirtualAddress.Value < range.Size)
                 || IsValidatedTlsDescCall(source, snapshot, new VirtualAddress(instruction.Address)))
             {
+                continue;
+            }
+
+            if (!string.Equals(decodedCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "The selected indirect call form has no recognized source-revalidated owner contract.",
+                    instruction.Address);
+                valid = false;
                 continue;
             }
 
@@ -1579,7 +1631,7 @@ public static class GenericRehydrationEngine
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
-                    "A selected BLR cannot be assigned to one exact source function for closed-entry revalidation.",
+                    "A selected indirect call cannot be assigned to one exact source function for closed-entry revalidation.",
                     instruction.Address);
                 valid = false;
                 continue;
@@ -1604,7 +1656,7 @@ public static class GenericRehydrationEngine
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
-                    "A selected BLR has no unique exact source function symbol for closed-entry revalidation.",
+                    "A selected indirect call has no unique exact source function symbol for closed-entry revalidation.",
                     functionStart);
                 valid = false;
                 continue;
@@ -1642,7 +1694,7 @@ public static class GenericRehydrationEngine
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
-                    "A selected BLR cannot be published without a source-bound, independently rederived closed-entry inventory.",
+                    "A selected indirect call cannot be published without a source-bound, independently rederived closed-entry inventory.",
                     instruction.Address);
                 valid = false;
             }

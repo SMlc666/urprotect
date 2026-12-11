@@ -2383,10 +2383,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
             : leftStart - rightStart < rightSize;
     }
 
-    private static bool IsIndirectCall(Aarch64Instruction? instruction) => instruction is
-    {
-        ControlFlow: Aarch64ControlFlowKind.IndirectBranch,
-    } && instruction.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase);
+    private static bool IsIndirectCall(Aarch64Instruction? instruction) =>
+        instruction is { IsIndirectCall: true };
 
     private static bool IsTlsDescCallMarkerMnemonic(Aarch64Instruction instruction) =>
         instruction.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase)

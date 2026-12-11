@@ -398,7 +398,7 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
         Assert.True(decodedSnapshot.IsSuccess, Describe(decodedSnapshot.Diagnostics));
         var dispatchDiagnostics = new DiagnosticBag();
-        Assert.False(GenericRehydrationEngine.ValidateRetainedBlrOwnerDispatch(
+        Assert.False(GenericRehydrationEngine.ValidateRetainedIndirectCallOwnerDispatch(
             ElfParser.Parse(scenario.Source).File!,
             decodedSnapshot.Snapshot!,
             dispatchDiagnostics));

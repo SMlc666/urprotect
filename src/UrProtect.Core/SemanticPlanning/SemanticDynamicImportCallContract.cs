@@ -403,6 +403,17 @@ internal static class SemanticDynamicImportCallContract
         var valid = true;
         foreach (var sourceInstruction in sourceInstructions.OrderBy(instruction => instruction.Address))
         {
+            if (sourceInstruction.Decode.Instruction is { IsIndirectCall: true } indirectCall
+                && !string.Equals(indirectCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                Error(
+                    diagnostics,
+                    "The selected indirect call form is not supported by the dynamic-import owner contract.",
+                    sourceInstruction.Address);
+                valid = false;
+                continue;
+            }
+
             if (externalProviderGotPageProducers.Contains(sourceInstruction.Address))
             {
                 // The external signed-relative table contract independently proves

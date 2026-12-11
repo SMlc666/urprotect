@@ -156,6 +156,70 @@ public sealed class GenericRehydrationTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void RetainedOwnerDispatchRejectsPointerAuthenticatedIndirectCallForms()
+    {
+        var source = HostContextClosedEntryInventoryTests.CreateFixtureWithExecutableDataSvc();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                sourceHash,
+                requestHash));
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+
+        var image = ProtectedImageCodec.Decode(
+            producer.ArtifactBytes!,
+            sourceHash,
+            producer.Role!.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var snapshotOperation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        var sourceCall = Assert.Single(snapshot.Snapshot!.Plan.Instructions,
+            instruction => instruction.Mnemonic.Equals("BLR", StringComparison.OrdinalIgnoreCase)
+                && instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch);
+
+        var baselineDiagnostics = new DiagnosticBag();
+        Assert.True(GenericRehydrationEngine.ValidateRetainedIndirectCallOwnerDispatch(
+            file,
+            snapshot.Snapshot,
+            baselineDiagnostics),
+            string.Join(Environment.NewLine, baselineDiagnostics.ToArray()));
+
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)sourceCall.SourceFileOffset.Value)),
+            0xD73F0A11u); // BLRAA X16, X17: same indirect-call class, unsupported owner form.
+        var mutatedParse = ElfParser.Parse(source);
+        Assert.True(mutatedParse.IsSuccess, string.Join(Environment.NewLine, mutatedParse.Diagnostics));
+        var diagnostics = new DiagnosticBag();
+
+        Assert.False(GenericRehydrationEngine.ValidateRetainedIndirectCallOwnerDispatch(
+            mutatedParse.File!,
+            snapshot.Snapshot,
+            diagnostics));
+        Assert.Contains(diagnostics.ToArray(), diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("indirect call form", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void ProductionDefaultRehydrationRejectsOmittedInImageOwnerWithoutClosedEntryInventory()
     {
         var source = ElfFixture.RelativeGotFunctionPointerCallPie();

@@ -201,8 +201,7 @@ internal static class HostContextClosedEntryInventory
                 }
 
                 if (instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
-                    && (!isSelectedInstruction
-                        || !instruction.Properties.HasFlag(Aarch64InstructionProperties.Call)))
+                    && (!isSelectedInstruction || !instruction.IsIndirectCall))
                 {
                     // Only selected-function calls are handled by the per-call
                     // provenance proof. Any other computed transfer can enter the

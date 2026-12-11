@@ -305,6 +305,21 @@ public static class SemanticStaticFunctionPointerCallContract
             .Distinct()
             .Order()
             .ToArray();
+        var unsupportedCall = sourceInstructions.FirstOrDefault(instruction =>
+            IsIndirectCallInstruction(instruction)
+            && !string.Equals(
+                instruction.Decode.Instruction!.Mnemonic,
+                "BLR",
+                StringComparison.OrdinalIgnoreCase));
+        if (unsupportedCall.Decode.Instruction is not null)
+        {
+            Error(
+                diagnostics,
+                "The selected indirect call form is not supported by the static function-pointer owner contract.",
+                unsupportedCall.Address);
+            return false;
+        }
+
         var selectedCallAddressSet = sourceCallAddresses.ToHashSet();
         var sourceInstructionsByAddress = sourceInstructions
             .GroupBy(instruction => instruction.Address)
@@ -587,12 +602,10 @@ public static class SemanticStaticFunctionPointerCallContract
     }
 
     private static bool IsIndirectCallInstruction(SemanticInstruction instruction) =>
-        instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
-        && string.Equals(instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase);
+        SemanticIndirectCallClassifier.IsIndirectCall(instruction);
 
     private static bool IsIndirectCallInstruction(Aarch64FunctionInstruction instruction) =>
-        instruction.Decode.Instruction is { ControlFlow: Aarch64ControlFlowKind.IndirectBranch } decoded
-        && string.Equals(decoded.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase);
+        instruction.Decode.Instruction is { IsIndirectCall: true };
 
     private static bool ContainsAnyCall(SemanticSourceRange range, IReadOnlyList<ulong> sortedAddresses)
     {

@@ -303,7 +303,7 @@ public static class SemanticStaticFunctionPointerPublicationValidator
         }
 
         var instructionCount = checked((int)(physicalRegion.OutputRange.Size / sizeof(uint)));
-        var blrAddresses = new List<ulong>();
+        var indirectCallAddresses = new List<ulong>();
         Aarch64Instruction? callInstruction = null;
         for (var index = 0; index < instructionCount; index++)
         {
@@ -327,16 +327,15 @@ public static class SemanticStaticFunctionPointerPublicationValidator
                 return false;
             }
 
-            if (decoded.Instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
-                && string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            if (decoded.Instruction.IsIndirectCall)
             {
-                blrAddresses.Add(address);
+                indirectCallAddresses.Add(address);
                 callInstruction = decoded.Instruction;
             }
         }
 
-        if (blrAddresses.Count != 1
-            || blrAddresses[0] != mappedInstructions[^1]
+        if (indirectCallAddresses.Count != 1
+            || indirectCallAddresses[0] != mappedInstructions[^1]
             || callInstruction is null)
         {
             return false;

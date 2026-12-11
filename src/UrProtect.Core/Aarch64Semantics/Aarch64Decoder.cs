@@ -153,6 +153,9 @@ public sealed record Aarch64Instruction(
 
     public IReadOnlyList<Aarch64SemanticOperand> Operands { get; init; } =
         Array.Empty<Aarch64SemanticOperand>();
+
+    public bool IsIndirectCall => ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+        && Properties.HasFlag(Aarch64InstructionProperties.Call);
 }
 
 public readonly record struct Aarch64DecodeResult(

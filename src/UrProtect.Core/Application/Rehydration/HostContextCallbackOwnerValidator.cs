@@ -97,7 +97,7 @@ internal static class HostContextCallbackOwnerValidator
 
         if (claims.Length == 0)
         {
-            if (!TryContainsNonTlsDescBlr(source, snapshot, entry, out var containsBlr))
+            if (!TryContainsNonTlsDescIndirectCall(source, snapshot, entry, out var containsIndirectCall))
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
@@ -106,9 +106,9 @@ internal static class HostContextCallbackOwnerValidator
                 return false;
             }
 
-            if (!containsBlr)
+            if (!containsIndirectCall)
             {
-                // A no-BLR entry cannot carry a HostContext callback claim. The
+                // An entry without indirect calls cannot carry a HostContext callback claim. The
                 // general publication validators still check any other owner kind.
                 return true;
             }
@@ -185,16 +185,16 @@ internal static class HostContextCallbackOwnerValidator
         return valid && !diagnostics.HasErrors;
     }
 
-    internal static bool TryContainsNonTlsDescBlr(
+    internal static bool TryContainsNonTlsDescIndirectCall(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         ElfFunctionSymbol function,
-        out bool containsBlr)
+        out bool containsIndirectCall)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
         ArgumentNullException.ThrowIfNull(function);
-        containsBlr = false;
+        containsIndirectCall = false;
         if (source.Bytes.Length is 0 or > HostContextClosedEntryInventory.MaximumSourceBytes
             || function.Size == 0
             || function.Size > HostContextClosedEntryInventory.MaximumExecutableBytes
@@ -222,13 +222,13 @@ internal static class HostContextCallbackOwnerValidator
                 return false;
             }
 
-            if (string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
+            if (decoded.Instruction.IsIndirectCall
                 && !GenericRehydrationEngine.IsValidatedTlsDescCall(
                     source,
                     snapshot,
                     new VirtualAddress(address)))
             {
-                containsBlr = true;
+                containsIndirectCall = true;
                 return true;
             }
         }
