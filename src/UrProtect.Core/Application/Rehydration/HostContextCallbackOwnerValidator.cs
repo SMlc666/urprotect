@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.ArtifactProtocol;
@@ -50,29 +51,79 @@ internal static class HostContextCallbackOwnerValidator
         }
 
         var entrySymbol = expectedEntrySymbol ?? HostContextContract.EntrySymbol;
-        var proofContext = HostContextProofContextFactory.TryCreate(
-            source,
-            ProtectedImageProfile.HostContextEntry,
-            entrySymbol);
-        if (proofContext is null || proofContext.ClosedEntryEvidence is null)
+        var entrySymbols = source.FunctionSymbols
+            .Where(symbol => symbol.IsDynamic
+                && string.Equals(symbol.Name, entrySymbol, StringComparison.Ordinal)
+                && symbol.Size > 0
+                && symbol.TryGetEnd(out _))
+            .ToArray();
+        if (claims.Length == 0 && entrySymbols.Length == 0)
+        {
+            // A HostContext loader profile can also publish unrelated selected
+            // functions. Without a typed callback claim or the exact entry symbol,
+            // there is no HostContext X0 callback proof to rederive.
+            return true;
+        }
+
+        if (entrySymbols.Length != 1)
         {
             diagnostics.Error(
                 DiagnosticCode.SemanticPlanMalformed,
-                "HostContext callback claims require a source-derived closed-entry HostContext proof context.");
+                "HostContext callback claims require one exact source entry symbol.");
             return false;
         }
 
+        var entry = entrySymbols[0];
         var selectedEntries = snapshot.AddressMap.Functions
-            .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
-            .Where(entry => entry.SourceRange.VirtualAddress.Value == proofContext.EntryFunction.Value
-                && entry.SourceRange.Size == proofContext.EntryFunction.Size)
+            .DistinctBy(candidate => (candidate.SourceRange.VirtualAddress.Value, candidate.SourceRange.Size))
+            .Where(candidate => candidate.SourceRange.VirtualAddress.Value == entry.Value
+                && candidate.SourceRange.Size == entry.Size)
             .ToArray();
+        if (claims.Length == 0 && selectedEntries.Length == 0)
+        {
+            // Helper functions selected under this loader profile do not consume
+            // the urp_entry HostContext callback ABI.
+            return true;
+        }
+
         if (selectedEntries.Length != 1)
         {
             diagnostics.Error(
                 DiagnosticCode.SemanticPlanMalformed,
                 "The HostContext source entry is not represented by exactly one retained selected-function range.",
-                proofContext.EntryFunction.Value);
+                entry.Value);
+            return false;
+        }
+
+        if (claims.Length == 0)
+        {
+            if (!TryContainsBlr(source, entry, out var containsBlr))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "The exact selected HostContext entry cannot be decoded to determine callback applicability.",
+                    entry.Value);
+                return false;
+            }
+
+            if (!containsBlr)
+            {
+                // A no-BLR entry cannot carry a HostContext callback claim. The
+                // general publication validators still check any other owner kind.
+                return true;
+            }
+        }
+
+        var proofContext = HostContextProofContextFactory.TryCreate(
+            source,
+            ProtectedImageProfile.HostContextEntry,
+            entrySymbol,
+            functionOwnerEvidenceProvider);
+        if (proofContext is null || proofContext.ClosedEntryEvidence is null)
+        {
+            diagnostics.Error(
+                DiagnosticCode.SemanticPlanMalformed,
+                "HostContext callback claims require a source-derived closed-entry HostContext proof context.");
             return false;
         }
 
@@ -132,5 +183,45 @@ internal static class HostContextCallbackOwnerValidator
         }
 
         return valid && !diagnostics.HasErrors;
+    }
+
+    private static bool TryContainsBlr(ElfFile source, ElfFunctionSymbol function, out bool containsBlr)
+    {
+        containsBlr = false;
+        if (source.Bytes.Length is 0 or > HostContextClosedEntryInventory.MaximumSourceBytes
+            || function.Size == 0
+            || function.Size > HostContextClosedEntryInventory.MaximumExecutableBytes
+            || function.Size % sizeof(uint) != 0
+            || !source.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(function.Value),
+                function.Size,
+                out var fileOffset)
+            || fileOffset.Value > (ulong)source.Bytes.Length
+            || function.Size > (ulong)source.Bytes.Length - fileOffset.Value)
+        {
+            return false;
+        }
+
+        var decoder = new AsmStoneAdapter();
+        for (ulong relative = 0; relative < function.Size; relative += sizeof(uint))
+        {
+            var address = checked(function.Value + relative);
+            var sourceOffset = checked(fileOffset.Value + relative);
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                source.Bytes.Span.Slice(checked((int)sourceOffset), sizeof(uint)));
+            var decoded = decoder.Decode(encoding, address);
+            if (!decoded.IsSuccess || decoded.Instruction is null)
+            {
+                return false;
+            }
+
+            if (string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                containsBlr = true;
+                return true;
+            }
+        }
+
+        return true;
     }
 }

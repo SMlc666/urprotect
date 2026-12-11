@@ -17,8 +17,8 @@ namespace UrProtect.Core.Application.Protection;
 /// </summary>
 internal static class HostContextClosedEntryInventory
 {
-    private const int MaximumSourceBytes = 16 * 1024 * 1024;
-    private const ulong MaximumExecutableBytes = 1024 * 1024;
+    internal const int MaximumSourceBytes = 16 * 1024 * 1024;
+    internal const ulong MaximumExecutableBytes = 1024 * 1024;
     private const ulong DtGnuEhFrame = 0x6FFFFEF8;
     private const uint ShtArmExidx = 0x70000001;
     private const ulong ShfAlloc = 0x2;
