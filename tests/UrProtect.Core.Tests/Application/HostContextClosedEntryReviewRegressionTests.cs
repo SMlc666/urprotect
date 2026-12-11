@@ -263,6 +263,38 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void CallMayOverwriteSavedX30SlotAddressExposedThroughFramePointer()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 6);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^5] = 0x910003FDu; // ADD X29, SP, #0; expose the saved LR slot to the callee.
+        words[^4] = call.Encoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     [Theory]
     [InlineData(0xB9400BFEu, "LDR")] // LDR W30, [SP, #8].
     [InlineData(0x2940FBFDu, "LDP")] // LDP W29, W30, [SP, #4].

@@ -9,6 +9,36 @@ public sealed class FixtureClosedEntryInventoryTests
 {
     [Fact]
     [Trait("Category", "Protect")]
+    public void StaticCallbackPositiveVariantDoesNotExposeItsSavedFrameSlotThroughX29()
+    {
+        var fixtureBytes = File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/StaticFunctionPointers/liburp-static-function-pointer.so"));
+        var source = FixtureClosedEntryInventoryEvidenceProvider.CreateStaticFunctionPointerClosedEntryVariant(fixtureBytes);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(checked(selected.Value + sizeof(uint))),
+            sizeof(uint),
+            out var setupOffset));
+        Assert.Equal(0xD503201Fu, BinaryPrimitives.ReadUInt32LittleEndian(
+            source.AsSpan(checked((int)setupOffset.Value), sizeof(uint))));
+
+        var provider = (FixtureClosedEntryInventoryEvidenceProvider)
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()(file);
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out _), provider.LastFailure);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void HostContextFixtureDeclaresACompleteExecutableInventory()
     {
         var source = ElfFixture.HostContextJoinCallbackIntactPie();

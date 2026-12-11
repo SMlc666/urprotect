@@ -62,6 +62,12 @@ public sealed class HostContextClosedEntryInventoryTests
         var file = parsed.File!;
         var function = Assert.Single(file.FunctionSymbols, symbol =>
             symbol.IsDynamic && symbol.Name == "urp_entry");
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(checked(function.Value + sizeof(uint))),
+            sizeof(uint),
+            out var framePointerSetupOffset));
+        Assert.Equal(0xD503201Fu, BinaryPrimitives.ReadUInt32LittleEndian(
+            source.AsSpan(checked((int)framePointerSetupOffset.Value), sizeof(uint))));
         var unwind = UnwindMetadataParser.Parse(file);
         Assert.True(unwind.IsSuccess, string.Join(Environment.NewLine, unwind.Diagnostics));
         var fde = Assert.Single(unwind.Model!.Fdes);

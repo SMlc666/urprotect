@@ -58,6 +58,25 @@ internal sealed class FixtureClosedEntryInventoryEvidenceProvider : IAarch64Indi
             throw new InvalidOperationException("The static function-pointer fixture did not parse.");
         }
 
+        var selected = parsed.File.FunctionSymbols.Single(symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        if (!parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(checked(selected.Value + sizeof(uint))),
+                sizeof(uint),
+                out var framePointerSetupOffset))
+        {
+            throw new InvalidOperationException("The selected callback fixture frame-pointer setup is not file-backed.");
+        }
+
+        const uint moveStackPointerToFramePointer = 0x910003FDu; // ADD X29, SP, #0.
+        var framePointerSetup = BinaryPrimitives.ReadUInt32LittleEndian(
+            fixtureBytes.AsSpan(checked((int)framePointerSetupOffset.Value), sizeof(uint)));
+        if (framePointerSetup != moveStackPointerToFramePointer)
+        {
+            throw new InvalidOperationException(
+                "The selected callback fixture no longer has the reviewed ADD X29, SP, #0 setup at entry + 4.");
+        }
+
         var observer = parsed.File.FunctionSymbols.Single(symbol =>
             symbol.IsDynamic && symbol.Name == "urp_observer");
         if (!parsed.File.LoadMap.TryVirtualAddressToFileOffset(
@@ -69,6 +88,15 @@ internal sealed class FixtureClosedEntryInventoryEvidenceProvider : IAarch64Indi
         }
 
         var bytes = fixtureBytes.ToArray();
+        // This synthetic positive variant proves the call using its exact
+        // static-owner evidence. Keeping SP in X29 across the opaque callback
+        // also exposes the saved-X30 frame slot to that callee, so remove that
+        // unrelated frame-pointer alias from the fixture rather than asking
+        // the inventory to assume the slot is immutable.
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            bytes.AsSpan(checked((int)framePointerSetupOffset.Value), sizeof(uint)),
+            0xD503201Fu);
+
         var decoder = new AsmStoneAdapter();
         var indirectCalls = new List<ulong>();
         for (ulong relative = 0; relative + sizeof(uint) <= observer.Size; relative += sizeof(uint))
