@@ -255,6 +255,21 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var stackHandled = TryTransferLinkRegisterStackAccess(instruction, state, stackSlotWork);
         var writtenRegisters = GetWrittenRegisters(instruction);
+        var hasStackBaseInput = GetInputRegisters(instruction)
+            .Any(register => HasStackBaseProvenance(register, state));
+        if (hasStackBaseInput
+            && (writtenRegisters.Any(register => register.Class != Aarch64RegisterClass.General)
+                || writtenRegisters.Length == 0
+                    && instruction.Properties.HasFlag(Aarch64InstructionProperties.SideEffects)))
+        {
+            // This state tracks stack-derived values only in GPRs and modeled
+            // SP-relative spills. A write into FP/vector/SVE/predicate/system/
+            // special state, or an opaque side-effect-only destination, can
+            // preserve the pointer for a later callee even after its GPR source
+            // is overwritten, so every saved-slot fact becomes unsafe.
+            state.StackBaseEscaped = true;
+        }
+
         foreach (var output in writtenRegisters)
         {
             if (output.Class != Aarch64RegisterClass.General || output.Role == Aarch64RegisterRole.Zero)
@@ -283,8 +298,6 @@ internal static class HostContextLinkRegisterRouteInventory
                 ? knownAddress
                 : (ulong?)null;
             var hasKnownStackBase = TryGetWrittenStackBase(instruction, state, output, out var knownStackBase);
-            var hasStackBaseInput = GetInputRegisters(instruction)
-                .Any(register => HasStackBaseProvenance(register, state));
             var stackBase = hasKnownStackBase
                 ? knownStackBase
                 : (long?)null;
@@ -331,39 +344,19 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.StackBaseEscaped = true;
             }
 
-            if (IsPairAtomicMemoryWrite(instruction.Mnemonic))
+            // Generated scalar and multi-register RMW/conditional-write
+            // families can project only one element's AccessSize (or an
+            // unclassified shape). Never infer a complete architectural
+            // footprint from that field or enumerate instruction mnemonics
+            // here: any such write may alias a saved LR or tracked pointer
+            // slot, so invalidate the entire bounded slot inventory. This
+            // covers CASP/STXP and feature-gated RCWCASP/RCWSCASP plus the
+            // other D128 pair operations.
+            ClearStackSlots(state, stackSlotWork);
+            if (state.StackBaseSpills.Count > 0)
             {
-                // The decoder currently exposes the access width of one
-                // register binding for CASP/STXP pair forms. Until the complete
-                // architectural footprint is projected, invalidate every
-                // saved-LR slot rather than trusting a half-width overlap test.
-                ClearStackSlots(state, stackSlotWork);
-                if (state.StackBaseSpills.Count > 0)
-                {
-                    state.StackBaseEscaped = true;
-                    state.StackBaseSpills.Clear();
-                }
-                return false;
-            }
-
-            if (memoryRows.Length != 1
-                || memoryRows[0].AccessSize <= 0
-                || !TryGetMemoryBaseStackOffset(memoryRows[0], state, out var atomicBaseOffset)
-                || !TryGetStackMemoryAddress(memoryRows[0], atomicBaseOffset, out var writeAddress))
-            {
-                // An atomic or conditional write with an untracked address may
-                // alias any caller-saved LR slot.
-                ClearStackSlots(state, stackSlotWork);
-                if (state.StackBaseSpills.Count > 0)
-                {
-                    state.StackBaseEscaped = true;
-                    state.StackBaseSpills.Clear();
-                }
-            }
-            else
-            {
-                InvalidateStackSlots(state, writeAddress, memoryRows[0].AccessSize, stackSlotWork);
-                InvalidateStackBaseSpills(state, writeAddress, memoryRows[0].AccessSize, stackSlotWork);
+                state.StackBaseEscaped = true;
+                state.StackBaseSpills.Clear();
             }
 
             // RMW result registers are still architectural writes, so leave
@@ -1132,11 +1125,6 @@ internal static class HostContextLinkRegisterRouteInventory
 
         return false;
     }
-
-    private static bool IsPairAtomicMemoryWrite(string mnemonic) =>
-        mnemonic.StartsWith("CASP", StringComparison.OrdinalIgnoreCase)
-        || mnemonic.StartsWith("STXP", StringComparison.OrdinalIgnoreCase)
-        || mnemonic.StartsWith("STLXP", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryReadRelocatedPointer(
         ElfFile file,

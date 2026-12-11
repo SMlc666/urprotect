@@ -195,12 +195,46 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    /*
+     * Generated-table memory-write audit (AsmStone A64GeneratedInstructionTable,
+     * source commit 87b1a2f; decoder ClassifyMemoryEffect):
+     * - PlainWrite admits scalar STR/STRB/STRH, STUR*, STLR*, STLUR* and the
+     *   general-register STP/STNP forms. The latter project one element in
+     *   Memory.AccessSize but transfer two (W/X) elements. FP S/D/Q pair stores
+     *   are Unclassified by HasWellFormedGeneralRegisterPairMemoryEffect and
+     *   clear all saved slots.
+     * - ConditionalWrite admits CAS/CAS{A,L,AL}{B,H}, CASP{,L,A,AL} W/X,
+     *   CASPT{,L,A,AL} X, STXR/STLXR scalar widths, and STXP/STLXP W/X pairs.
+     *   CASP and STXP pair bindings expose one element width, not both elements.
+     * - ReadModifyWrite includes SWP scalar widths; the generated Load|Store
+     *   families (exclusive LDXR/LDXP, LSE LDADD/LDCLR/LDEOR/LDSET/LD{S,U}MAX/
+     *   MIN, floating STBF/STF/LDF atomics, and RCW*); and D128 pair forms:
+     *   RCWCASP/RCWSCASP, LDCLRP, LDSETP, SWPP, RCWCLRP, RCWSWPP, RCWSETP,
+     *   each with relaxed/acquire/release/acqrel encodings where generated.
+     *   The pair forms likewise cannot trust one projected AccessSize.
+     * - Generated SIMD structure/list stores ST1-ST4 (including indexed and
+     *   post-index forms) and multi-range CPY* store forms do not belong to the
+     *   decoder's proven scalar/pair whitelist: they are Unclassified, which
+     *   must stay a whole-slot clear. Any future generated write form outside
+     *   those validated shapes must take the same fail-closed route.
+     * The RMW/ConditionalWrite handler therefore invalidates all saved slots;
+     * it never derives a supposedly complete atomic footprint from a single
+     * projected AccessSize or a mnemonic-prefix allowlist.
+     */
     [Theory]
     [InlineData(0xC8A07D21u, "CAS", Aarch64MemoryEffect.ConditionalWrite)]
     [InlineData(0x48207FE2u, "CASP", Aarch64MemoryEffect.ConditionalWrite)]
     [InlineData(0xC82407E0u, "STXP", Aarch64MemoryEffect.ConditionalWrite)]
     [InlineData(0xF8200121u, "LDADD", Aarch64MemoryEffect.ReadModifyWrite)]
     [InlineData(0xF8208121u, "SWP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x19200FE0u, "RCWCASP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x59200FE0u, "RCWSCASP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x192013E0u, "LDCLRP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x192033E0u, "LDSETP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x192083E0u, "SWPP", Aarch64MemoryEffect.Unclassified)]
+    [InlineData(0x192093E0u, "RCWCLRP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x1920A3E0u, "RCWSWPP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0x1920B3E0u, "RCWSETP", Aarch64MemoryEffect.ReadModifyWrite)]
     [Trait("Category", "Protect")]
     public void AtomicMemoryWriteInvalidatesSavedX30AtTrackedStackAlias(
         uint atomicEncoding,
@@ -220,6 +254,72 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
         words[^5] = 0x910023E9u; // ADD X9, SP, #8; alias the saved X30 slot.
         words[^4] = atomicEncoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    /*
+     * Stack-base escape inventory for this GPR-only abstract state:
+     * - General-to-General copies/adjustments and exact 64-bit SP-relative
+     *   spills/reloads have explicit transfer functions; unknown GPR results
+     *   remain marked unknown until overwritten.
+     * - A tracked GPR input written to any untracked register class escapes:
+     *   FloatingPoint, Vector, SveVector, Predicate, System, and Special. This
+     *   covers generated FMOV W/X<->H/S/D and vector-lane forms, INS/DUP and
+     *   scalar-to-SVE forms without depending on mnemonic spelling.
+     * - Exact full-width SP-relative stack spills are tracked by slot. Stores
+     *   to unknown/non-SP memory, indexed or otherwise unsupported spill forms,
+     *   structure/vector-list stores, and unclassified side effects escape.
+     * - Before every call, aliases in any GPR (including argument registers and
+     *   X0-X30) and stack-base spills are inspected; unknown callee memory
+     *   effects invalidate saved LR slots before GPR clobbers are applied.
+     * - A tracked input consumed by an opaque side-effect-only instruction is
+     *   also escaped, covering system/implicit destinations that have no typed
+     *   register output in the semantic projection.
+     */
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void MovingStackDerivedPointerIntoFloatingPointRegisterEscapesBeforeCall()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 8);
+
+        var decoder = new AsmStoneAdapter();
+        var transferAddress = selected.Value + checked((ulong)((instructionCount - 6) * sizeof(uint)));
+        var transfer = decoder.Decode(0x9E670260u, transferAddress); // FMOV D0, X19.
+        Assert.True(transfer.IsSuccess, transfer.Diagnostic);
+        Assert.Equal("FMOV", transfer.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Contains(transfer.Instruction.Operands, operand =>
+            operand.Direction == Aarch64OperandDirection.Input
+            && operand.Register is { Class: Aarch64RegisterClass.General, Index: 19, Width: 64 });
+        Assert.Contains(transfer.Instruction.Operands, operand =>
+            operand.Direction == Aarch64OperandDirection.Output
+            && operand.Register is { Class: Aarch64RegisterClass.FloatingPoint, Index: 0, Width: 64 });
+
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^8] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^7] = 0x910023F3u; // ADD X19, SP, #8; alias the saved X30 slot.
+        words[^6] = transfer.Instruction.Encoding;
+        words[^5] = 0xD2800013u; // MOVZ X19, #0; erase the tracked GPR alias.
+        words[^4] = call.Encoding;
         words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
         words[^2] = 0x910043FFu; // ADD SP, SP, #16.
         words[^1] = 0xD65F03C0u; // RET X30.
