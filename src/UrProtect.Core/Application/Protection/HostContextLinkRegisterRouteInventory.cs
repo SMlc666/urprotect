@@ -234,6 +234,11 @@ internal static class HostContextLinkRegisterRouteInventory
             state.SetLinkRegister(
                 continuation,
                 IsInside(selectedFunction, continuation));
+            // BL/BLR replaces X30 with the continuation. The new link value
+            // is not the prior value's stack-derived address, so do not carry
+            // that independent provenance fact across the architectural write.
+            state.RegisterStackBases[30] = null;
+            state.RegisterStackBaseUnknown[30] = false;
             // Inspect escaped stack pointers before the call invalidates the
             // caller's register provenance below.
             InvalidateEscapedStackSlotsAtCall(state, stackSlotWork);
@@ -253,7 +258,12 @@ internal static class HostContextLinkRegisterRouteInventory
             return state;
         }
 
-        var stackHandled = TryTransferLinkRegisterStackAccess(instruction, state, stackSlotWork);
+        var stackHandled = TryTransferLinkRegisterStackAccess(
+            instruction,
+            state,
+            stackSlotWork,
+            out var linkRegisterRestoredFromTrackedSlot,
+            out var writebackBaseHandled);
         var writtenRegisters = GetWrittenRegisters(instruction);
         var hasStackBaseInput = GetInputRegisters(instruction)
             .Any(register => HasStackBaseProvenance(register, state));
@@ -287,8 +297,13 @@ internal static class HostContextLinkRegisterRouteInventory
                 continue;
             }
 
-            if (output.Index == 30 && stackHandled)
+            if (output.Index == 30 && stackHandled && linkRegisterRestoredFromTrackedSlot)
             {
+                // The saved return fact is independently rederived from the
+                // tracked slot, but this load replaced X30's old value. Its
+                // former stack-base provenance must never survive that write.
+                state.RegisterStackBases[30] = null;
+                state.RegisterStackBaseUnknown[30] = false;
                 continue;
             }
 
@@ -319,14 +334,30 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
+        // A writeback base is an architectural destination even when the
+        // decoder omits its implicit output from GetWrittenRegisters. Apply
+        // this after ordinary output transfer so an output in the same
+        // architectural register cannot restore facts for the old/new view.
+        InvalidateUnmodeledWritebackBaseFacts(
+            instruction,
+            state,
+            writebackBaseHandled,
+            writtenRegisters);
+
         return state;
     }
 
     private static bool TryTransferLinkRegisterStackAccess(
         Aarch64Instruction instruction,
         RouteState state,
-        StackSlotWorkBudget stackSlotWork)
+        StackSlotWorkBudget stackSlotWork,
+        out bool linkRegisterRestoredFromTrackedSlot,
+        out bool writebackBaseHandled)
     {
+        linkRegisterRestoredFromTrackedSlot = false;
+        writebackBaseHandled = !instruction.Operands.Any(operand =>
+            operand.Kind == Aarch64OperandKind.Memory
+            && operand.Memory is { WritesBack: true });
         var memoryRows = instruction.Operands
             .Where(operand => operand.Kind == Aarch64OperandKind.Memory
                 && operand.Memory is not null
@@ -431,7 +462,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.RegisterAddresses[30] = null;
             }
 
-            UpdateStackPointer(memory, state, baseOffset);
+            writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
             return true;
         }
 
@@ -467,7 +498,7 @@ internal static class HostContextLinkRegisterRouteInventory
                     TransferStackBasePairSpills(pair, memoryAddress, elementSize, state, stackSlotWork);
                 }
 
-                UpdateStackPointer(memory, state, baseOffset);
+                writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
                 return true;
             }
 
@@ -494,6 +525,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 state.LinkRegister = saved.LinkRegister;
                 state.RegisterAddresses[30] = saved.Address;
+                linkRegisterRestoredFromTrackedSlot = true;
             }
             else
             {
@@ -501,7 +533,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.RegisterAddresses[30] = null;
             }
 
-            UpdateStackPointer(memory, state, baseOffset);
+            writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
             return true;
         }
 
@@ -526,6 +558,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 state.LinkRegister = saved.LinkRegister;
                 state.RegisterAddresses[30] = saved.Address;
+                linkRegisterRestoredFromTrackedSlot = true;
             }
             else
             {
@@ -533,7 +566,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.RegisterAddresses[30] = null;
             }
 
-            UpdateStackPointer(memory, state, baseOffset);
+            writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
             return true;
         }
 
@@ -544,7 +577,7 @@ internal static class HostContextLinkRegisterRouteInventory
             // it is never an exact 64-bit reload of a saved continuation.
             state.LinkRegister = LinkValue.Unknown;
             state.RegisterAddresses[30] = null;
-            UpdateStackPointer(memory, state, baseOffset);
+            writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
             return true;
         }
 
@@ -583,7 +616,7 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        UpdateStackPointer(memory, state, baseOffset);
+        writebackBaseHandled = UpdateStackPointer(memory, state, baseOffset);
         // Only the store path above has conservatively consumed this memory
         // operation. An unmodeled load must fall through to Transfer's normal
         // destination invalidation; otherwise a multi-output load such as
@@ -761,14 +794,22 @@ internal static class HostContextLinkRegisterRouteInventory
         state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
     }
 
-    private static void UpdateStackPointer(Aarch64MemoryReference memory, RouteState state, long baseOffset)
+    private static bool UpdateStackPointer(Aarch64MemoryReference memory, RouteState state, long baseOffset)
     {
         if (!memory.WritesBack)
         {
-            return;
+            return true;
         }
 
         var mode = memory.AddressingMode;
+        if (string.IsNullOrEmpty(mode)
+            || !(mode.Contains("Post", StringComparison.OrdinalIgnoreCase)
+                || mode.Contains("Pre", StringComparison.OrdinalIgnoreCase)
+                || mode.Contains("Offset", StringComparison.OrdinalIgnoreCase)))
+        {
+            return false;
+        }
+
         var index = memory.Base.Index;
         var updated = checked(baseOffset + memory.Offset);
         if (IsStackPointerRegister(memory.Base))
@@ -777,14 +818,71 @@ internal static class HostContextLinkRegisterRouteInventory
         }
         else if (index < state.RegisterStackBases.Length)
         {
+            // Writeback changes the architectural GPR value. The new stack
+            // base is known from the bounded transfer, but an old code/data
+            // address fact does not describe the updated register.
+            state.RegisterAddresses[index] = null;
             state.RegisterStackBases[index] = updated;
+            state.RegisterStackBaseUnknown[index] = false;
+            if (index == 30)
+            {
+                state.LinkRegister = LinkValue.Unknown;
+            }
         }
 
-        if (string.IsNullOrEmpty(mode))
+        return true;
+    }
+
+    private static void InvalidateUnmodeledWritebackBaseFacts(
+        Aarch64Instruction instruction,
+        RouteState state,
+        bool writebackBaseHandled,
+        IReadOnlyList<Aarch64RegisterView> writtenRegisters)
+    {
+        foreach (var memory in instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Memory
+                && operand.Memory is { WritesBack: true })
+            .Select(operand => operand.Memory!))
         {
-            state.StackPointerOffset = null;
+            var aliasesWrittenDestination = writtenRegisters.Any(output =>
+                SameArchitecturalRegister(output, memory.Base));
+            if (writebackBaseHandled && !aliasesWrittenDestination)
+            {
+                continue;
+            }
+
+            var baseRegister = memory.Base;
+            if (IsStackPointerRegister(baseRegister))
+            {
+                state.StackPointerOffset = null;
+                continue;
+            }
+
+            if (baseRegister.Class != Aarch64RegisterClass.General
+                || baseRegister.Index >= state.RegisterStackBases.Length)
+            {
+                continue;
+            }
+
+            var index = baseRegister.Index;
+            var hadStackBaseFact = state.RegisterStackBases[index] is not null
+                || state.RegisterStackBaseUnknown[index];
+            state.RegisterAddresses[index] = null;
+            state.RegisterStackBases[index] = null;
+            state.RegisterStackBaseUnknown[index] = hadStackBaseFact;
+            if (index == 30)
+            {
+                state.LinkRegister = LinkValue.Unknown;
+            }
         }
     }
+
+    private static bool SameArchitecturalRegister(
+        Aarch64RegisterView left,
+        Aarch64RegisterView right) =>
+        left.Class == right.Class
+        && left.Index == right.Index
+        && left.Role == right.Role;
 
     private static bool TryGetMemoryBaseStackOffset(
         Aarch64MemoryReference memory,

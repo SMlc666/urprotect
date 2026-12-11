@@ -316,6 +316,151 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void HandledX30LoadCannotReuseItsOldStackBaseForAnotherLoad()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 6);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^6] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: save the external return in lane 0.
+        words[^5] = 0x910003FEu; // ADD X30, SP, #0: make X30 point at the saved slot.
+        words[^4] = 0xF94003DEu; // LDR X30, [X30]: restore the saved external return.
+        words[^3] = 0xF94003DEu; // LDR X30, [X30]: this base is now the external return, not the slot.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30 must reject the unproven second load result.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void CallLinkRegisterWriteCannotRetainOldStackBaseProvenance()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 11);
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 9) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x0400_0000UL);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        Assert.DoesNotContain(file.RelaRelocations, relocation => relocation.Offset == callAddress);
+        Assert.DoesNotContain(file.SectionRelocations, relocation => relocation.Relocation.Offset == callAddress);
+
+        var adrAddress = selected.Value + checked((ulong)((instructionCount - 5) * sizeof(uint)));
+        var externalReturn = checked(selected.Value + selected.Size + 0x100UL);
+        var adrDelta = checked((long)(externalReturn - adrAddress));
+        Assert.InRange(adrDelta, -1_048_576, 1_048_575);
+        var adrImmediate = checked((uint)adrDelta) & 0x1F_FFFFu;
+        var adrX30 = 0x1000_0000u
+            | ((adrImmediate & 0x3u) << 29)
+            | (((adrImmediate >> 2) & 0x7_FFFFu) << 5)
+            | 30u;
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^11] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: save the external return.
+        words[^10] = 0x910003FEu; // ADD X30, SP, #0: retain the old saved-slot address.
+        words[^9] = call.Encoding; // BL overwrites X30 with the in-function continuation.
+        words[^8] = 0x910003F3u; // ADD X19, SP, #0: establish a fresh tracked stack pointer.
+        words[^7] = 0xF90003F3u; // STR X19, [SP]: create a stack-base spill at the saved slot.
+        words[^6] = 0xF94003D4u; // LDR X20, [X30]: stale X30 stack-base facts must not recover the spill.
+        words[^5] = adrX30; // ADR X30, externalReturn: restore a valid terminal return value.
+        words[^4] = 0xF90003FEu; // STR X30, [SP]: retain that external return in the LR slot.
+        words[^3] = 0xF940029Eu; // LDR X30, [X20]: only the recovered stack-base fact restores LR.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30 is valid only if the untracked load did not fake the slot.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void PairWritebackRejectsWViewDestinationAliasingXViewBase()
+    {
+        const uint encoding = 0x28C177DEu; // LDP W30, W29, [X30], #8.
+        var decoder = new AsmStoneAdapter();
+        var decoded = decoder.Decode(encoding, 0x1000);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("LDP", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Unclassified, decoded.Instruction.MemoryEffect);
+        Assert.Contains(decoded.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Memory
+            && operand.Memory is { WritesBack: true, Base.Width: 64, Base.Index: 30 });
+        var outputs = GetDataRegisterLanes(decoded.Instruction, Aarch64OperandDirection.Output);
+        Assert.Equal(2, outputs.Length);
+        Assert.Equal(32, outputs[0].Width);
+        Assert.Equal(30, outputs[0].Index);
+
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 4);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^4] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: preserve a safe link value.
+        words[^3] = 0x910003FEu; // ADD X30, SP, #0.
+        words[^2] = encoding; // W30 data destination aliases the X30 writeback base.
+        words[^1] = 0xD65F03C0u; // RET X30 must not consume stale provenance.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnclassifiedScalarWritebackCannotRetainOldStackBaseProvenance()
+    {
+        const uint loadX0FromX19PostIndexed = 0xF8400660u;
+        var decoder = new AsmStoneAdapter();
+        var decoded = decoder.Decode(loadX0FromX19PostIndexed, 0x1000);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("LDR", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Unclassified, decoded.Instruction.MemoryEffect);
+        Assert.Contains(decoded.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Memory
+            && operand.Memory is { WritesBack: true, Base.Index: 19 });
+
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 8);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^8] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: save the external return.
+        words[^7] = 0x910003F3u; // ADD X19, SP, #0.
+        words[^6] = 0x910003F4u; // ADD X20, SP, #0.
+        words[^5] = loadX0FromX19PostIndexed; // Real X19 advances; the unclassified path must forget it.
+        words[^4] = 0xF900029Eu; // STR X30, [X20]: save a safe return at the tracked old offset.
+        words[^3] = 0xF940027Eu; // LDR X30, [X19]: real X19 now addresses a different slot.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30 must reject the unproven load result.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void NonOverlappingStackStorePreservesSavedX30()
     {
         var (source, file, selected) = ReadDynamicFixture();

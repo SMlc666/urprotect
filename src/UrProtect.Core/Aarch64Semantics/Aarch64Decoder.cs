@@ -545,12 +545,15 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
         }
 
         if (!isStore
-            && (registers[0] == registers[1]
-                || reference.WritesBack && registers.Any(register => register == reference.Base)))
+            && (SameArchitecturalRegister(registers[0], registers[1])
+                || reference.WritesBack
+                    && registers.Any(register => SameArchitecturalRegister(register, reference.Base))))
         {
             // Pair-load destinations must be distinct from one another and
             // from a writeback base. A constrained-unpredictable duplicate
             // destination cannot carry trusted per-lane register provenance.
+            // Compare architectural register identity, not W/X operand views:
+            // Wn and Xn name the same register even though their widths differ.
             return false;
         }
 
@@ -565,6 +568,13 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
         return memoryRows.Length == 1
             && memoryRows[0].Direction == Aarch64OperandDirection.Input;
     }
+
+    private static bool SameArchitecturalRegister(
+        Aarch64RegisterView left,
+        Aarch64RegisterView right) =>
+        left.Class == right.Class
+        && left.Index == right.Index
+        && left.Role == right.Role;
 
     private static bool HasUnclassifiedImplicitMemoryEffect(
         string mnemonic,
