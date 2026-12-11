@@ -13,6 +13,9 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
     private const ulong MaximumGoPclntabBytes = 64UL * 1024 * 1024;
     private const uint MaximumGoFunctionCount = 2_000_000;
     private readonly IAarch64UnwindFdeOwnerEvidenceProvider unwindEvidenceProvider;
+    private ElfFile? relocationIndexFile;
+    private BoundedRelocationOffsetIndex? relocationIndex;
+    private bool relocationIndexBuildAttempted;
     private ElfFile? goTableFile;
     private GoPclntabFunctionTable? goTable;
     private bool goTableParseAttempted;
@@ -111,11 +114,11 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
     {
         ArgumentNullException.ThrowIfNull(file);
         evidence = null;
-        var rowsAtSlot = file.RelaRelocations
-            .Where(candidate => candidate.Offset == slotAddress)
-            .ToArray();
-        if (rowsAtSlot.Length != 1
-            || rowsAtSlot[0] != relocation
+        if (!TryGetRelocationIndex(file, out var indexedRelocations)
+            || !indexedRelocations.TryGetUnique(slotAddress, out var indexedRelocation)
+            || indexedRelocation is null
+            || !indexedRelocation.IsDynamic
+            || indexedRelocation.Relocation != relocation
             || relocation.Type != ElfConstants.RArm64Relative
             || relocation.SymbolIndex != 0
             || relocation.IsPlt
@@ -159,6 +162,11 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             return false;
         }
 
+        if (!TryGetRelocationIndex(file, out var indexedRelocations))
+        {
+            return false;
+        }
+
         if (!ReferenceEquals(closedEntryFile, file))
         {
             closedEntryFile = file;
@@ -172,6 +180,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             closedEntryEvidence[key] = HostContextClosedEntryInventory.TryCreate(
                 file,
                 selectedFunction,
+                indexedRelocations,
                 out _);
         }
 
@@ -184,6 +193,33 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
                 Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)),
                 StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity);
+    }
+
+    private bool TryGetRelocationIndex(
+        ElfFile file,
+        out BoundedRelocationOffsetIndex index)
+    {
+        if (!ReferenceEquals(relocationIndexFile, file))
+        {
+            relocationIndexFile = file;
+            relocationIndex = null;
+            relocationIndexBuildAttempted = false;
+        }
+
+        if (!relocationIndexBuildAttempted)
+        {
+            relocationIndexBuildAttempted = true;
+            if (BoundedRelocationOffsetIndex.TryCreate(
+                    file.RelaRelocations,
+                    file.SectionRelocations,
+                    out var parsedIndex))
+            {
+                relocationIndex = parsedIndex;
+            }
+        }
+
+        index = relocationIndex!;
+        return index is not null;
     }
 
     private bool TryGetGoTable(ElfFile file, out GoPclntabFunctionTable table)

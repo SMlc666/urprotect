@@ -76,6 +76,28 @@ internal static class HostContextClosedEntryInventory
         closedEntryFailureDiagnostic = null;
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(selectedFunction);
+        if (!BoundedRelocationOffsetIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations,
+                out var relocationIndex)
+            || relocationIndex is null)
+        {
+            return null;
+        }
+
+        return TryCreate(file, selectedFunction, relocationIndex, out closedEntryFailureDiagnostic);
+    }
+
+    internal static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        BoundedRelocationOffsetIndex relocationIndex,
+        out Diagnostic? closedEntryFailureDiagnostic)
+    {
+        closedEntryFailureDiagnostic = null;
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(selectedFunction);
+        ArgumentNullException.ThrowIfNull(relocationIndex);
         if (file.Header.Machine != ElfConstants.MachineAarch64
             || file.Bytes.Length == 0
             || file.Bytes.Length > MaximumSourceBytes
@@ -83,15 +105,6 @@ internal static class HostContextClosedEntryInventory
             || selectedFunction.Value > ulong.MaxValue - selectedFunction.Size
             || file.FunctionSymbols.Count(candidate => candidate == selectedFunction) != 1
             || !TryReadSectionNames(file, out var sectionNames))
-        {
-            return null;
-        }
-
-        if (!BoundedRelocationOffsetIndex.TryCreate(
-                file.RelaRelocations,
-                file.SectionRelocations,
-                out var relocationIndex)
-            || relocationIndex is null)
         {
             return null;
         }

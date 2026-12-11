@@ -38,6 +38,52 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RepeatedRelativeOwnerLookupsEnumerateRelocationTablesOnce()
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend: 0x1200,
+            relroCovered: true);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var relocation = Assert.Single(file.RelaRelocations);
+        var dynamicRelocations = new CountingReadOnlyList<RelaRelocation>(file.RelaRelocations);
+        var sectionRelocations = new CountingReadOnlyList<ElfSectionRelocation>(file.SectionRelocations);
+        var instrumented = new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            dynamicRelocations,
+            sectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(instrumented));
+
+        for (var lookup = 0; lookup < 8; lookup++)
+        {
+            Assert.True(provider.TryResolveRelativeFunctionPointerOwner(
+                instrumented,
+                relocation.Offset,
+                relocation,
+                out var owner));
+            Assert.NotNull(owner);
+        }
+
+        Assert.Equal(1, dynamicRelocations.Enumerations);
+        Assert.Equal(1, sectionRelocations.Enumerations);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void GoPclntabOwnerRequiresExactFunctionEntryAndReturnsBoundedExtent()
     {
         var file = CreateGoPclntabElf();
@@ -181,4 +227,21 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     private static void WriteUInt64(byte[] bytes, int offset, ulong value) =>
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset, sizeof(ulong)), value);
+
+    private sealed class CountingReadOnlyList<T>(IReadOnlyList<T> items) : IReadOnlyList<T>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => items.Count;
+
+        public T this[int index] => items[index];
+
+        public IEnumerator<T> GetEnumerator()
+        {
+            Enumerations++;
+            return items.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
 }

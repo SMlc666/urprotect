@@ -38,8 +38,15 @@ public sealed class HostContextRelocationIndexIntegrationTests
             source.FunctionSymbols,
             source.TlsMetadata);
 
-        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(instrumented, selected, out var failure));
-        Assert.Null(failure);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(instrumented));
+        Assert.True(ownerProvider.TryProveClosedFunctionEntry(
+            instrumented,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var closedEntry));
+        Assert.NotNull(closedEntry);
         Assert.Equal(1, dynamicRelocations.Enumerations);
         Assert.Equal(1, sectionRelocations.Enumerations);
     }
