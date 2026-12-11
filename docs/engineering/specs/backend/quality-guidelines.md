@@ -262,6 +262,19 @@ tests plus the relevant malformed-input path:
   BLR claim from the source at the publication boundary, including HostContext
   X0 field identity and guard proof; retained target metadata cannot prove
   itself. An entry symbol or FDE alone never satisfies the gate.
+- HostContext callback rederivation is claim-specific. The loader profile alone
+  does not make every selected helper a HostContext callback entry. A retained
+  HostContext callback claim always requires source rederivation. With no such
+  claim, an exact selected `urp_entry` containing BLR must still be analyzed and
+  its complete source-derived callback set compared with the retained (possibly
+  empty) set, so omission remains a rejection. An exact selected entry with no
+  BLR has no callback target to rederive; an unrelated helper selected under the
+  HostContext loader profile likewise does not consume the X0 callback ABI.
+  These scope cases do not bypass the common publication-time closed-entry
+  check for selected BLRs outside the separately validated TLSDESC contract or
+  the separate source-derived dynamic-import,
+  static-function-pointer, jump-table, and other owner validators. If an entry
+  cannot be bounded and decoded to decide callback applicability, fail closed.
 - This is an image-local claim, not a process-wide call-graph proof. External
   DSOs/host callbacks that re-enter the selected function, external
   `longjmp`/`setcontext` implementations, and external signal handlers that
