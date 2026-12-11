@@ -405,19 +405,34 @@ internal static class HostContextLinkRegisterRouteInventory
             return false;
         }
 
-        var pair = instruction.Operands
-            .Where(operand => operand.Kind == Aarch64OperandKind.RegisterPair)
-            .SelectMany(operand => operand.Registers)
-            .ToArray();
-        if (pair.Length == 0
-            && (instruction.Mnemonic.Equals("STP", StringComparison.OrdinalIgnoreCase)
-                || instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase)))
+        var isGeneralRegisterPairTransfer = IsGeneralRegisterPairTransfer(instruction);
+        var pair = isGeneralRegisterPairTransfer
+            ? GetGeneralRegisterPairLanes(
+                instruction,
+                isStore ? Aarch64OperandDirection.Input : Aarch64OperandDirection.Output)
+            : [];
+        if (isGeneralRegisterPairTransfer
+            && (pair.Length != 2
+                || pair.Any(register => register.Class != Aarch64RegisterClass.General
+                    || register.Role == Aarch64RegisterRole.StackPointer)
+                || pair[0].Width is not (32 or 64)
+                || pair[1].Width != pair[0].Width))
         {
-            pair = (isStore ? GetInputRegisters(instruction) : GetWrittenRegisters(instruction))
-                .Where(register => register.Class == Aarch64RegisterClass.General
-                    && register.Index < 31
-                    && register.Role is not (Aarch64RegisterRole.Zero or Aarch64RegisterRole.StackPointer))
-                .ToArray();
+            // The generated GPR pair forms have exactly two ordered lanes,
+            // including XZR/WZR placeholders. If a future decoder shape does
+            // not expose that contract, do not fall through to a scalar
+            // AccessSize interpretation: clear every affected fact.
+            ClearStackSlots(state, stackSlotWork);
+            state.StackBaseEscaped = true;
+            state.StackBaseSpills.Clear();
+            if (isLoad && GetWrittenRegisters(instruction).Any(register => IsLinkRegisterIndex(register)))
+            {
+                state.LinkRegister = LinkValue.Unknown;
+                state.RegisterAddresses[30] = null;
+            }
+
+            UpdateStackPointer(memory, state, baseOffset);
+            return true;
         }
 
         var single = GetInputRegisters(instruction)
@@ -1001,7 +1016,7 @@ internal static class HostContextLinkRegisterRouteInventory
         if (output.Width == 64
             && instruction.MemoryEffect == Aarch64MemoryEffect.Read
             && (instruction.Mnemonic.Equals("LDR", StringComparison.OrdinalIgnoreCase)
-                || instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase)))
+                || IsGeneralRegisterPairTransfer(instruction)))
         {
             var memoryRows = instruction.Operands
                 .Where(operand => operand.Kind == Aarch64OperandKind.Memory
@@ -1017,13 +1032,16 @@ internal static class HostContextLinkRegisterRouteInventory
                 && TryGetStackMemoryAddress(memoryRows[0], baseOffset, out var firstSlot))
             {
                 var outputIndex = 0;
-                if (instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase))
+                if (IsGeneralRegisterPairTransfer(instruction))
                 {
-                    var pairOutputs = GetWrittenRegisters(instruction)
-                        .Where(register => register.Class == Aarch64RegisterClass.General)
-                        .ToArray();
-                    outputIndex = Array.FindIndex(pairOutputs, register => register == output);
-                    if (pairOutputs.Length != 2 || outputIndex < 0)
+                    var pairOutputs = GetGeneralRegisterPairLanes(
+                        instruction,
+                        Aarch64OperandDirection.Output);
+                    outputIndex = Array.FindLastIndex(pairOutputs, register => register == output);
+                    if (pairOutputs.Length != 2
+                        || pairOutputs[0].Width is not (32 or 64)
+                        || pairOutputs[1].Width != pairOutputs[0].Width
+                        || outputIndex < 0)
                     {
                         return false;
                     }
@@ -1193,6 +1211,24 @@ internal static class HostContextLinkRegisterRouteInventory
         result = address + checked((ulong)offset);
         return true;
     }
+
+    private static bool IsGeneralRegisterPairTransfer(Aarch64Instruction instruction) =>
+        instruction.Mnemonic.Equals("STP", StringComparison.OrdinalIgnoreCase)
+        || instruction.Mnemonic.Equals("STNP", StringComparison.OrdinalIgnoreCase)
+        || instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase)
+        || instruction.Mnemonic.Equals("LDNP", StringComparison.OrdinalIgnoreCase);
+
+    private static Aarch64RegisterView[] GetGeneralRegisterPairLanes(
+        Aarch64Instruction instruction,
+        Aarch64OperandDirection direction) => instruction.Operands
+        .Where(operand => (operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
+            && operand.Direction == direction)
+        .SelectMany(operand => operand.Register is { } register
+            ? new[] { register }
+            : operand.Registers)
+        .Where(register => register.Class == Aarch64RegisterClass.General
+            && register.Role != Aarch64RegisterRole.StackPointer)
+        .ToArray();
 
     private static Aarch64RegisterView[] GetWrittenRegisters(Aarch64Instruction instruction) =>
         instruction.Operands

@@ -97,6 +97,137 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.Null(failure);
     }
 
+    /*
+     * Generated-table GPR pair forms handled by Aarch64Decoder's pair-memory
+     * classifier: STP/ LDP W and X offset, pre-index, and post-index forms
+     * (STPWi/LDPWi, STPWpre/LDPWpre, STPWpost/LDPWpost, STPXi/LDPXi,
+     * STPXpre/LDPXpre, STPXpost/LDPXpost), plus STNP/LDNP W and X offset
+     * forms (STNPWi/LDNPWi, STNPXi/LDNPXi). Their `GPR32z`/`GPR64z` lanes
+     * include XZR/WZR placeholders; lane order must remain two entries even
+     * when a lane is zero. SIMD pair forms are outside this GPR classifier
+     * and remain unclassified/fail-closed.
+     */
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LdnpWithZeroFirstLaneCannotRestoreX30FromFirstSlot()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 3);
+        const uint ldnpXzrX30FromSp = 0xA8407BFFu;
+        var decoder = new AsmStoneAdapter();
+        var decoded = decoder.Decode(ldnpXzrX30FromSp, selected.Value + ((ulong)(instructionCount - 2) * sizeof(uint)));
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("LDNP", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Read, decoded.Instruction.MemoryEffect);
+        var lanes = GetDataRegisterLanes(decoded.Instruction, Aarch64OperandDirection.Output);
+        Assert.Equal(2, lanes.Length);
+        Assert.Equal(Aarch64RegisterRole.Zero, lanes[0].Role);
+        Assert.Equal(30, lanes[1].Index);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^3] = 0xF90003FEu; // STR X30, [SP] creates only lane-zero provenance.
+        words[^2] = ldnpXzrX30FromSp; // X30 actually loads from [SP, #8].
+        words[^1] = 0xD65F03C0u; // RET X30 must reject the unproven second lane.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void StnpSecondLaneStackBaseSpillSurvivesFirstLaneOverwriteAndInvalidatesAtCall()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 10);
+        const uint stnpX0X19SpPlus16 = 0xA8014FE0u;
+        var decoder = new AsmStoneAdapter();
+        var storeAddress = selected.Value + checked((ulong)((instructionCount - 8) * sizeof(uint)));
+        var decoded = decoder.Decode(stnpX0X19SpPlus16, storeAddress);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("STNP", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.PlainWrite, decoded.Instruction.MemoryEffect);
+        var lanes = GetDataRegisterLanes(decoded.Instruction, Aarch64OperandDirection.Input);
+        Assert.Equal(2, lanes.Length);
+        Assert.Equal(0, lanes[0].Index);
+        Assert.Equal(19, lanes[1].Index);
+
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^10] = 0xA9BF7BFDu; // Save X30 at [SP, #8].
+        words[^9] = 0x910023F3u; // ADD X19, SP, #8; alias the saved X30 slot.
+        words[^8] = stnpX0X19SpPlus16; // The tracked alias is in lane 1 at [SP, #24].
+        words[^7] = 0xF9000BFFu; // STR XZR, [SP, #16] overwrites lane 0 only.
+        words[^6] = 0xD2800013u; // MOVZ X19, #0; discard the only tracked GPR alias.
+        words[^5] = 0xF9400FF4u; // LDR X20, [SP, #24] reloads the lane-1 alias.
+        words[^4] = call.Encoding;
+        words[^3] = 0xF94007FEu; // The unknown callee may have changed the saved X30 slot.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30 must reject.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void StpLdpZeroLanePositionsCannotShiftX30SlotIdentity()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 4);
+        const uint stpX30XzrPreIndexed = 0xA9BF7FFEu;
+        const uint ldpXzrX30FromSp = 0xA9407BFFu;
+        var decoder = new AsmStoneAdapter();
+        var storeAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var store = decoder.Decode(stpX30XzrPreIndexed, storeAddress);
+        var load = decoder.Decode(ldpXzrX30FromSp, storeAddress + sizeof(uint));
+        Assert.True(store.IsSuccess, store.Diagnostic);
+        Assert.True(load.IsSuccess, load.Diagnostic);
+        Assert.Equal(Aarch64MemoryEffect.PlainWrite, store.Instruction!.MemoryEffect);
+        Assert.Equal(Aarch64MemoryEffect.Read, load.Instruction!.MemoryEffect);
+        var storeLanes = GetDataRegisterLanes(store.Instruction, Aarch64OperandDirection.Input);
+        var loadLanes = GetDataRegisterLanes(load.Instruction, Aarch64OperandDirection.Output);
+        Assert.Equal(2, storeLanes.Length);
+        Assert.Equal(30, storeLanes[0].Index);
+        Assert.Equal(Aarch64RegisterRole.Zero, storeLanes[1].Role);
+        Assert.Equal(2, loadLanes.Length);
+        Assert.Equal(Aarch64RegisterRole.Zero, loadLanes[0].Role);
+        Assert.Equal(30, loadLanes[1].Index);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^4] = stpX30XzrPreIndexed; // Save X30 in lane 0.
+        words[^3] = ldpXzrX30FromSp; // But load X30 from lane 1, which is unproven.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30 must reject.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void NonOverlappingStackStorePreservesSavedX30()
@@ -1200,6 +1331,18 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.True(baseline is not null, baselineFailure?.Message);
         return (bytes, file, selected);
     }
+
+    private static Aarch64RegisterView[] GetDataRegisterLanes(
+        Aarch64Instruction instruction,
+        Aarch64OperandDirection direction) => instruction.Operands
+        .Where(operand => operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair
+            && operand.Direction == direction)
+        .SelectMany(operand => operand.Register is { } register
+            ? new[] { register }
+            : operand.Registers)
+        .Where(register => register.Class == Aarch64RegisterClass.General
+            && register.Role != Aarch64RegisterRole.StackPointer)
+        .ToArray();
 
     private static void AssertInventoryRejects(byte[] source, ElfFunctionSymbol originalSelected)
     {
