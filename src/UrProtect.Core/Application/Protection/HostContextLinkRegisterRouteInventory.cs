@@ -217,9 +217,7 @@ internal static class HostContextLinkRegisterRouteInventory
         StackSlotWorkBudget stackSlotWork)
     {
         var state = before.Clone(stackSlotWork);
-        if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
-            || instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
-                && instruction.Properties.HasFlag(Aarch64InstructionProperties.Call))
+        if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall || instruction.IsIndirectCall)
         {
             var continuation = address <= ulong.MaxValue - sizeof(uint)
                 ? address + sizeof(uint)
