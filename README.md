@@ -780,60 +780,39 @@ rejections** still belong to run #48424666886 at `a424d30`. This docs-only
 commit is the PR head; CI on it confirms documentation only, not a new evidence
 run. Nightly and release remain open.
 
-### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
+### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current PR-tier artifact is hosted run
-[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423),
-bound to code/evidence head `85d092e`. CI was green and the matrix totals remain
-**14 validated positives / 20 rejections among 34 selected rows**. The six
-Slice 8 rows project as `Unknown` / `ProducerOutcomeUnavailable` in that
-artifact, although their locked local CLI results are all
-`CandidateNeedsValidation` / `IndirectTargetUnresolved`: `aria2` 4,740;
-`cpio` 92,644; `gnu-tar` 262,292; `git` 2,599,656; `caddy` `0x4714f8`; and
-`git-lfs` `0x4684a8`. Each stops before candidate publication because the
-closed-entry inventory is unavailable; Git also fails the separate RELRO
-requirement. The runner projection fix is newer than the hosted evidence and
-awaits its own hosted matrix confirmation. Run
-[#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
-at `c5c51ba` is historical pre-review evidence. The original 14/20 baseline
-remains attributed to run
+The current hosted PR-tier record is run
+[#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223),
+bound to code/evidence head `1821236`. CI was green; the artifact reports
+**14 validated positives / 20 rejections among 34 selected rows**. All six
+Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+their selected BLR offsets: `aria2` 4,740; `cpio` 92,644; `gnu-tar` 262,292;
+`git` 2,599,656; `caddy` `0x4714f8`; and `git-lfs` `0x4684a8`. They publish no
+candidate. The original 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. This is PR-tier evidence only; nightly and release remain open.
-This documentation commit becomes the PR head; CI on that docs-only head is
-documentation confirmation, not a new evidence run.
+at `a424d30`; #48567233394 at `c5c51ba` is historical pre-review evidence,
+and #48644979423 at `85d092e` is the superseded projection-gap run. This is
+PR-tier evidence only; nightly and release remain open.
 
-Locked local CLI producer reports carry the diagnostic in the selected-function
-record; the hosted artifact's normalized product report does not retain it. The
-runner accepted the older BLR register-state form but did not recognize the
-newer closed-entry message, so it emitted `Unknown`. The local fix accepts only
-the exact closed-entry diagnostic when its unique function-level record
-matches the top-level failed `SemanticPlan` report and no output was published.
-It retains a sanitized summary and offset. The independent evidence checker is
-unchanged, and ambiguous or malformed producer records still project as
-`Unknown`.
+Run #48652766223 confirms the closed-entry diagnostic projection fix at its
+code head. The stricter inventory and publication-revalidation changes in this
+round are newer than that evidence head, so hosted confirmation of those code
+changes remains pending. This documentation commit becomes the PR head; CI on
+this docs-only head is documentation confirmation, not a new evidence run.
 
-The review fixes require RELRO coverage before treating a RELATIVE pointer slot
-as immutable (Git's slot `0x3a13f0` is outside the locked ELF's RELRO range),
-discard address provenance after W-register arithmetic, invalidate X19–X29
-across Go or unknown-ABI calls, and require source-digest-bound closed-entry
-evidence covering direct-control-flow and exception/unwind entries. Symbol/FDE
-and relocation records alone do not establish that inventory, so the six BLR
-rows below still fail closed. The HostContext entry profile now has a narrowly
-scoped inventory path: it scans the bounded executable sections and accepts
-only images with no unmodeled direct-entry edges, unbounded external indirect
-transfers, or unenumerated exception/unwind landing-pad transfers. A HostContext entry symbol or FDE by itself
-is not sufficient. Go pclntab parsing also requires ARM64 quantum 4 and aligned
-text, entries, and ranges.
-
-Fresh Release CLI replays now reject all six locked rows before candidate
-publication with `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the
-selected BLR: `aria2` 4,740; `cpio` 92,644; `gnu-tar` 262,292; `git` 2,599,656;
-`caddy` `0x4714f8`; and `git-lfs` `0x4684a8`. The current blocker is missing
-closed-entry inventory for each row; Git's RELATIVE slot additionally fails
-the new RELRO requirement. These are unresolved engineering debt, not
-impossibility findings or validated positives. `child.general-ownership`
-remains open. The HostContext-specific bounded scan does not enumerate jump-table
-owners or change those six row outcomes.
+The inventory scans every file-backed word in every `PF_X` `PT_LOAD`, not just
+sections marked executable, and fails closed on undecodable or unbounded
+segments. It rejects direct transfers into any selected byte, entry fallthrough,
+unbounded computed transfers, non-link-register `RET`, `SVC`, and in-range
+IRELATIVE/IFUNC resolver entries; unwind metadata with landing-pad routes is
+not accepted. Rehydration independently rederives the source-bound inventory
+for selected BLRs before publishing a Native Image. The six locked rows remain
+blocked because their exact images do not establish the required inventory;
+Git's RELATIVE slot `0x3a13f0` also fails the separate RELRO requirement. These
+are unresolved engineering debt, not impossibility findings or validated
+positives. `child.general-ownership` remains open. The inventory does not
+enumerate jump-table owners or change those six row outcomes.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

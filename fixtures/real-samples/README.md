@@ -676,70 +676,72 @@ production architecture-boundary check and protection-policy, PR manifest,
 and runtime-closure validators passed. These x86_64 CLI replays do not execute
 the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
-### Elimination Slice 8: BLR target provenance — hosted baseline and review fixes
+### Elimination Slice 8: BLR target provenance — current hosted record and review fixes
 
-The current PR-tier artifact is hosted run
-[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423),
-bound to code/evidence head `85d092e`. CI was green and the matrix totals remain
-**14 validated positives / 20 rejections among the 34 selected rows**. Its six
-Slice 8 rows project as `Unknown` / `ProducerOutcomeUnavailable`, while the
-locked local CLI results are `CandidateNeedsValidation` /
-`IndirectTargetUnresolved` at the exact selected BLR offsets shown below. The
-14/20 original baseline remains attributed to
-[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`; run #48567233394 at `c5c51ba` is historical pre-review evidence.
-The projection fix is newer than the hosted evidence and awaits its own hosted
-matrix confirmation. This is PR-tier evidence only; nightly and release remain
-open.
-This documentation commit becomes the PR head; CI on that docs-only head is
-documentation confirmation, not a new evidence run.
+The current hosted PR-tier record is run
+[#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223),
+bound to code/evidence head `1821236`. CI was green; the artifact records **14
+validated positives / 20 rejections across all 34 selected rows**, and all six
+Slice 8 rows project as `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`, matching the locked local CLI results below. Run
+[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at
+`85d092e` is the historical projection-gap record; run #48567233394 at
+`c5c51ba` is historical pre-review evidence. The original 14/20 baseline is
+attributed to [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`. PR-tier only is confirmed; nightly and release remain open.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted projection at `#48644979423` / `85d092e` | Current local CLI outcome after review fixes |
+Run #48652766223 confirms the producer-outcome projection fix at code head
+`1821236`. The stricter inventory and publication-revalidation changes in this
+round are newer than that evidence head; hosted confirmation of those changes
+remains pending. This documentation commit becomes the PR head; CI on this
+docs-only head is documentation confirmation, not a new evidence run.
+
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48652766223` / `1821236` | Current local CLI outcome after round 2 |
 | --- | --- | --- | --- | --- |
-| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable; no candidate. |
-| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644; closed-entry inventory unavailable; no candidate. |
-| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292; closed-entry inventory unavailable; no candidate. |
-| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656; closed-entry inventory unavailable and slot fails RELRO; no candidate. |
-| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`; closed-entry inventory unavailable; no candidate. |
-| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `Unknown` / `ProducerOutcomeUnavailable`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`; closed-entry inventory unavailable; no candidate. |
+| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
+| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
+| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | Same classification and offset; no candidate. |
+| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656. | Same classification and offset; no candidate; slot also fails RELRO. |
+| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`. | Same classification and offset; no candidate. |
+| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`. | Same classification and offset; no candidate. |
 
-Locked local CLI producer reports carry the precise selected-function
-`IndirectTargetUnresolved` diagnostic; the uploaded hosted artifact retains only
-the normalized product report and the resulting `Unknown` projection. The
-runner accepted the older BLR register-state message form but did not recognize
-this exact closed-entry message, so the projection failed before the checker.
-The fix requires the unique function-level error to match the top-level failed
-`SemanticPlan` diagnostic, requires unpublished output, and emits a fixed safe
-summary with the original offset. The independent checker remains unchanged and
-validates the sanitized producer-outcome shape; ambiguous, malformed, unsafe,
-or unbound producer reports remain `Unknown`.
+Run #48644979423 historically projected these rows as `Unknown` because its
+normalizer did not recognize the exact closed-entry diagnostic. The projection
+fix accepts only the unique matching function-level error and top-level failed
+`SemanticPlan` record with unpublished output, and emits a fixed safe summary
+with the original offset. Run #48652766223 confirms the fix at code head
+`1821236`; the independent checker remains unchanged, and ambiguous, malformed,
+unsafe, or unbound reports remain `Unknown`.
 
 The review fixes require PT_GNU_RELRO coverage before a RELATIVE slot can be
 treated as immutable; discard address provenance after W-register arithmetic;
-invalidate X19–X29 across Go or unknown-ABI calls; require source-digest-bound
-closed-entry evidence covering incoming direct-control-flow and
-exception/unwind transfers; and enforce ARM64 Go pclntab quantum 4 plus aligned
-text, entries, and ranges. Symbol/FDE and relocation evidence alone cannot
-establish an exhaustive closed-entry inventory, so all six fresh CLI runs fail
-closed before candidate publication. The separate HostContext profile inventory
-path scans bounded executable sections and accepts only a source whose direct
-entries and unwind landing-pad transfers can be exhaustively checked; the
-entry symbol or FDE alone never satisfies the gate. The Git slot
-`0x3a13f0` is outside the RELRO range as a separate reason its old owner proof
-is no longer accepted. These are unresolved blockers, not impossibility
-findings or validated positives. `child.general-ownership` remains open. The
-HostContext-specific bounded scan does not enumerate jump-table owners or
-change those six row outcomes.
+invalidate X19–X29 across Go or unknown-ABI calls; and enforce ARM64 Go pclntab
+quantum 4 plus aligned text, entries, and ranges. The HostContext production
+inventory now scans every file-backed word in each `PF_X PT_LOAD`, independent
+of section flags. It rejects external direct transfers into any selected byte,
+recursive selected direct calls, fallthrough into the selected entry, selected
+non-call or external unbounded computed transfers, non-link-register `RET`,
+`SVC`, and IRELATIVE/IFUNC resolver entries in the selected extent. Unwind
+metadata with personality/LSDA landing-pad routes is rejected. Rehydration
+rederives this source-bound inventory for every selected BLR before Native
+Image publication. Exact symbol/FDE and relocation evidence alone still does
+not establish inventory for these six locked ELFs, so they fail closed; Git's
+slot `0x3a13f0` also fails the separate RELRO requirement. These are unresolved
+blockers, not impossibility findings or validated positives.
+`child.general-ownership` remains open. The HostContext inventory does not
+enumerate jump-table owners or change those six row outcomes.
 
-The Release test assembly built with zero warnings/errors and the direct
-focused-method harness passed 34/34 invocations, including RELRO, W arithmetic,
-Go-call clobber, closed-entry, and malformed-pclntab regressions. The normal
-filtered VSTest run timed out after 90 seconds without returning test results
-and is not counted as a pass. Freshly downloaded archives and extracted ELF
-members matched all six locked SHA-256 values; the Release CLI was rebuilt with
-zero warnings/errors and all six exact selectors exited 4 with no candidate
-file published. No Slice 8 row is a validated positive under the stricter
-local proof.
+For this round, the managed test assembly and Release CLI built with zero
+warnings/errors; the direct focused-method harness passed 23/23 inventory and
+production-default rehydration methods. The architecture-boundary self-test and
+AArch64 encoding checks passed. The cross-built CFI fixture has distinct R, RX,
+and R loads. The six fresh archive and extracted-member digests matched the
+policy; all six Release CLI runs exited 4 with no candidate and the precise
+`IndirectTargetUnresolved` outcomes in the table. These x86_64 replays do not
+execute AArch64 target behavior. The 14/20 hosted result remains the artifact
+at code/evidence head `1821236`; round-2 code changes await a fresh hosted
+matrix run. No Slice 8 row is a validated positive under the stricter local
+proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
 [#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)
