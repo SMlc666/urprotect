@@ -209,8 +209,9 @@ public sealed class HostContextClosedEntryReviewRegressionTests
      * - ReadModifyWrite includes SWP scalar widths; the generated Load|Store
      *   families (exclusive LDXR/LDXP, LSE LDADD/LDCLR/LDEOR/LDSET/LD{S,U}MAX/
      *   MIN, floating STBF/STF/LDF atomics, and RCW*); and D128 pair forms:
-     *   RCWCASP/RCWSCASP, LDCLRP, LDSETP, SWPP, RCWCLRP, RCWSWPP, RCWSETP,
-     *   each with relaxed/acquire/release/acqrel encodings where generated.
+     *   RCWCASP/RCWSCASP, LDCLRP, LDSETP, RCWCLRP, RCWSWPP, RCWSETP, each
+     *   with relaxed/acquire/release/acqrel encodings where generated. The
+     *   generated SWPP form is Unclassified and therefore clears all slots.
      *   The pair forms likewise cannot trust one projected AccessSize.
      * - Generated SIMD structure/list stores ST1-ST4 (including indexed and
      *   post-index forms) and multi-range CPY* store forms do not belong to the
