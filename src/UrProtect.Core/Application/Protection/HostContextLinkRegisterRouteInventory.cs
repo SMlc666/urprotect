@@ -272,12 +272,27 @@ internal static class HostContextLinkRegisterRouteInventory
             .Select(operand => operand.Memory!)
             .Take(2)
             .ToArray();
-        if (memoryRows.Length != 1 || !TryGetMemoryBaseStackOffset(memoryRows[0], state, out var baseOffset))
+        if (memoryRows.Length != 1)
         {
+            if (isStore)
+            {
+                state.StackSlots.Clear();
+            }
+
             return false;
         }
 
         var memory = memoryRows[0];
+        if (!TryGetMemoryBaseStackOffset(memory, state, out var baseOffset))
+        {
+            if (isStore)
+            {
+                // An untracked base or indexed address may alias any saved frame slot.
+                state.StackSlots.Clear();
+            }
+
+            return false;
+        }
 
         var pair = instruction.Operands
             .Where(operand => operand.Kind == Aarch64OperandKind.RegisterPair)
@@ -298,24 +313,35 @@ internal static class HostContextLinkRegisterRouteInventory
         if (pair.Length > 0)
         {
             var linkIndex = Array.FindIndex(pair, IsLinkRegister);
-            if (linkIndex < 0)
-            {
-                UpdateStackPointer(memory, state, baseOffset);
-                return true;
-            }
-
             var elementSize = pair[0].Width / 8;
             if (elementSize <= 0
                 || pair.Any(register => register.Width / 8 != elementSize)
                 || memory.AccessSize != elementSize
                 || !TryGetStackMemoryAddress(memory, baseOffset, out var memoryAddress))
             {
+                if (isStore)
+                {
+                    state.StackSlots.Clear();
+                }
+
                 return false;
             }
 
-            var slot = memoryAddress + checked((long)linkIndex * elementSize);
+            if (linkIndex < 0)
+            {
+                if (isStore)
+                {
+                    InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length));
+                }
+
+                UpdateStackPointer(memory, state, baseOffset);
+                return true;
+            }
+
+            var slot = checked(memoryAddress + checked((long)linkIndex * elementSize));
             if (isStore)
             {
+                InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length));
                 state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
@@ -343,6 +369,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
             if (isStore)
             {
+                InvalidateStackSlots(state, slot, sizeof(ulong));
                 state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
@@ -360,8 +387,39 @@ internal static class HostContextLinkRegisterRouteInventory
             return true;
         }
 
+        if (isStore)
+        {
+            if (TryGetStackMemoryAddress(memory, baseOffset, out var storeAddress))
+            {
+                InvalidateStackSlots(state, storeAddress, memory.AccessSize);
+            }
+            else
+            {
+                state.StackSlots.Clear();
+            }
+        }
+
         UpdateStackPointer(memory, state, baseOffset);
         return true;
+    }
+
+    private static void InvalidateStackSlots(RouteState state, long storeAddress, int accessSize)
+    {
+        if (accessSize <= 0 || storeAddress > long.MaxValue - accessSize)
+        {
+            state.StackSlots.Clear();
+            return;
+        }
+
+        var storeEnd = storeAddress + accessSize;
+        foreach (var slot in state.StackSlots.Keys.ToArray())
+        {
+            if (slot > long.MaxValue - sizeof(ulong)
+                || storeAddress < slot + sizeof(ulong) && slot < storeEnd)
+            {
+                state.StackSlots.Remove(slot);
+            }
+        }
     }
 
     private static void UpdateStackPointer(Aarch64MemoryReference memory, RouteState state, long baseOffset)

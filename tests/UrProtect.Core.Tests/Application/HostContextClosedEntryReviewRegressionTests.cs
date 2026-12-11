@@ -97,6 +97,75 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.Null(failure);
     }
 
+    [Theory]
+    [InlineData(0x390023E0u)] // STRB W0, [SP, #8].
+    [InlineData(0x790013E0u)] // STRH W0, [SP, #8].
+    [InlineData(0xB9000BE0u)] // STR W0, [SP, #8].
+    [InlineData(0xF90007E0u)] // STR X0, [SP, #8].
+    [Trait("Category", "Protect")]
+    public void OverlappingStackStoreWidthInvalidatesSavedX30(uint storeEncoding)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 6);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        var storeAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var selectedAddress = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            storeAddress - sizeof(uint),
+            selected.Value,
+            DestinationRegister: 0));
+        Assert.True(selectedAddress.IsSuccess, selectedAddress.Diagnostic);
+
+        words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^5] = selectedAddress.Encoding; // ADR X0, selected entry.
+        words[^4] = storeEncoding; // Partial/full overwrite of the saved X30 at [SP, #8].
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void OverlappingStoreThroughStackAliasInvalidatesSavedX30()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 7);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        var addressInstruction = selected.Value + checked((ulong)((instructionCount - 6) * sizeof(uint)));
+        var selectedAddress = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            addressInstruction,
+            selected.Value,
+            DestinationRegister: 0));
+        Assert.True(selectedAddress.IsSuccess, selectedAddress.Diagnostic);
+
+        words[^7] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^6] = selectedAddress.Encoding; // ADR X0, selected entry.
+        words[^5] = 0x910003E9u; // ADD X9, SP, #0; preserve an alias to the adjusted stack base.
+        words[^4] = 0xF9000520u; // STR X0, [X9, #8] overwrites the saved X30 slot.
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8] reads the overwritten slot.
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void SelectedFunctionCannotReturnWithItsInFunctionCallContinuationInX30()
