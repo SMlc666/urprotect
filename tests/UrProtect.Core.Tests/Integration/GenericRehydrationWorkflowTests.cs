@@ -254,6 +254,107 @@ public sealed class GenericRehydrationTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsTamperedHostContextCallbackBindingAndProjection()
+    {
+        var source = HostContextFixtureWithWritableTlsOwner();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var entry = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer().Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                sourceHash,
+                requestHash));
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+
+        var decodedImage = ProtectedImageCodec.Decode(
+            producer.ArtifactBytes!,
+            sourceHash,
+            producer.Role!.RequestSha256);
+        Assert.True(decodedImage.IsSuccess, string.Join(Environment.NewLine, decodedImage.Diagnostics));
+        var snapshotOperation = Assert.Single(
+            decodedImage.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(decodedSnapshot.IsSuccess, string.Join(Environment.NewLine, decodedSnapshot.Diagnostics));
+        var snapshot = decodedSnapshot.Snapshot!;
+        var claim = Assert.Single(snapshot.Extensions.OfType<SemanticIndirectTargetExtension>(), extension =>
+            extension.Target.RuntimeBinding?.StartsWith("aarch64:host-context:", StringComparison.Ordinal) == true);
+        var forgedTarget = SemanticTarget.RuntimeResolved("aarch64:host-context:emit-diagnostic:v1");
+        var forgedClaim = new SemanticIndirectTargetExtension(
+            claim.SourceInstruction,
+            claim.SourceAddress,
+            forgedTarget,
+            claim.Diagnostic);
+        var forgedInstructions = snapshot.Plan.Instructions.Select(instruction =>
+            instruction.SourceVirtualAddress != claim.SourceAddress
+                ? instruction
+                : new SemanticInstruction(
+                    instruction.SourceVirtualAddress,
+                    instruction.SourceFileOffset,
+                    instruction.Encoding,
+                    instruction.Mnemonic,
+                    instruction.SourceRange,
+                    instruction.Operands,
+                    instruction.RegisterEffects,
+                    instruction.FlagEffects,
+                    instruction.ControlFlow,
+                    forgedTarget,
+                    instruction.PcRelativeExpression,
+                    instruction.LiteralReference,
+                    instruction.Relocations,
+                    instruction.References.Select(reference => reference.Kind == SemanticReferenceKind.ControlFlowTarget
+                        ? reference with { Target = forgedTarget }
+                        : reference),
+                    instruction.OpaquePreservation)).ToArray();
+        var forgedSnapshot = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            snapshot.AddressMap,
+            forgedInstructions,
+            snapshot.Plan.Fixups,
+            snapshot.Extensions.Select(extension => ReferenceEquals(extension, claim) ? forgedClaim : extension),
+            snapshot.Plan.Diagnostics));
+        Assert.True(forgedSnapshot.IsSuccess, string.Join(Environment.NewLine, forgedSnapshot.Diagnostics));
+        var forgedOperations = decodedImage.Image.Operations.Select(operation =>
+            operation is ProtectedImageSemanticPlanSnapshot
+                ? new ProtectedImageSemanticPlanSnapshot(forgedSnapshot.Snapshot!)
+                : operation).ToArray();
+        var forgedArtifact = ProtectedImageCodec.Encode(decodedImage.Image with { Operations = forgedOperations });
+        Assert.True(forgedArtifact.IsSuccess, string.Join(Environment.NewLine, forgedArtifact.Diagnostics));
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            source,
+            forgedArtifact.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceHash,
+                producer.Role.RequestSha256,
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                HostContextContract.EntrySymbol));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("HostContext callback", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void OperationStreamMaterializesDeterministicDistinctAndReparsedNativeImage()
     {
         var source = CreateSourceWithProgramHeaderSlot();
@@ -675,6 +776,16 @@ public sealed class GenericRehydrationTests
         Assert.Null(result.NativeImage);
         Assert.Equal(RehydrationRecord.FailedStatus, result.Record.Status);
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == expectedCode);
+    }
+
+    private static byte[] HostContextFixtureWithWritableTlsOwner()
+    {
+        var source = ElfFixture.HostContextJoinCallbackIntactPie();
+        var firstLoadFlagsOffset = ElfFixture.FirstProgramHeaderOffset + ElfProgramHeaderOffsets.Flags;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(firstLoadFlagsOffset),
+            ElfConstants.PfR | ElfConstants.PfW);
+        return source;
     }
 
     private static byte[] CreateSourceWithProgramHeaderSlot()

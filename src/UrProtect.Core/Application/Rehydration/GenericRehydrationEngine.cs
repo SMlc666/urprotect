@@ -256,7 +256,9 @@ public static class GenericRehydrationEngine
                 sourceFile,
                 document,
                 diagnostics,
-                options.IndirectCallOwnerEvidenceProviderFactory);
+                options.IndirectCallOwnerEvidenceProviderFactory,
+                options.ExpectedProfile,
+                options.ExpectedEntrySymbol);
             if (semanticSnapshot is not null && !diagnostics.HasErrors)
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
@@ -383,7 +385,9 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         DiagnosticBag diagnostics,
-        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory)
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory,
+        ProtectedImageProfile expectedProfile,
+        string? expectedEntrySymbol)
     {
         var regions = document.Operations.OfType<ProtectedImageEmitRegion>().ToArray();
         var selectedTlsRelocations = source.TlsMetadata.StaticRelocations
@@ -441,6 +445,13 @@ public static class GenericRehydrationEngine
                 decoded.Snapshot,
                 indirectCallFunctionOwnerEvidenceProvider,
                 diagnostics)
+            || !HostContextCallbackOwnerValidator.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                expectedProfile,
+                expectedEntrySymbol,
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
