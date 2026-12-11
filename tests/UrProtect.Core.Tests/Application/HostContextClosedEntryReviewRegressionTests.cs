@@ -97,6 +97,35 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.Null(failure);
     }
 
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void NonOverlappingStackStorePreservesSavedX30()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 5);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^5] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^4] = 0xF9000BE0u; // STR X0, [SP, #16] does not overlap saved X30 at [SP, #8].
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var currentSelected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        var inventory = HostContextClosedEntryInventory.TryCreate(parsed.File, currentSelected, out var failure);
+        Assert.NotNull(inventory);
+        Assert.Null(failure);
+    }
+
     [Theory]
     [InlineData(0x390023E0u)] // STRB W0, [SP, #8].
     [InlineData(0x790013E0u)] // STRH W0, [SP, #8].
@@ -163,6 +192,50 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 words[index]);
         }
 
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnknownAbiCallCannotPreserveCalleeSavedRegisterProvenance()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        Assert.True(selected.Size >= 5 * sizeof(uint));
+
+        var encoder = new Aarch64InstructionEncoder();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var producerAddress = selected.Value + checked((ulong)((instructionCount - 5) * sizeof(uint)));
+        var externalCallee = selected.Value + selected.Size + 0x1000;
+        var page = externalCallee & ~0xFFFUL;
+        var adrp = encoder.TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            producerAddress,
+            page,
+            DestinationRegister: 19));
+        var callAddress = producerAddress + (2 * sizeof(uint));
+        var call = encoder.TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        var selectedWords = Enumerable.Repeat(0xD503201Fu, checked((int)(selected.Size / sizeof(uint)))).ToArray();
+        Assert.True(adrp.IsSuccess, adrp.Diagnostic);
+        selectedWords[^5] = adrp.Encoding;
+        var lowOffset = checked((uint)(externalCallee & 0xFFFUL));
+        selectedWords[^4] = 0x91000000u | (lowOffset << 10) | (19u << 5) | 19u;
+        selectedWords[^3] = call.Encoding;
+        selectedWords[^2] = 0x9100027Eu; // ADD X30, X19, #0.
+        selectedWords[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < selectedWords.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                selectedWords[index]);
+        }
+
+        // The external call may use Go ABIInternal or another unknown ABI and
+        // overwrite X19 with the selected entry before the caller returns via it.
         AssertInventoryRejects(source, selected);
     }
 

@@ -264,11 +264,10 @@ internal static class HostContextLinkRegisterRouteInventory
             return false;
         }
 
-        var accessDirection = isLoad ? Aarch64OperandDirection.Input : Aarch64OperandDirection.Output;
         var memoryRows = instruction.Operands
             .Where(operand => operand.Kind == Aarch64OperandKind.Memory
                 && operand.Memory is not null
-                && operand.Direction == accessDirection)
+                && !operand.IsImplicit)
             .Select(operand => operand.Memory!)
             .Take(2)
             .ToArray();
