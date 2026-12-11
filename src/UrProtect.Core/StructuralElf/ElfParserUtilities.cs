@@ -6,6 +6,44 @@ namespace UrProtect.Core.StructuralElf;
 
 internal static class ElfParserUtilities
 {
+    internal static bool TryFindDefinedLoaderVisibleDynamicSymbol(
+        ElfFile file,
+        string symbolName,
+        out bool found)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        found = false;
+        if (string.IsNullOrEmpty(symbolName))
+        {
+            return false;
+        }
+
+        foreach (var symbol in file.DynamicSymbols)
+        {
+            var binding = (byte)(symbol.Info >> 4);
+            var visibility = (byte)(symbol.Other & 0x03);
+            if (symbol.SectionIndex == 0
+                || binding is not (1 or 2 or 10) // GLOBAL, WEAK, or GNU_UNIQUE.
+                || visibility is not (0 or 3)) // DEFAULT or PROTECTED.
+            {
+                continue;
+            }
+
+            if (!TryReadString(file.DynamicMetadata.StringTable, symbol.Name, out var definedName))
+            {
+                return false;
+            }
+
+            if (string.Equals(definedName, symbolName, StringComparison.Ordinal))
+            {
+                found = true;
+                return true;
+            }
+        }
+
+        return true;
+    }
+
     internal static bool TryResolveVirtualRange(
         BoundedReader reader,
         LoadMap loadMap,

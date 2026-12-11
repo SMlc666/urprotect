@@ -2214,6 +2214,18 @@ internal static class Aarch64IndirectCallProofAnalyzer
             return false;
         }
 
+        if (!ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(file, name, out var hasDefinedNameCollision))
+        {
+            failure = "The image's loader-visible dynamic symbol names cannot be completely validated for the imported GLOB_DAT name.";
+            return false;
+        }
+
+        if (hasDefinedNameCollision)
+        {
+            failure = "The GLOB_DAT import has a same-name defined loader-visible dynamic symbol in this image and may resolve back to an in-image entry.";
+            return false;
+        }
+
         if (file.SymbolVersions.VersionIndices.Count > relocation.SymbolIndex)
         {
             var versionIndex = file.SymbolVersions.VersionIndices[checked((int)relocation.SymbolIndex)];

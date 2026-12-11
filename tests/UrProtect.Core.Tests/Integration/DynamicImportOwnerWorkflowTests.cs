@@ -366,6 +366,68 @@ public sealed class DynamicImportOwnerWorkflowTests
             && diagnostic.Message.Contains("DT_VERNEED", StringComparison.Ordinal));
     }
 
+    [Fact]
+    [Trait("Category", "Protection")]
+    public void SameNameDefinedDynamicExportCannotBeProvenAsImportOwner()
+    {
+        var source = RebindUndefinedImportNameToEntryExport(
+            File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath)));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
+            symbol.IsDynamic && string.Equals(symbol.Name, HostContextContract.EntrySymbol, StringComparison.Ordinal));
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, function.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                Sha256(source),
+                requestHash));
+
+        Assert.False(emitted.IsSuccess);
+        Assert.Contains(emitted.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("same-name", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void SourceRevalidationRejectsSameNameDefinedDynamicExport()
+    {
+        var scenario = CreateScenario();
+        var image = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decoded = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+
+        var changedSource = RebindUndefinedImportNameToEntryExport(scenario.Source);
+        var parsed = ElfParser.Parse(changedSource);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var diagnostics = new DiagnosticBag();
+        var valid = SemanticDynamicImportCallContract.ValidateSourceElf(
+            parsed.File!,
+            decoded.Snapshot!,
+            diagnostics);
+
+        Assert.False(valid);
+        Assert.Contains(diagnostics, diagnostic =>
+            diagnostic.Message.Contains("same-name", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Theory]
     [InlineData("call")]
     [InlineData("got")]
@@ -657,6 +719,37 @@ public sealed class DynamicImportOwnerWorkflowTests
         }
 
         return hash;
+    }
+
+    private static byte[] RebindUndefinedImportNameToEntryExport(byte[] source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)), row =>
+            row.symbol.SectionIndex != 0
+            && string.Equals(
+                ReadDynamicSymbolName(file, row.symbol),
+                HostContextContract.EntrySymbol,
+                StringComparison.Ordinal));
+        var import = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)), row =>
+            row.symbol.SectionIndex == 0
+            && string.Equals(ReadDynamicSymbolName(file, row.symbol), "getpid", StringComparison.Ordinal));
+        var dynsym = Assert.Single(file.SectionHeaders, section => section.Type == ElfConstants.ShtDynSym);
+        var offset = checked((int)dynsym.Offset + (import.index * ElfConstants.SymbolEntrySize64));
+        var bytes = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset), entry.symbol.Name);
+        return bytes;
+
+        static string ReadDynamicSymbolName(ElfFile elf, DynamicSymbol symbol)
+        {
+            Assert.True(ElfParserUtilities.TryReadString(
+                elf.DynamicMetadata.StringTable,
+                symbol.Name,
+                out var name));
+            return name;
+        }
     }
 
     private static Scenario CreateScenarioWithInterveningControlFlowEdge()
