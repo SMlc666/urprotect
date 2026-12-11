@@ -679,26 +679,26 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
 The current hosted PR-tier evidence of record is run
-[#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018),
-bound to code/evidence head `4e54397`. Its green, PR-clean artifact records
+[#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
+bound to code/evidence head `986bec0`. Its green, PR-clean artifact records
 **14 validated positives / 20 rejections across all 34 selected rows**. All
 six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`,
-with no candidate; locked local CLI results after the current re-review fixes are
-listed below. The original 14/20 baseline remains attributed to
+with no candidate and matching the local outcomes; locked local CLI results
+are listed below. The original 14/20 baseline remains attributed to
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. Run #48868451575 at `b0bd7db`, #48855581996 at `6c760e5`,
+at `a424d30`. Run #48880649018 at `4e54397`, #48868451575 at `b0bd7db`,
+#48855581996 at `6c760e5`,
 #48816010838 at `0268b8b`,
 #48784099591 at `1c0d14d`, #48742594466 at `ee66049`,
 #48691042833 at `66331ea`, #48652766223 at
 `1821236`, #48644979423 at `85d092e`, and #48567233394 at `c5c51ba` are
 historical hosted records. This is PR-tier evidence only; nightly and release
 remain open. Run #48880649018 confirms duplicate-destination fix `28cc428`.
-The confirmation re-review 9 code fix in `de2561b` postdates code/evidence head
-`4e54397`; a fresh hosted matrix run must confirm it. The docs-only commit
-following that code checkpoint becomes the PR head, and its CI is
-documentation confirmation rather than new behavior evidence.
+Run #48896046842 confirms the confirmation re-review 9 code fix `de2561b` at
+code/evidence head `986bec0`. This documentation commit becomes the PR head;
+its CI is documentation confirmation and does not re-verify the matrix.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48880649018` / `4e54397` | Current local CLI outcome after confirmation re-review 9 fixes |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48896046842` / `986bec0` | Current local CLI outcome after confirmation re-review 9 fixes |
 | --- | --- | --- | --- | --- |
 | `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
 | `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
@@ -781,11 +781,9 @@ Release CLI rows exit 4 without a candidate and retain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the offsets in the
 table; the diagnostic says symbol/FDE and relocation evidence do not
 establish the source-digest-bound closed-entry inventory. These x86_64 replays
-do not execute AArch64 target behavior. Run #48880649018 is the current hosted
-record for code/evidence head `4e54397` and confirms duplicate-destination fix
-`28cc428`. The re-review 9 code fix `de2561b` postdates that run and needs a
-fresh hosted matrix run. The docs-only commit following that code checkpoint
-becomes the PR head, and its CI does not provide new behavior evidence.
+do not execute AArch64 target behavior. Run #48896046842 is the current hosted
+record for code/evidence head `986bec0` and confirms re-review 9 code fix
+`de2561b`.
 No Slice 8 row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run

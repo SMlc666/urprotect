@@ -411,7 +411,7 @@ No group currently has evidence proving, or supporting a claim of, fundamental t
 
    **PR #57 retained-child follow-up.** Hosted run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534), code/evidence head `e07d7ec`, records htop and mpv baselines exiting 0 while each transformed target terminates with signal 11. Their sanitized records also show different baseline and target stdout digests. The child runner attempted to convert a null target exit status to an integer and stopped before writing the behavior comparison, behavioral oracle, or benchmark; the independent checker separately rejected the explicit signal outcome as malformed. The code now retains schema-2 exit-or-signal comparisons and checks them against the baseline, handoff, target-loader, and stream-digest records. Reconstructing those records from the hosted artifact's retained statuses and digests makes the child checker pass with `firstFailureStage=behavioral-oracle`; this forensic replay is not a rewrite of that historical artifact. The later exact-head hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, passed and retains the signal-aware records. It records htop and mpv rejected at `baseline-target-behavior` (baseline exit 0, target signal 11), less as `PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548, nodejs as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912, and php as `Unknown` / `ProducerOutcomeUnavailable`. Across the selected functions, totals remain four validated positives and 30 terminal rejections. This is PR-tier evidence only; nightly and release remain open, and the Bionic lock remains unqualified.
 5. **Local CFG investigation and producer support completed; hosted acceptance remains open.** The four current bounded-CFG no-return rows and gdb's direct-call-successor row were replayed through the CLI using the run #47830336270 locked members. Exact symbol/FDE and import evidence showed closed non-return paths, not dropped CFG edges. The CLI now accepts only bounded recursive proofs with exact function/FDE ownership or exact versioned PLT ownership. See the Elimination Slice 5 bounded-CFG follow-up below for per-row outcomes. These local candidate results do not update hosted classifications or count as validated positives.
-6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. Hosted run [#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570) at `853eefb`, #48487358297 at `c8ae262`, and #48493967394 at `d4da65e` confirm the subsequent exit-aware proof fixes. Run #48567233394 at code/evidence head `c5c51ba` is historical pre-review Slice 8 evidence. Run [#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at code/evidence head `85d092e` is the historical projection-gap record. Hosted run [#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223), code/evidence head `1821236`, is the prior green 14/20 confirmation. At that point, the latest hosted confirmation for code at `66331ea` was run [#48691042833](https://github.com/SMlc666/urprotect/actions/runs/48691042833), also green at 14/20 with all six Slice 8 outcomes projected as `CandidateNeedsValidation` / `IndirectTargetUnresolved`; the original totals baseline remains attributed to #48424666886 at `a424d30`. At that checkpoint, round-3 fixes after `66331ea` needed a fresh hosted matrix run. Exact row outcomes and attribution are recorded below. No selector change was made.
+6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. Hosted run [#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570) at `853eefb`, #48487358297 at `c8ae262`, and #48493967394 at `d4da65e` confirm the subsequent exit-aware proof fixes. Run #48567233394 at code/evidence head `c5c51ba` is historical pre-review Slice 8 evidence. Run [#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at code/evidence head `85d092e` is the historical projection-gap record. Hosted run [#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223), code/evidence head `1821236`, is the prior green 14/20 confirmation. At that point, the latest hosted confirmation for code at `66331ea` was run [#48691042833](https://github.com/SMlc666/urprotect/actions/runs/48691042833), also green at 14/20 with all six Slice 8 outcomes projected as `CandidateNeedsValidation` / `IndirectTargetUnresolved`; the original totals baseline remains attributed to #48424666886 at `a424d30`. At that checkpoint, round-3 fixes after `66331ea` needed a fresh hosted matrix run; later hosted records below, including run #48896046842 at code/evidence head `986bec0`, supersede that pending status. Exact row outcomes and attribution are recorded below. No selector change was made.
 
 **Elimination Slice 5 bounded-CFG follow-up (local CLI evidence):** the active selectors in hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, are `ffmpeg` `dynsym:371` (`main`), `perl` `dynsym:289` (`main`), `traceroute` `dynsym:82` (`error`), `zip` `dynsym:112` (`error`), and `gdb` `dynsym:868` (`xrealloc`). Their previous hosted classifications are the four “no return instruction in its bounded CFG” reports and the one “direct call does not have one in-function fallthrough successor” report. The exact locked archive and member hashes matched the retained records before local CLI replay.
 
@@ -534,8 +534,9 @@ at `a424d30`.
 Run #48652766223 confirmed the producer-outcome projection at code head
 `1821236`. At the time, later inventory and publication-boundary changes still
 awaited hosted confirmation; run #48691042833 below superseded that status for
-code through `66331ea`. This remains PR-tier evidence only; nightly and release
-remain open.
+code through `66331ea`. The later run #48896046842 at `986bec0`, recorded in
+the current Slice 8 status below, supersedes the remaining pending status. This
+remains PR-tier evidence only; nightly and release remain open.
 
 The locked local CLI producer reports carry the diagnostic in the selected-
 function result. The runner normalizer recognized only the older BLR register-
@@ -672,9 +673,11 @@ and errors, the direct focused regression harness passed 23/23 methods at that c
 architecture-boundary self-test passes, the AArch64 encoding checks pass 3/3,
 and the cross-built CFI fixture shows separate R, RX, and R loads. The host is
 x86_64, so native AArch64 behavior was not run locally. Run #48691042833 at code
-head `66331ea` supersedes #48652766223 as the hosted confirmation for round 2;
-the round-3 changes after `66331ea` require a fresh hosted matrix run. Nightly
-and release remain open.
+head `66331ea` supersedes #48652766223 as the hosted confirmation for round 2.
+At that historical checkpoint, the round-3 changes after `66331ea` still
+needed a fresh hosted matrix run; the later run #48896046842 at code/evidence
+head `986bec0`, recorded below, supersedes that pending status. Nightly and
+release remain open.
 
 **PR #61 workflow regression follow-up (historical failure and correction record).**
 Run [#48600158950](https://github.com/SMlc666/urprotect/actions/runs/48600158950)
@@ -850,7 +853,7 @@ The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.j
 
 ## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
 
-**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; it was superseded by run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397`, which confirmed duplicate-destination correction `28cc428`. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. Confirmation re-review 9 code fix `de2561b` postdates `4e54397` and requires a fresh hosted matrix run; this documentation checkpoint is not new behavior evidence.
+**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation is run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0`; it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
 
 The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
 
@@ -934,21 +937,19 @@ seven review regression cases were red before the fix; RMW pair forms and the
 scalar writeback load were already fail-closed.
 
 The current hosted PR-tier record is run
-[#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018),
-green and PR-clean at code/evidence head `4e54397`. It records 14 validated
-positives / 20 rejections across 34 selected rows and confirms the preceding
-duplicate-destination fix `28cc428`. The six Slice 8 rows remain
+[#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
+green and PR-clean at code/evidence head `986bec0`. It records 14 validated
+positives / 20 rejections across 34 selected rows and confirms re-review 9
+code fix `de2561b`. The six Slice 8 rows remain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` with no candidate:
 aria2 dynsym:27 at 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at
 262,292; git dynsym:262 at 2,599,656; caddy dynsym:140 at 0x4714f8; and
 git-lfs dynsym:83 at 0x4684a8. The 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code/evidence head `a424d30`; run #48855581996 at `6c760e5` is historical.
-Run #48868451575 at `b0bd7db` is a historical hosted record. Confirmation
-re-review 9 fix `de2561b` postdates the current hosted evidence, so a fresh
-hosted matrix run must confirm it. Nightly and release remain open. The
-docs-only commit following that code checkpoint becomes the PR head; its CI is
-documentation confirmation rather than new behavior evidence.
+at code/evidence head `a424d30`; run #48880649018 at `4e54397`, #48868451575
+at `b0bd7db`, and #48855581996 at `6c760e5` are historical hosted records.
+Nightly and release remain open. This docs-only commit becomes the PR head;
+its CI confirms documentation only and does not re-verify the matrix.
 
 Local verification after `28cc428`: the Release test-project build completed
 with zero warnings/errors, and the direct-invocation focused harness passed
@@ -985,17 +986,18 @@ post-call load recover a stack spill and reach an external return; it now
 rejects. The other three regressions were also red before their corresponding
 restore/writeback fixes.
 
-The current hosted PR-tier record remains run
-[#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018),
-green and PR-clean at code/evidence head `4e54397`. It records 14 validated
+The current hosted PR-tier record is run
+[#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
+green and PR-clean at code/evidence head `986bec0`. It records 14 validated
 positives / 20 rejections across 34 selected rows; all six Slice 8 rows remain
-`CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate.
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local
+outcomes, with no candidate.
 The original 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. The code fix in `de2561b` postdates the hosted artifact and needs
-a fresh hosted matrix run. Nightly and release remain open. The docs-only commit
-following `de2561b` becomes the PR head; its CI confirms documentation only,
-not the behavior change.
+at `a424d30`. Run #48880649018 at `4e54397` and #48868451575 at `b0bd7db` are
+historical hosted records. Nightly and release remain open. This docs-only
+commit becomes the PR head; its CI confirms documentation only and does not
+re-verify the matrix.
 
 Local verification: the Release CLI build passed with zero warnings/errors.
 A direct-invocation harness passed 10/10 focused checks, including the four
@@ -1026,4 +1028,4 @@ Hosted run [#48735300773](https://github.com/SMlc666/urprotect/actions/runs/4873
 
 The applicability scan had treated every decoded BLR as a possible HostContext callback. It now excludes only a BLR accepted by the same complete `IsValidatedTlsDescCall` source/snapshot check already used by the common publication gate. That validator binds the unique TLSDESC relocation and descriptor owner, validates the ordered static relocation markers, re-decodes and re-projects source instructions, and compares them with the retained snapshot. A changed or ambiguous BLR still enters callback revalidation and receives no general BLR exemption. Regression `HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr` pins the exact valid fixture and a source-mutated BLR X2 case; it failed with the prior unconditional BLR rule and passes with the narrow predicate.
 
-Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image; hosted confirmation for this fix remains pending a new CI run.
+Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` is the current confirmation; this documentation commit's CI verifies documentation and does not re-verify the matrix.
