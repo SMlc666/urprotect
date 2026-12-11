@@ -438,6 +438,7 @@ internal static class HostContextLinkRegisterRouteInventory
         var single = GetInputRegisters(instruction)
             .Where(register => IsLinkRegister(register) && register.Width == 64)
             .ToArray();
+        var dataOutputs = GetGeneralRegisterOutputLanes(instruction);
         if (pair.Length > 0)
         {
             var linkIndex = Array.FindIndex(pair, IsLinkRegisterIndex);
@@ -506,8 +507,9 @@ internal static class HostContextLinkRegisterRouteInventory
 
         if (memory.AccessSize == sizeof(ulong)
             && (isStore && single.Length == 1
-                || isLoad && GetWrittenRegisters(instruction).Any(register =>
-                    IsLinkRegister(register) && register.Width == 64)))
+                || isLoad && dataOutputs.Length == 1
+                    && IsLinkRegister(dataOutputs[0])
+                    && dataOutputs[0].Width == 64))
         {
             if (!TryGetStackMemoryAddress(memory, baseOffset, out var slot))
             {
@@ -582,7 +584,11 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         UpdateStackPointer(memory, state, baseOffset);
-        return true;
+        // Only the store path above has conservatively consumed this memory
+        // operation. An unmodeled load must fall through to Transfer's normal
+        // destination invalidation; otherwise a multi-output load such as
+        // LDPSW X30, X30 could retain the prior X30 value.
+        return isStore;
     }
 
     private static void InvalidateStackSlots(
@@ -1223,6 +1229,17 @@ internal static class HostContextLinkRegisterRouteInventory
         Aarch64OperandDirection direction) => instruction.Operands
         .Where(operand => (operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
             && operand.Direction == direction)
+        .SelectMany(operand => operand.Register is { } register
+            ? new[] { register }
+            : operand.Registers)
+        .Where(register => register.Class == Aarch64RegisterClass.General
+            && register.Role != Aarch64RegisterRole.StackPointer)
+        .ToArray();
+
+    private static Aarch64RegisterView[] GetGeneralRegisterOutputLanes(
+        Aarch64Instruction instruction) => instruction.Operands
+        .Where(operand => (operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
+            && operand.Direction is Aarch64OperandDirection.Output or Aarch64OperandDirection.InputOutput)
         .SelectMany(operand => operand.Register is { } register
             ? new[] { register }
             : operand.Registers)

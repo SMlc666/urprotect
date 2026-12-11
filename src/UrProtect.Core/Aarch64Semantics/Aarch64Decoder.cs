@@ -544,6 +544,16 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
             return false;
         }
 
+        if (!isStore
+            && (registers[0] == registers[1]
+                || reference.WritesBack && registers.Any(register => register == reference.Base)))
+        {
+            // Pair-load destinations must be distinct from one another and
+            // from a writeback base. A constrained-unpredictable duplicate
+            // destination cannot carry trusted per-lane register provenance.
+            return false;
+        }
+
         if (reference.WritesBack)
         {
             return memoryRows.Length == 2

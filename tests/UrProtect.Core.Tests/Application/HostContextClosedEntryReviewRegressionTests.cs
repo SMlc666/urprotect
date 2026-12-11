@@ -228,6 +228,92 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    /*
+     * Multi-destination GPR audit from the generated instruction table:
+     * LDP/LDNP are the only GPR pair forms that the route inventory models
+     * as ordinary loads with per-lane stack provenance. LDPSW has two GPR
+     * outputs but does not enter that transfer; the generic stack-base copy
+     * proof requires a single output. LDXP/LDAXP are RMW and clear saved
+     * facts. CASP/RCW pair updates are conditional/RMW and clear saved facts;
+     * MOPS and other multi-output forms have no address/stack provenance
+     * transfer here. Scalar load writeback forms expose multiple memory rows
+     * and remain Unclassified. Non-GPR outputs taint escaped stack-base state.
+     * The generated GPR pair load families that do use lane provenance must
+     * reject duplicate destinations and writeback-base overlap.
+     */
+    [Theory]
+    [InlineData(0xA9407BFEu, "LDP", Aarch64MemoryEffect.Unclassified)]
+    [InlineData(0xA8407BFEu, "LDNP", Aarch64MemoryEffect.Unclassified)]
+    [InlineData(0x69407BFEu, "LDPSW", Aarch64MemoryEffect.Read)]
+    [InlineData(0xC87F7BFEu, "LDXP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0xC87FFBFEu, "LDAXP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [Trait("Category", "Protect")]
+    public void DuplicatePairDestinationsCannotRetainTrustedRegisterProvenance(
+        uint loadEncoding,
+        string expectedMnemonic,
+        Aarch64MemoryEffect expectedMemoryEffect)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 3);
+        var decoder = new AsmStoneAdapter();
+        var loadAddress = selected.Value + checked((ulong)((instructionCount - 2) * sizeof(uint)));
+        var decoded = decoder.Decode(loadEncoding, loadAddress);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal(expectedMnemonic, decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(expectedMemoryEffect, decoded.Instruction.MemoryEffect);
+        var lanes = GetDataRegisterLanes(decoded.Instruction, Aarch64OperandDirection.Output);
+        Assert.Equal(2, lanes.Length);
+        Assert.Equal(30, lanes[0].Index);
+        Assert.Equal(30, lanes[1].Index);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^3] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: safe X30 is lane zero.
+        words[^2] = loadEncoding; // Duplicate X30 destinations have constrained UNKNOWN results.
+        words[^1] = 0xD65F03C0u; // RET X30 must not accept either stale lane's provenance.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Theory]
+    [InlineData(0xA8C177DEu, "LDP")] // LDP X30, X29, [X30], #16.
+    [InlineData(0xF84087DEu, "LDR")] // LDR X30, [X30], #8.
+    [Trait("Category", "Protect")]
+    public void WritebackLoadCannotAliasItsDataDestination(uint encoding, string expectedMnemonic)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 3);
+        var decoder = new AsmStoneAdapter();
+        var loadAddress = selected.Value + checked((ulong)((instructionCount - 2) * sizeof(uint)));
+        var decoded = decoder.Decode(encoding, loadAddress);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal(expectedMnemonic, decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Unclassified, decoded.Instruction.MemoryEffect);
+        Assert.Contains(decoded.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Memory
+            && operand.Memory is { WritesBack: true, Base.Index: 30 });
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^3] = 0xA9BF77FEu; // STP X30, X29, [SP, #-16]!: X30 begins as a safe external return.
+        words[^2] = encoding; // Writeback and a data result overlap X30.
+        words[^1] = 0xD65F03C0u; // RET X30 must not rely on either result.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void NonOverlappingStackStorePreservesSavedX30()
