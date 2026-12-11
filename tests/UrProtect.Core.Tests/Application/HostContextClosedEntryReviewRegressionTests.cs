@@ -195,6 +195,105 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    [Theory]
+    [InlineData(0xC8A07D21u, "CAS", Aarch64MemoryEffect.ConditionalWrite)]
+    [InlineData(0xF8200121u, "LDADD", Aarch64MemoryEffect.ReadModifyWrite)]
+    [InlineData(0xF8208121u, "SWP", Aarch64MemoryEffect.ReadModifyWrite)]
+    [Trait("Category", "Protect")]
+    public void AtomicMemoryWriteInvalidatesSavedX30AtTrackedStackAlias(
+        uint atomicEncoding,
+        string expectedMnemonic,
+        Aarch64MemoryEffect expectedMemoryEffect)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 6);
+        var decoder = new AsmStoneAdapter();
+        var atomic = decoder.Decode(atomicEncoding, selected.Value + ((ulong)(instructionCount - 4) * sizeof(uint)));
+        Assert.True(atomic.IsSuccess, atomic.Diagnostic);
+        Assert.Equal(expectedMnemonic, atomic.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(expectedMemoryEffect, atomic.Instruction.MemoryEffect);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^5] = 0x910023E9u; // ADD X9, SP, #8; alias the saved X30 slot.
+        words[^4] = atomicEncoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void CallMayOverwritePassedSavedX30SlotBeforeReload()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 6);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^5] = 0x910003E0u; // ADD X0, SP, #0; callee can adjust this escaped pointer to overwrite saved LR.
+        words[^4] = call.Encoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Theory]
+    [InlineData(0xB9400BFEu, "LDR")] // LDR W30, [SP, #8].
+    [InlineData(0x2940FBFDu, "LDP")] // LDP W29, W30, [SP, #4].
+    [Trait("Category", "Protect")]
+    public void NarrowStackReloadCannotRestoreSavedX30Provenance(uint reloadEncoding, string expectedMnemonic)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 5);
+        var decoder = new AsmStoneAdapter();
+        var reloadAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var reload = decoder.Decode(reloadEncoding, reloadAddress);
+        Assert.True(reload.IsSuccess, reload.Diagnostic);
+        Assert.Equal(expectedMnemonic, reload.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Contains(reload.Instruction.Operands, operand => operand.Memory?.AccessSize == sizeof(uint));
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^4] = 0xA9BF7BFDu; // Save the safe external X30 in a full-width stack slot.
+        words[^3] = reloadEncoding;
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void UnknownAbiCallCannotPreserveCalleeSavedRegisterProvenance()

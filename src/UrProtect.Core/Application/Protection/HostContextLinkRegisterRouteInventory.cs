@@ -227,6 +227,10 @@ internal static class HostContextLinkRegisterRouteInventory
             state.SetLinkRegister(
                 continuation,
                 IsInside(selectedFunction, continuation));
+            // Inspect escaped stack pointers before the call invalidates the
+            // caller's register provenance below.
+            InvalidateEscapedStackSlotsAtCall(state, stackSlotWork);
+
             // This image-wide route walk carries no call-effect contract for
             // arbitrary callees. In particular, Go ABIInternal has no
             // callee-saved X19-X29, and unknown ABIs provide no preservation
@@ -298,13 +302,6 @@ internal static class HostContextLinkRegisterRouteInventory
         RouteState state,
         StackSlotWorkBudget stackSlotWork)
     {
-        var isLoad = instruction.Mnemonic.StartsWith("LD", StringComparison.OrdinalIgnoreCase);
-        var isStore = instruction.Mnemonic.StartsWith("ST", StringComparison.OrdinalIgnoreCase);
-        if (!isLoad && !isStore)
-        {
-            return false;
-        }
-
         var memoryRows = instruction.Operands
             .Where(operand => operand.Kind == Aarch64OperandKind.Memory
                 && operand.Memory is not null
@@ -312,6 +309,46 @@ internal static class HostContextLinkRegisterRouteInventory
             .Select(operand => operand.Memory!)
             .Take(2)
             .ToArray();
+        var memoryEffect = instruction.MemoryEffect;
+
+        if (memoryEffect is Aarch64MemoryEffect.ReadModifyWrite
+            or Aarch64MemoryEffect.ConditionalWrite)
+        {
+            if (memoryRows.Length != 1
+                || memoryRows[0].AccessSize <= 0
+                || !TryGetMemoryBaseStackOffset(memoryRows[0], state, out var atomicBaseOffset)
+                || !TryGetStackMemoryAddress(memoryRows[0], atomicBaseOffset, out var writeAddress))
+            {
+                // An atomic or conditional write with an untracked address may
+                // alias any caller-saved LR slot.
+                ClearStackSlots(state, stackSlotWork);
+            }
+            else
+            {
+                InvalidateStackSlots(state, writeAddress, memoryRows[0].AccessSize, stackSlotWork);
+            }
+
+            // RMW result registers are still architectural writes, so leave
+            // them to Transfer's ordinary register-clobber handling.
+            return false;
+        }
+
+        if (memoryEffect == Aarch64MemoryEffect.Unclassified
+            || memoryEffect == Aarch64MemoryEffect.None && memoryRows.Length > 0)
+        {
+            // The backend reports a memory effect but cannot establish its
+            // exact read/write shape. Do not retain any saved-slot fact.
+            ClearStackSlots(state, stackSlotWork);
+            return false;
+        }
+
+        var isLoad = memoryEffect == Aarch64MemoryEffect.Read;
+        var isStore = memoryEffect == Aarch64MemoryEffect.PlainWrite;
+        if (!isLoad && !isStore)
+        {
+            return false;
+        }
+
         if (memoryRows.Length != 1)
         {
             if (isStore)
@@ -349,10 +386,12 @@ internal static class HostContextLinkRegisterRouteInventory
                 .ToArray();
         }
 
-        var single = GetInputRegisters(instruction).Where(IsLinkRegister).ToArray();
+        var single = GetInputRegisters(instruction)
+            .Where(register => IsLinkRegister(register) && register.Width == 64)
+            .ToArray();
         if (pair.Length > 0)
         {
-            var linkIndex = Array.FindIndex(pair, IsLinkRegister);
+            var linkIndex = Array.FindIndex(pair, IsLinkRegisterIndex);
             var elementSize = pair[0].Width / 8;
             if (elementSize <= 0
                 || pair.Any(register => register.Width / 8 != elementSize)
@@ -382,7 +421,17 @@ internal static class HostContextLinkRegisterRouteInventory
             if (isStore)
             {
                 InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length), stackSlotWork);
-                TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
+                if (elementSize == sizeof(ulong))
+                {
+                    TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
+                }
+            }
+            else if (elementSize != sizeof(ulong))
+            {
+                // W-register pair loads zero-extend into X30. A narrow element
+                // cannot restore the original full-width saved provenance.
+                state.LinkRegister = LinkValue.Unknown;
+                state.RegisterAddresses[30] = null;
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
             {
@@ -400,7 +449,9 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         if (memory.AccessSize == sizeof(ulong)
-            && (isStore && single.Length == 1 || isLoad && GetWrittenRegisters(instruction).Any(IsLinkRegister)))
+            && (isStore && single.Length == 1
+                || isLoad && GetWrittenRegisters(instruction).Any(register =>
+                    IsLinkRegister(register) && register.Width == 64)))
         {
             if (!TryGetStackMemoryAddress(memory, baseOffset, out var slot))
             {
@@ -423,6 +474,17 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.RegisterAddresses[30] = null;
             }
 
+            UpdateStackPointer(memory, state, baseOffset);
+            return true;
+        }
+
+        if (isLoad && GetWrittenRegisters(instruction).Any(register =>
+                IsLinkRegisterIndex(register) && register.Width != 64))
+        {
+            // LDR W30 (and other narrow writes to X30) zero-extends its value;
+            // it is never an exact 64-bit reload of a saved continuation.
+            state.LinkRegister = LinkValue.Unknown;
+            state.RegisterAddresses[30] = null;
             UpdateStackPointer(memory, state, baseOffset);
             return true;
         }
@@ -469,6 +531,28 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.StackSlots.Remove(slot);
             }
         }
+    }
+
+    private static void InvalidateEscapedStackSlotsAtCall(
+        RouteState state,
+        StackSlotWorkBudget stackSlotWork)
+    {
+        if (state.StackSlots.Count == 0)
+        {
+            return;
+        }
+
+        if (!state.RegisterStackBases.Any(address => address is not null))
+        {
+            return;
+        }
+
+        // A callee with an escaped stack pointer can adjust that pointer before
+        // storing, so checking only whether the pointer currently falls inside
+        // a saved slot would preserve stale facts for nearby aliases. The
+        // caller has no memory-effect contract for the callee; discard every
+        // saved-slot fact when any stack-derived address escapes.
+        ClearStackSlots(state, stackSlotWork);
     }
 
     private static void ClearStackSlots(RouteState state, StackSlotWorkBudget stackSlotWork)
@@ -581,10 +665,11 @@ internal static class HostContextLinkRegisterRouteInventory
             && (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
             && immediate.Length == 1
             && state.StackPointerOffset is { } spOffset
-            && (instruction.Mnemonic is "ADD" or "SUB"))
+            && (instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase)))
         {
             var delta = immediate[0];
-            if (instruction.Mnemonic == "SUB")
+            if (instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
             {
                 delta = checked(-delta);
             }
@@ -696,7 +781,7 @@ internal static class HostContextLinkRegisterRouteInventory
     {
         stackBase = default;
         var inputs = GetInputRegisters(instruction);
-        if (instruction.Mnemonic == "MOV" && inputs.Length == 1
+        if (instruction.Mnemonic.Equals("MOV", StringComparison.OrdinalIgnoreCase) && inputs.Length == 1
             && (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
             && state.StackPointerOffset is { } sp)
         {
@@ -704,19 +789,26 @@ internal static class HostContextLinkRegisterRouteInventory
             return true;
         }
 
-        if ((instruction.Mnemonic is "ADD" or "SUB")
-            && inputs.Length == 1
-            && inputs[0].Index < state.RegisterStackBases.Length
-            && state.RegisterStackBases[inputs[0].Index] is { } inputBase)
+        if ((instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
+            && inputs.Length == 1)
         {
             var immediate = instruction.Operands
                 .Where(operand => operand.Kind == Aarch64OperandKind.Immediate && operand.Immediate is not null)
                 .Select(operand => operand.Immediate!.Value)
                 .Take(2)
                 .ToArray();
-            if (immediate.Length == 1)
+            long? inputBase = (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
+                ? state.StackPointerOffset
+                : inputs[0].Index < state.RegisterStackBases.Length
+                    ? state.RegisterStackBases[inputs[0].Index]
+                    : null;
+            if (immediate.Length == 1 && inputBase is { } baseValue)
             {
-                stackBase = checked(inputBase + (instruction.Mnemonic == "SUB" ? -immediate[0] : immediate[0]));
+                var delta = instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase)
+                    ? checked(-immediate[0])
+                    : immediate[0];
+                stackBase = checked(baseValue + delta);
                 return true;
             }
         }
@@ -1004,6 +1096,11 @@ internal static class HostContextLinkRegisterRouteInventory
         register.Class == Aarch64RegisterClass.General
         && register.Index == 30
         && register.Width == 64
+        && register.Role == Aarch64RegisterRole.None;
+
+    private static bool IsLinkRegisterIndex(Aarch64RegisterView register) =>
+        register.Class == Aarch64RegisterClass.General
+        && register.Index == 30
         && register.Role == Aarch64RegisterRole.None;
 
     private readonly record struct RouteEdge(int TargetIndex, bool IsCallTarget);
