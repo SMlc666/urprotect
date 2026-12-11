@@ -66,6 +66,18 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void ExternalRegisterReturnCannotSupplyAnUnmodeledSelectedEntry()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, observer.Value)),
+            0xD65F0000u); // RET X0 can transfer to any address, including selected code.
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SvcInstructionInvalidatesClosedEntryInventory()
     {
         var (source, _, selected, observer) = ReadStaticFixture();
@@ -120,8 +132,8 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             row => NameOf(file, row.section) == ".note.GNU-stack");
         var executableLoad = Assert.Single(file.ProgramHeaders, header =>
             header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
-        const ulong hiddenOffset = 0x10000;
-        const ulong hiddenAddress = 0x10000;
+        var hiddenOffset = executableLoad.Offset + executableLoad.FileSize;
+        var hiddenAddress = executableLoad.VirtualAddress + executableLoad.FileSize;
         var hiddenBranch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
             Aarch64InstructionEncodingFamily.Branch26,
             hiddenAddress,
@@ -140,8 +152,9 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             row => row.header == executableLoad).index;
         var loadHeader = checked((int)(file.Header.ProgramHeaderOffset
             + ((ulong)loadIndex * file.Header.ProgramHeaderEntrySize)));
-        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 32), hiddenOffset + sizeof(uint));
-        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 40), hiddenOffset + sizeof(uint));
+        var executableSizeThroughHiddenInstruction = checked(hiddenAddress - executableLoad.VirtualAddress + sizeof(uint));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 32), executableSizeThroughHiddenInstruction);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 40), executableSizeThroughHiddenInstruction);
 
         var changed = ElfParser.Parse(source);
         Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
@@ -167,11 +180,70 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
+        IsolateExecutableSectionInItsOwnLoad(bytes, file);
+        parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols,
+            function => function.IsDynamic && function.Name == "urp_entry");
+        var baseline = HostContextClosedEntryInventory.TryCreate(file, selected, out var baselineFailure);
+        Assert.True(baseline is not null, baselineFailure?.Message);
         return (
             bytes,
             file,
-            Assert.Single(file.FunctionSymbols, function => function.IsDynamic && function.Name == "urp_entry"),
+            selected,
             Assert.Single(file.FunctionSymbols, function => function.IsDynamic && function.Name == "urp_observer"));
+    }
+
+    private static void IsolateExecutableSectionInItsOwnLoad(byte[] source, ElfFile file)
+    {
+        var text = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)), row =>
+            NameOf(file, row.section) == ".text").section;
+        Assert.DoesNotContain(file.SectionHeaders, section => NameOf(file, section) is ".eh_frame" or ".eh_frame_hdr");
+        Assert.DoesNotContain(file.ProgramHeaders, header => header.Type == ElfConstants.PtGnuEhFrame);
+        Assert.DoesNotContain(file.DynamicEntries, entry => entry.Tag == 0x6FFFFEF8);
+        var existing = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtLoad
+            && (row.header.Flags & ElfConstants.PfX) != 0
+            && row.header.VirtualAddress <= text.Address
+            && text.Address - row.header.VirtualAddress < row.header.FileSize);
+        var replacementIndex = file.ProgramHeaders.Select((header, index) => (header, index))
+            .Where(row => row.header.Type is ElfConstants.PtGnuStack or ElfConstants.PtGnuRelro)
+            .Select(row => row.index)
+            .First();
+        Assert.Equal(text.Offset - existing.header.Offset, text.Address - existing.header.VirtualAddress);
+
+        WriteProgramHeader(source, file, existing.index, ElfConstants.PtLoad, ElfConstants.PfR,
+            existing.header.Offset, existing.header.VirtualAddress,
+            text.Offset - existing.header.Offset,
+            text.Address - existing.header.VirtualAddress,
+            existing.header.Alignment);
+        WriteProgramHeader(source, file, replacementIndex, ElfConstants.PtLoad, ElfConstants.PfR | ElfConstants.PfX,
+            text.Offset, text.Address, text.Size, text.Size, sizeof(uint));
+    }
+
+    private static void WriteProgramHeader(
+        byte[] source,
+        ElfFile file,
+        int index,
+        uint type,
+        uint flags,
+        ulong offset,
+        ulong address,
+        ulong fileSize,
+        ulong memorySize,
+        ulong alignment)
+    {
+        var start = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)index * file.Header.ProgramHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(start), type);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(start + 4), flags);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 8), offset);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 16), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 24), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 32), fileSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 40), memorySize);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 48), alignment);
     }
 
     private static (byte[] Source, ElfFile File, ElfFunctionSymbol Selected) ReadDynamicFixture()
@@ -180,8 +252,15 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
-        return (bytes, file, Assert.Single(file.FunctionSymbols,
-            function => function.IsDynamic && function.Name == "urp_entry"));
+        IsolateExecutableSectionInItsOwnLoad(bytes, file);
+        parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols,
+            function => function.IsDynamic && function.Name == "urp_entry");
+        var baseline = HostContextClosedEntryInventory.TryCreate(file, selected, out var baselineFailure);
+        Assert.True(baseline is not null, baselineFailure?.Message);
+        return (bytes, file, selected);
     }
 
     private static void AssertInventoryRejects(byte[] source, ElfFunctionSymbol originalSelected)

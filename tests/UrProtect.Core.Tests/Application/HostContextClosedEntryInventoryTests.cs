@@ -10,13 +10,53 @@ namespace UrProtect.Core.Tests.Application;
 
 public sealed class HostContextClosedEntryInventoryTests
 {
+    internal static byte[] CreateFixtureWithExecutableDataSvc()
+    {
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var comment = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)), row =>
+            ReadSectionName(file, row.section) == ".comment");
+        var unwindProgramHeader = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtGnuEhFrame);
+        var hiddenAddress = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad)
+            .Select(header => checked(header.VirtualAddress + header.MemorySize))
+            .Max();
+        hiddenAddress = checked((hiddenAddress + sizeof(uint) - 1) & ~(ulong)(sizeof(uint) - 1));
+        var hiddenOffset = checked(((ulong)source.Length + sizeof(uint) - 1) & ~(ulong)(sizeof(uint) - 1));
+        Array.Resize(ref source, checked((int)(hiddenOffset + sizeof(uint))));
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)hiddenOffset)), 0xD4000001u);
+
+        var commentHeader = checked((int)(file.Header.SectionHeaderOffset
+            + ((ulong)comment.index * file.Header.SectionHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(commentHeader + 8), ElfConstants.ShfAlloc);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(commentHeader + 16), hiddenAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(commentHeader + 24), hiddenOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(commentHeader + 32), sizeof(uint));
+        WriteProgramHeader(source, file, unwindProgramHeader.index, ElfConstants.PtLoad,
+            ElfConstants.PfR | ElfConstants.PfX, hiddenOffset, hiddenAddress,
+            sizeof(uint), sizeof(uint), sizeof(uint));
+
+        var verified = ElfParser.Parse(source);
+        Assert.True(verified.IsSuccess, string.Join(Environment.NewLine, verified.Diagnostics));
+        Assert.Equal(ElfConstants.ShfAlloc, verified.File!.SectionHeaders[comment.index].Flags);
+        Assert.Contains(verified.File.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) != 0
+            && ContainsRange(header.VirtualAddress, header.FileSize, hiddenAddress, sizeof(uint)));
+        return source;
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void CfiFixtureWithExactFdeAndNoLsdaProvidesClosedEntryEvidenceForItsHostCallback()
     {
-        var source = File.ReadAllBytes(Path.Combine(
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
             AppContext.BaseDirectory,
-            "Fixtures/HostContextCfi/host-context-cfi-fixture.so"));
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
@@ -52,11 +92,117 @@ public sealed class HostContextClosedEntryInventoryTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RecursiveDirectCallToSelectedEntryInvalidatesClosedEntryInventory()
+    {
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        var baseline = HostContextClosedEntryInventory.TryCreate(file, entry, out var baselineFailure);
+        Assert.True(baseline is not null, baselineFailure?.Message);
+        var callAddress = checked(entry.Value + sizeof(uint));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(callAddress), sizeof(uint), out var offset));
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            entry.Value));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)offset.Value)), call.Encoding);
+
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        var changedEntry = Assert.Single(changed.File!.FunctionSymbols, symbol =>
+            symbol.Table == entry.Table && symbol.TableIndex == entry.TableIndex);
+
+        Assert.Null(HostContextClosedEntryInventory.TryCreate(changed.File, changedEntry, out _));
+    }
+
+    private static byte[] MakeFixtureLoadSegmentsNonExecutableMetadata(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var text = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)), row =>
+            ReadSectionName(file, row.section) == ".text").section;
+        var frameHeader = Assert.Single(file.SectionHeaders, section => ReadSectionName(file, section) == ".eh_frame_hdr");
+        var frame = Assert.Single(file.SectionHeaders, section => ReadSectionName(file, section) == ".eh_frame");
+        var executableLoad = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtLoad
+            && (row.header.Flags & ElfConstants.PfX) != 0
+            && row.header.VirtualAddress <= text.Address
+            && text.Address - row.header.VirtualAddress < row.header.FileSize);
+        var stackIndex = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtGnuStack).index;
+        var relroIndex = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtGnuRelro).index;
+        var unwindStart = Math.Min(frameHeader.Address, frame.Address);
+        var unwindEnd = Math.Max(checked(frameHeader.Address + frameHeader.Size), checked(frame.Address + frame.Size));
+        Assert.Equal(unwindEnd - unwindStart, (ulong)(Math.Max(
+            checked(frameHeader.Offset + frameHeader.Size),
+            checked(frame.Offset + frame.Size)) - Math.Min(frameHeader.Offset, frame.Offset)));
+
+        WriteProgramHeader(source, file, executableLoad.index, ElfConstants.PtLoad, ElfConstants.PfR,
+            executableLoad.header.Offset, executableLoad.header.VirtualAddress, text.Offset - executableLoad.header.Offset,
+            text.Address - executableLoad.header.VirtualAddress, executableLoad.header.Alignment);
+        WriteProgramHeader(source, file, stackIndex, ElfConstants.PtLoad, ElfConstants.PfR | ElfConstants.PfX,
+            text.Offset, text.Address, text.Size, text.Size, sizeof(uint));
+        WriteProgramHeader(source, file, relroIndex, ElfConstants.PtLoad, ElfConstants.PfR,
+            Math.Min(frameHeader.Offset, frame.Offset), unwindStart,
+            unwindEnd - unwindStart, unwindEnd - unwindStart, sizeof(uint));
+
+        var verified = ElfParser.Parse(source);
+        Assert.True(verified.IsSuccess, string.Join(Environment.NewLine, verified.Diagnostics));
+        return source;
+    }
+
+    private static void WriteProgramHeader(
+        byte[] source,
+        ElfFile file,
+        int index,
+        uint type,
+        uint flags,
+        ulong offset,
+        ulong address,
+        ulong fileSize,
+        ulong memorySize,
+        ulong alignment)
+    {
+        var start = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)index * file.Header.ProgramHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(start), type);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(start + 4), flags);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 8), offset);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 16), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 24), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 32), fileSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 40), memorySize);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(start + 48), alignment);
+    }
+
+    private static string ReadSectionName(ElfFile file, SectionHeader section)
+    {
+        var names = file.SectionHeaders[file.Header.SectionNameIndex];
+        var stringTable = file.Bytes.Slice(checked((int)names.Offset), checked((int)names.Size));
+        Assert.True(ElfParserUtilities.TryReadString(stringTable, section.Name, out var name));
+        return name;
+    }
+
+    private static bool ContainsRange(ulong outerStart, ulong outerSize, ulong innerStart, ulong innerSize) =>
+        innerStart >= outerStart
+        && innerStart - outerStart <= outerSize
+        && innerSize <= outerSize - (innerStart - outerStart);
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void CfiFixtureWithMalformedLandingPadAugmentationRetainsParserFailureAndRemainsFailClosed()
     {
-        var source = File.ReadAllBytes(Path.Combine(
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
             AppContext.BaseDirectory,
-            "Fixtures/HostContextCfi/host-context-cfi-fixture.so"));
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
         var marker = Encoding.ASCII.GetBytes("zR\0");
         var markerOffset = source.AsSpan().IndexOf(marker);
         Assert.True(markerOffset >= 0, "The fixture must carry its expected zR CIE augmentation.");
@@ -129,9 +275,9 @@ public sealed class HostContextClosedEntryInventoryTests
     [Trait("Category", "Protect")]
     public void MalformedEhFrameLengthRetainsTheParserDiagnosticAndPreventsPublication()
     {
-        var source = File.ReadAllBytes(Path.Combine(
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
             AppContext.BaseDirectory,
-            "Fixtures/HostContextCfi/host-context-cfi-fixture.so"));
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;

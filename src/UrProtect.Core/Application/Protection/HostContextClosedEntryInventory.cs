@@ -129,11 +129,12 @@ internal static class HostContextClosedEntryInventory
                 }
 
                 if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
-                    && (!IsOrdinaryLinkRegisterReturn(instruction) || !isSelectedInstruction))
+                    && !IsOrdinaryLinkRegisterReturn(instruction))
                 {
                     // A non-link-register RET is an unresolved transfer. A RET X30
-                    // outside the selected function also depends on LR state that
-                    // this image-wide inventory does not prove.
+                    // is the ordinary return edge: every way its link register can
+                    // be set into the selected extent is covered by the direct-call,
+                    // indirect-call, and preceding-instruction checks below.
                     return null;
                 }
 
@@ -159,11 +160,16 @@ internal static class HostContextClosedEntryInventory
                         or Aarch64ControlFlowKind.ConditionalBranch
                         or Aarch64ControlFlowKind.DirectCall)
                 {
+                    var targetIsInSelectedExtent = instruction.DirectTarget is { } directTarget
+                        && directTarget >= selectedFunction.Value
+                        && directTarget - selectedFunction.Value < selectedFunction.Size;
                     if (instruction.DirectTarget is not { } target
                         || HasRelocationAt(file, address)
                         || (!isSelectedInstruction
-                            && target >= selectedFunction.Value
-                            && target - selectedFunction.Value < selectedFunction.Size))
+                            && targetIsInSelectedExtent)
+                        || (isSelectedInstruction
+                            && instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                            && targetIsInSelectedExtent))
                     {
                         return null;
                     }
