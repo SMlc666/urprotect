@@ -16,6 +16,9 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
     private ElfFile? goTableFile;
     private GoPclntabFunctionTable? goTable;
     private bool goTableParseAttempted;
+    private ElfFile? closedEntryFile;
+    private readonly Dictionary<(ulong Start, ulong Size), Aarch64IndirectCallClosedEntryEvidence?> closedEntryEvidence = new();
+    private readonly HashSet<(ulong Start, ulong Size)> closedEntryAttempts = new();
 
     public IndirectCallFunctionOwnerEvidenceProvider(
         IAarch64UnwindFdeOwnerEvidenceProvider unwindEvidenceProvider)
@@ -146,18 +149,41 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         out Aarch64IndirectCallClosedEntryEvidence? evidence)
     {
         ArgumentNullException.ThrowIfNull(file);
-        _ = selectedFunction;
-        _ = functionStart;
-        _ = functionEnd;
-
-        // The current ELF evidence providers establish exact function extents,
-        // relocation ownership, and FDE ownership. They do not retain a
-        // source-bound exhaustive inventory of incoming direct-control-flow
-        // edges and exception/unwind landing-pad transfers. Those records do
-        // not prove that no edge can enter the selected extent after a local
-        // target producer, so this provider cannot assert a closed entry.
         evidence = null;
-        return false;
+        if (selectedFunction.Value != functionStart
+            || selectedFunction.Size == 0
+            || selectedFunction.Size > ulong.MaxValue - selectedFunction.Value
+            || selectedFunction.Value + selectedFunction.Size != functionEnd
+            || file.FunctionSymbols.Count(candidate => candidate == selectedFunction) != 1)
+        {
+            return false;
+        }
+
+        if (!ReferenceEquals(closedEntryFile, file))
+        {
+            closedEntryFile = file;
+            closedEntryEvidence.Clear();
+            closedEntryAttempts.Clear();
+        }
+
+        var key = (functionStart, selectedFunction.Size);
+        if (closedEntryAttempts.Add(key))
+        {
+            closedEntryEvidence[key] = HostContextClosedEntryInventory.TryCreate(
+                file,
+                selectedFunction,
+                out _);
+        }
+
+        evidence = closedEntryEvidence.GetValueOrDefault(key);
+        return evidence is not null
+            && evidence.FunctionStart == functionStart
+            && evidence.FunctionEnd == functionEnd
+            && string.Equals(
+                evidence.SourceSha256,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)),
+                StringComparison.OrdinalIgnoreCase)
+            && !string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity);
     }
 
     private bool TryGetGoTable(ElfFile file, out GoPclntabFunctionTable table)

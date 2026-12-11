@@ -110,6 +110,64 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsDynamicImportClaimWithoutClosedEntryInventory()
+    {
+        var scenario = CreateScenario();
+        var decoded = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var snapshotOperation = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        var dynamicOwner = Assert.Single(snapshot.Snapshot!.Extensions.OfType<SemanticDynamicImportCallExtension>());
+        Assert.Contains(snapshot.Snapshot.Extensions, extension => extension is SemanticIndirectTargetExtension target
+            && target.SourceInstruction == dynamicOwner.CallIdentity);
+        var withoutDynamicOwner = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            snapshot.Snapshot.AddressMap,
+            snapshot.Snapshot.Plan.Instructions,
+            snapshot.Snapshot.Plan.Fixups,
+            snapshot.Snapshot.Extensions.Where(extension => extension switch
+            {
+                SemanticDynamicImportCallExtension => false,
+                SemanticIndirectTargetExtension target => target.SourceInstruction != dynamicOwner.CallIdentity,
+                SemanticRelocationBindingExtension binding => binding.RelocationSite != dynamicOwner.RelocationSiteIdentity,
+                _ => true,
+            }),
+            snapshot.Snapshot.Plan.Diagnostics));
+        Assert.True(withoutDynamicOwner.IsSuccess, string.Join(Environment.NewLine, withoutDynamicOwner.Diagnostics));
+        var operations = decoded.Image.Operations.Select(operation => operation is ProtectedImageSemanticPlanSnapshot
+            ? new ProtectedImageSemanticPlanSnapshot(withoutDynamicOwner.Snapshot!)
+            : operation).ToArray();
+        var tamperedArtifact = ProtectedImageCodec.Encode(decoded.Image with { Operations = operations });
+        Assert.True(tamperedArtifact.IsSuccess, string.Join(Environment.NewLine, tamperedArtifact.Diagnostics));
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var retainedOwnerResult = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            scenario.Artifact,
+            options);
+        Assert.False(retainedOwnerResult.IsSuccess);
+        Assert.Null(retainedOwnerResult.NativeImage);
+        Assert.Contains(retainedOwnerResult.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact.ArtifactBytes!, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void VersionedObjectGlobDatDataReferenceRetainsItsExactSourceOwner()
     {
         var source = CreateVersionedObjectImportSource();

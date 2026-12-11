@@ -435,7 +435,13 @@ public static class GenericRehydrationEngine
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
         var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
             ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
-        if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+        if (!ValidateClosedEntryForSelectedIndirectCalls(
+                source,
+                document,
+                decoded.Snapshot,
+                indirectCallFunctionOwnerEvidenceProvider,
+                diagnostics)
+            || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
@@ -1350,6 +1356,189 @@ public static class GenericRehydrationEngine
         }
 
         return valid;
+    }
+
+    private static bool ValidateClosedEntryForSelectedIndirectCalls(
+        ElfFile source,
+        ProtectedImageDocument document,
+        SemanticPlanSnapshot snapshot,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        DiagnosticBag diagnostics)
+    {
+        var selectedRanges = new List<SemanticSourceRange>();
+        var sourceInstructions = new List<Aarch64FunctionInstruction>();
+        var decoder = new AsmStoneAdapter();
+        long instructionCount = 0;
+        foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
+        {
+            if (region.SourceSize == 0
+                || region.SourceSize % sizeof(uint) != 0
+                || !source.LoadMap.TryVirtualAddressToFileOffset(
+                    region.SourceAddress,
+                    region.SourceSize,
+                    out var fileOffset)
+                || fileOffset.Value > (ulong)source.Bytes.Length
+                || region.SourceSize > (ulong)source.Bytes.Length - fileOffset.Value)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected region cannot be scanned for BLR claims during closed-entry publication revalidation.",
+                    region.SourceAddress.Value);
+                return false;
+            }
+
+            selectedRanges.Add(new SemanticSourceRange(fileOffset, region.SourceAddress, region.SourceSize));
+            var regionInstructions = region.SourceSize / sizeof(uint);
+            if (instructionCount > SemanticPlanSnapshotLimits.MaximumInstructions - (long)regionInstructions)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanSnapshotLimitExceeded,
+                    "Closed-entry BLR revalidation exceeds the aggregate selected-instruction limit.",
+                    region.SourceAddress.Value);
+                return false;
+            }
+
+            instructionCount += checked((long)regionInstructions);
+            for (ulong relative = 0; relative < region.SourceSize; relative += sizeof(uint))
+            {
+                var address = checked(region.SourceAddress.Value + relative);
+                var sourceOffset = checked(fileOffset.Value + relative);
+                var encoding = BinaryPrimitives.ReadUInt32LittleEndian(source.Bytes.Span.Slice(
+                    checked((int)sourceOffset), sizeof(uint)));
+                var decoded = decoder.Decode(encoding, address);
+                if (!decoded.IsSuccess || decoded.Instruction is null)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected source instruction cannot be decoded for closed-entry BLR revalidation.",
+                        address);
+                    return false;
+                }
+
+                sourceInstructions.Add(new Aarch64FunctionInstruction(
+                    sourceOffset,
+                    address,
+                    encoding,
+                    decoded));
+            }
+        }
+
+        return ValidateClosedEntryForSelectedIndirectCalls(
+            source,
+            snapshot,
+            selectedRanges,
+            sourceInstructions,
+            diagnostics,
+            indirectCallFunctionOwnerEvidenceProvider);
+    }
+
+    private static bool ValidateClosedEntryForSelectedIndirectCalls(
+        ElfFile source,
+        SemanticPlanSnapshot snapshot,
+        IReadOnlyList<SemanticSourceRange> selectedRanges,
+        IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
+        DiagnosticBag diagnostics,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+    {
+        var functionEntries = snapshot.AddressMap.Functions
+            .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
+            .ToArray();
+        var checkedFunctions = new HashSet<(ulong Start, ulong Size)>();
+        var valid = true;
+
+        foreach (var instruction in sourceInstructions)
+        {
+            if (instruction.Decode.Instruction is not
+                {
+                    Mnemonic: var mnemonic,
+                    ControlFlow: Aarch64ControlFlowKind.IndirectBranch,
+                }
+                || !string.Equals(mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
+                || !selectedRanges.Any(range => instruction.Address >= range.VirtualAddress.Value
+                    && instruction.Address - range.VirtualAddress.Value < range.Size)
+                || IsValidatedTlsDescCall(source, snapshot, new VirtualAddress(instruction.Address)))
+            {
+                continue;
+            }
+
+            var containingFunctions = functionEntries.Where(entry =>
+                    instruction.Address >= entry.SourceRange.VirtualAddress.Value
+                    && instruction.Address - entry.SourceRange.VirtualAddress.Value < entry.SourceRange.Size)
+                .ToArray();
+            if (containingFunctions.Length != 1)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected BLR cannot be assigned to one exact source function for closed-entry revalidation.",
+                    instruction.Address);
+                valid = false;
+                continue;
+            }
+
+            var function = containingFunctions[0];
+            var functionStart = function.SourceRange.VirtualAddress.Value;
+            var functionSize = function.SourceRange.Size;
+            if (!checkedFunctions.Add((functionStart, functionSize)))
+            {
+                continue;
+            }
+
+            var sourceSymbols = source.FunctionSymbols.Where(symbol =>
+                    symbol.Value == functionStart
+                    && symbol.Size == functionSize)
+                .Distinct()
+                .ToArray();
+            if (sourceSymbols.Length == 0
+                || functionSize == 0
+                || functionStart > ulong.MaxValue - functionSize)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected BLR has no unique exact source function symbol for closed-entry revalidation.",
+                    functionStart);
+                valid = false;
+                continue;
+            }
+
+            var functionEnd = functionStart + functionSize;
+            var evidenceRows = new List<Aarch64IndirectCallClosedEntryEvidence>();
+            foreach (var sourceSymbol in sourceSymbols)
+            {
+                if (!indirectCallFunctionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
+                        source,
+                        sourceSymbol,
+                        functionStart,
+                        functionEnd,
+                        out var evidence)
+                    || evidence is null
+                    || evidence.FunctionStart != functionStart
+                    || evidence.FunctionEnd != functionEnd
+                    || !string.Equals(
+                        evidence.SourceSha256,
+                        Sha256(source.Bytes.Span),
+                        StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity))
+                {
+                    evidenceRows.Clear();
+                    break;
+                }
+
+                evidenceRows.Add(evidence);
+            }
+
+            if (evidenceRows.Count != sourceSymbols.Length
+                || evidenceRows.Select(evidence => evidence.EntryInventoryIdentity)
+                    .Distinct(StringComparer.Ordinal).Count() != 1)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected BLR cannot be published without a source-bound, independently rederived closed-entry inventory.",
+                    instruction.Address);
+                valid = false;
+            }
+        }
+
+        return valid && !diagnostics.HasErrors;
     }
 
     private static bool IsValidatedTlsDescCall(

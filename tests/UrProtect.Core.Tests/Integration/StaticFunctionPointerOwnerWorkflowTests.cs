@@ -283,6 +283,35 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsOmittedStaticOwnerWithExactIndirectTargetRetained()
+    {
+        var scenario = CreateScenario();
+        var tamperedArtifact = ReencodeSnapshot(scenario, snapshot =>
+        {
+            var plan = snapshot.Plan;
+            var extensions = plan.Extensions
+                .Where(extension => extension is not SemanticStaticFunctionPointerCallExtension)
+                .ToArray();
+            Assert.Contains(extensions, extension => extension is SemanticIndirectTargetExtension target
+                && target.Target.IsExact);
+            return new SemanticRewritePlan(plan.AddressMap, plan.Instructions, plan.Fixups, extensions, plan.Diagnostics);
+        });
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void RehydrationRejectsRefreshedForgedCallbackIdentityMapBeforeNativePublication()
     {
         var scenario = CreateScenario();

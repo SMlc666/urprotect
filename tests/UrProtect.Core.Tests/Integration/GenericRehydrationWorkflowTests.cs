@@ -9,6 +9,7 @@ using UrProtect.Core.Application.Protection;
 using UrProtect.Core.Application.Rehydration;
 using UrProtect.Core.Infrastructure.Rehydration;
 using UrProtect.Core.SemanticPlanning;
+using UrProtect.Core.Tests.Application;
 using UrProtect.Core.Tests.Structural;
 
 namespace UrProtect.Core.Tests.Integration;
@@ -21,6 +22,122 @@ public sealed class GenericRehydrationTests
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRequiresClosedEntryForHostContextCallbackClaims()
+    {
+        var source = HostContextClosedEntryInventoryTests.CreateFixtureWithExecutableDataSvc();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var entry = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                sourceHash,
+                requestHash));
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            source,
+            producer.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceHash,
+                producer.Role!.RequestSha256,
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                HostContextContract.EntrySymbol));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsOmittedInImageOwnerWithoutClosedEntryInventory()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function => function.Value == 0x1200);
+        var syntheticOwnerProvider = SyntheticClosedEntryEvidenceProvider.CreateFactory()(parsed.File);
+        Assert.True(syntheticOwnerProvider.TryProveClosedFunctionEntry(
+            parsed.File,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out _));
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(selected.Table, selected.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.OuterExecveat,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                sourceHash,
+                requestHash));
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+
+        var image = ProtectedImageCodec.Decode(producer.ArtifactBytes!, sourceHash, producer.Role!.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decoded = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var targetClaim = Assert.Single(decoded.Snapshot!.Extensions.OfType<SemanticIndirectTargetExtension>(), extension =>
+            extension.Target.RuntimeBinding?.StartsWith("aarch64:in-image-function:", StringComparison.Ordinal) == true);
+        var plan = decoded.Snapshot.Plan;
+        var withoutOwner = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            plan.AddressMap,
+            plan.Instructions,
+            plan.Fixups,
+            plan.Extensions.Where(extension => !ReferenceEquals(extension, targetClaim)),
+            plan.Diagnostics));
+        Assert.True(withoutOwner.IsSuccess, string.Join(Environment.NewLine, withoutOwner.Diagnostics));
+        var operations = image.Image.Operations.Select(candidate => candidate is ProtectedImageSemanticPlanSnapshot
+            ? new ProtectedImageSemanticPlanSnapshot(withoutOwner.Snapshot!)
+            : candidate).ToArray();
+        var tamperedArtifact = ProtectedImageCodec.Encode(image.Image with { Operations = operations });
+        Assert.True(tamperedArtifact.IsSuccess, string.Join(Environment.NewLine, tamperedArtifact.Diagnostics));
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            source,
+            tamperedArtifact.ArtifactBytes!,
+            Options(source, producer.Role.RequestSha256));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+    }
 
     [Fact]
     [Trait("Category", "Rehydration")]
@@ -623,6 +740,60 @@ public sealed class GenericRehydrationTests
     }
 
     private static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private sealed class SyntheticClosedEntryEvidenceProvider : IAarch64IndirectCallFunctionOwnerEvidenceProvider
+    {
+        private readonly ElfFile source;
+        private readonly IndirectCallFunctionOwnerEvidenceProvider ownerProvider;
+
+        private SyntheticClosedEntryEvidenceProvider(ElfFile source)
+        {
+            this.source = source;
+            ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(source));
+        }
+
+        public static Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider> CreateFactory() =>
+            file => new SyntheticClosedEntryEvidenceProvider(file);
+
+        public bool TryResolveFunctionOwner(
+            ElfFile file,
+            ulong targetAddress,
+            out Aarch64IndirectCallFunctionOwnerEvidence? evidence) =>
+            ownerProvider.TryResolveFunctionOwner(file, targetAddress, out evidence);
+
+        public bool TryResolveRelativeFunctionPointerOwner(
+            ElfFile file,
+            ulong slotAddress,
+            RelaRelocation relocation,
+            out Aarch64RelativeFunctionPointerOwnerEvidence? evidence) =>
+            ownerProvider.TryResolveRelativeFunctionPointerOwner(file, slotAddress, relocation, out evidence);
+
+        public bool TryProveClosedFunctionEntry(
+            ElfFile file,
+            ElfFunctionSymbol selectedFunction,
+            ulong functionStart,
+            ulong functionEnd,
+            out Aarch64IndirectCallClosedEntryEvidence? evidence)
+        {
+            evidence = null;
+            if (!ReferenceEquals(file, source)
+                || selectedFunction.Value != functionStart
+                || selectedFunction.Size == 0
+                || selectedFunction.Size > ulong.MaxValue - selectedFunction.Value
+                || selectedFunction.Value + selectedFunction.Size != functionEnd
+                || source.FunctionSymbols.Count(candidate => candidate == selectedFunction) != 1)
+            {
+                return false;
+            }
+
+            evidence = new Aarch64IndirectCallClosedEntryEvidence(
+                functionStart,
+                functionEnd,
+                Convert.ToHexString(SHA256.HashData(source.Bytes.Span)),
+                $"test-only-synthetic-closed-entry:{functionStart:X}:{selectedFunction.Size:X}");
+            return true;
+        }
+    }
 
     private sealed class TemporaryDirectory : IDisposable
     {
