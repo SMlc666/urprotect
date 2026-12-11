@@ -87,6 +87,15 @@ internal static class HostContextClosedEntryInventory
             return null;
         }
 
+        if (!BoundedRelocationOffsetIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations,
+                out var relocationIndex)
+            || relocationIndex is null)
+        {
+            return null;
+        }
+
         var executableSections = file.SectionHeaders
             .Select((section, index) => (Section: section, Name: sectionNames[index], Index: index))
             .Where(row => (row.Section.Flags & ShfExecInstr) != 0)
@@ -95,12 +104,13 @@ internal static class HostContextClosedEntryInventory
             || !TryGetExecutableLoadSegments(file, out var executableSegments)
             || ContainsPoint(selectedFunction.Value, selectedFunction.Size, file.Header.Entry)
             || HasInteriorSymbolEntry(file, selectedFunction)
-            || HasUnmodeledLoaderResolver(file)
+            || HasUnmodeledLoaderResolver(file, relocationIndex)
             || HasLoaderLifecycleEntryIntoRange(
                 file,
                 sectionNames,
                 selectedFunction.Value,
-                selectedFunction.Size))
+                selectedFunction.Size,
+                relocationIndex))
         {
             return null;
         }
@@ -110,9 +120,10 @@ internal static class HostContextClosedEntryInventory
                 file,
                 selectedFunction.Value,
                 selectedFunction.Size,
-                relrRelocationSlots)
+                relrRelocationSlots,
+                relocationIndex)
             || HasRawDataPointerIntoInterior(file, selectedFunction.Value, selectedFunction.Size)
-            || HasUnmodeledLoaderMutationOrInterposition(file, relrRelocationSlots))
+            || HasUnmodeledLoaderMutationOrInterposition(file, relrRelocationSlots, relocationIndex))
         {
             return null;
         }
@@ -225,7 +236,7 @@ internal static class HostContextClosedEntryInventory
                         && directTarget >= selectedFunction.Value
                         && directTarget - selectedFunction.Value < selectedFunction.Size;
                     if (instruction.DirectTarget is not { } target
-                        || HasRelocationAt(file, address)
+                        || HasRelocationAt(relocationIndex, address)
                         || (!isSelectedInstruction
                             && targetIsInSelectedExtent)
                         || (isSelectedInstruction
@@ -246,7 +257,8 @@ internal static class HostContextClosedEntryInventory
                 file,
                 sectionNames,
                 selectedFunction,
-                decodedInstructions))
+                decodedInstructions,
+                relocationIndex))
         {
             return null;
         }
@@ -428,13 +440,14 @@ internal static class HostContextClosedEntryInventory
         return true;
     }
 
-    private static bool HasUnmodeledLoaderResolver(ElfFile file)
+    private static bool HasUnmodeledLoaderResolver(
+        ElfFile file,
+        BoundedRelocationOffsetIndex relocations)
     {
         // Scanning a resolver body does not prove what function pointer it
         // returns. Until resolver results are modeled, an in-image IFUNC or
         // IRELATIVE loader entry makes the closed-entry claim incomplete.
-        if (file.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64IRelative)
-            || file.SectionRelocations.Any(row => row.Relocation.Type == ElfConstants.RArm64IRelative)
+        if (relocations.Rows.Any(row => row.Relocation.Type == ElfConstants.RArm64IRelative)
             || file.DynamicSymbols.Any(symbol => (symbol.Info & 0x0F) == ElfConstants.SttGnuIfunc
                 && symbol.SectionIndex != ShnUndefined))
         {
@@ -546,7 +559,8 @@ internal static class HostContextClosedEntryInventory
 
     private static bool HasUnmodeledLoaderMutationOrInterposition(
         ElfFile file,
-        IReadOnlyList<ulong> relrRelocationSlots)
+        IReadOnlyList<ulong> relrRelocationSlots,
+        BoundedRelocationOffsetIndex relocations)
     {
         var unmodeledTags = new HashSet<ulong>
         {
@@ -574,7 +588,8 @@ internal static class HostContextClosedEntryInventory
             return true;
         }
 
-        if (file.RelaRelocations.Any(relocation => IsExecutableLoadAddress(file, relocation.Offset))
+        if (relocations.Rows.Any(row => row.IsDynamic
+                && IsExecutableLoadAddress(file, row.Relocation.Offset))
             || relrRelocationSlots.Any(address => IsExecutableLoadAddress(file, address)))
         {
             return true;
@@ -669,18 +684,10 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         IReadOnlyList<string> sectionNames,
         ulong rangeStart,
-        ulong rangeSize)
+        ulong rangeSize,
+        BoundedRelocationOffsetIndex lifecycleRelocations)
     {
         var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
-        if (!LifecycleArrayRelocationIndex.TryCreate(
-                file.RelaRelocations,
-                file.SectionRelocations.Select(row => row.Relocation),
-                out var lifecycleRelocations)
-            || lifecycleRelocations is null)
-        {
-            return true;
-        }
-
         var lifecycleTags = new HashSet<ulong>
         {
             ElfConstants.DtInit,
@@ -792,7 +799,7 @@ internal static class HostContextClosedEntryInventory
         ulong rangeStart,
         ulong rangeSize,
         LifecycleArrayWorkBudget lifecycleArrayBudget,
-        LifecycleArrayRelocationIndex lifecycleRelocations)
+        BoundedRelocationOffsetIndex lifecycleRelocations)
     {
         if (arraySize == 0)
         {
@@ -931,20 +938,12 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         ulong rangeStart,
         ulong rangeSize,
-        IReadOnlyList<ulong> relrRelocationSlots)
+        IReadOnlyList<ulong> relrRelocationSlots,
+        BoundedRelocationOffsetIndex relocations)
     {
-        foreach (var relocation in file.RelaRelocations)
+        foreach (var row in relocations.Rows)
         {
-            if (TryGetRelocationTarget(file, relocation, null, out var target)
-                && ContainsPoint(rangeStart, rangeSize, target))
-            {
-                return true;
-            }
-        }
-
-        foreach (var row in file.SectionRelocations)
-        {
-            if (TryGetRelocationTarget(file, row.Relocation, row.Symbol, out var target)
+            if (TryGetRelocationTarget(file, row.Relocation, row.SectionSymbol, out var target)
                 && ContainsPoint(rangeStart, rangeSize, target))
             {
                 return true;
@@ -1070,9 +1069,8 @@ internal static class HostContextClosedEntryInventory
         && point >= rangeStart
         && point - rangeStart < rangeSize;
 
-    private static bool HasRelocationAt(ElfFile file, ulong address) =>
-        file.RelaRelocations.Any(relocation => relocation.Offset == address)
-        || file.SectionRelocations.Any(relocation => relocation.Relocation.Offset == address);
+    private static bool HasRelocationAt(BoundedRelocationOffsetIndex relocations, ulong address) =>
+        relocations.HasAny(address);
 
     private static bool ContainsRange(ulong outerStart, ulong outerSize, ulong innerStart, ulong innerSize) =>
         innerStart >= outerStart

@@ -127,7 +127,7 @@ public sealed class HostContextClosedEntryInventoryTests
         Assert.Null(HostContextClosedEntryInventory.TryCreate(changed.File, changedEntry, out _));
     }
 
-    private static byte[] MakeFixtureLoadSegmentsNonExecutableMetadata(byte[] source)
+    internal static byte[] MakeFixtureLoadSegmentsNonExecutableMetadata(byte[] source)
     {
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));

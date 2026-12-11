@@ -473,11 +473,17 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             instructions.Add((address, decoded.Instruction!));
         }
 
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
         Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
             file,
             sectionNames,
             selected,
-            instructions));
+            instructions,
+            relocationIndex!));
     }
 
     [Fact]

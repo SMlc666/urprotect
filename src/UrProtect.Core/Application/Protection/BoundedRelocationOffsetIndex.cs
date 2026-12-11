@@ -1,0 +1,192 @@
+using UrProtect.Core.StructuralElf;
+
+namespace UrProtect.Core.Application.Protection;
+
+/// <summary>
+/// A one-pass, bounded index over dynamic and section-owned RELA records.
+/// All callers share this index so per-instruction checks do not rescan the
+/// complete relocation tables. The row cap charges every source row examined,
+/// including duplicate dynamic/section representations.
+/// </summary>
+internal sealed class BoundedRelocationOffsetIndex
+{
+    internal const int MaximumRows = 262_144;
+
+    private readonly Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity;
+    private readonly Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset;
+    private readonly HashSet<ulong> ambiguousOffsets;
+
+    private BoundedRelocationOffsetIndex(
+        Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity,
+        Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset,
+        HashSet<ulong> ambiguousOffsets,
+        int rowsExamined)
+    {
+        this.rowsByIdentity = rowsByIdentity;
+        this.uniqueIdentityByOffset = uniqueIdentityByOffset;
+        this.ambiguousOffsets = ambiguousOffsets;
+        RowsExamined = rowsExamined;
+    }
+
+    internal int RowsExamined { get; }
+
+    internal IEnumerable<IndexedRelocation> Rows => rowsByIdentity.Values;
+
+    internal static bool TryCreate(
+        IEnumerable<RelaRelocation> dynamicRelocations,
+        IEnumerable<ElfSectionRelocation> sectionRelocations,
+        out BoundedRelocationOffsetIndex? index) =>
+        TryCreate(dynamicRelocations, sectionRelocations, MaximumRows, out index);
+
+    internal static bool TryCreate(
+        IEnumerable<RelaRelocation> dynamicRelocations,
+        IEnumerable<ElfSectionRelocation> sectionRelocations,
+        int maximumRows,
+        out BoundedRelocationOffsetIndex? index)
+    {
+        ArgumentNullException.ThrowIfNull(dynamicRelocations);
+        ArgumentNullException.ThrowIfNull(sectionRelocations);
+        index = null;
+        if (maximumRows < 0)
+        {
+            return false;
+        }
+
+        var rowsByIdentity = new Dictionary<RelocationIdentity, IndexedRelocation>();
+        var uniqueIdentityByOffset = new Dictionary<ulong, RelocationIdentity>();
+        var ambiguousOffsets = new HashSet<ulong>();
+        var rowsExamined = 0;
+        foreach (var relocation in dynamicRelocations)
+        {
+            if (!Add(relocation, null, isDynamic: true))
+            {
+                return false;
+            }
+        }
+
+        foreach (var sectionRow in sectionRelocations)
+        {
+            if (!Add(sectionRow.Relocation, sectionRow.Symbol, isDynamic: false))
+            {
+                return false;
+            }
+        }
+
+        index = new BoundedRelocationOffsetIndex(
+            rowsByIdentity,
+            uniqueIdentityByOffset,
+            ambiguousOffsets,
+            rowsExamined);
+        return true;
+
+        bool Add(
+            RelaRelocation relocation,
+            ElfSectionSymbolIdentity? sectionSymbol,
+            bool isDynamic)
+        {
+            if (++rowsExamined > maximumRows)
+            {
+                return false;
+            }
+
+            var identity = new RelocationIdentity(
+                relocation.Offset,
+                relocation.Info,
+                relocation.Addend,
+                relocation.SourceAddress,
+                relocation.IsPlt);
+            if (rowsByIdentity.TryGetValue(identity, out var existing))
+            {
+                if (existing.SectionSymbol is not null
+                    && sectionSymbol is not null
+                    && existing.SectionSymbol != sectionSymbol)
+                {
+                    // The same relocation identity cannot have two different
+                    // section symbol owners. Refuse to build an index rather
+                    // than let whole-image target scans choose one arbitrarily.
+                    return false;
+                }
+                else if (existing.SectionSymbol is null && sectionSymbol is not null)
+                {
+                    rowsByIdentity[identity] = existing with { SectionSymbol = sectionSymbol };
+                }
+
+                if (isDynamic && !existing.IsDynamic)
+                {
+                    rowsByIdentity[identity] = rowsByIdentity[identity] with { IsDynamic = true };
+                }
+
+                return true;
+            }
+
+            rowsByIdentity.Add(identity, new IndexedRelocation(relocation, sectionSymbol, isDynamic));
+            if (uniqueIdentityByOffset.TryGetValue(relocation.Offset, out var previous)
+                && previous != identity)
+            {
+                ambiguousOffsets.Add(relocation.Offset);
+            }
+            else
+            {
+                uniqueIdentityByOffset[relocation.Offset] = identity;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>Returns false only when multiple non-identical owners share this offset.</summary>
+    internal bool TryGetUnique(ulong offset, out IndexedRelocation? row)
+    {
+        row = null;
+        if (ambiguousOffsets.Contains(offset))
+        {
+            return false;
+        }
+
+        if (!uniqueIdentityByOffset.TryGetValue(offset, out var identity))
+        {
+            return true;
+        }
+
+        row = rowsByIdentity[identity];
+        return true;
+    }
+
+    internal bool HasAny(ulong offset) =>
+        ambiguousOffsets.Contains(offset) || uniqueIdentityByOffset.ContainsKey(offset);
+
+    internal bool TryResolve(ulong slotAddress, ulong rawTarget, out ulong target)
+    {
+        target = rawTarget;
+        if (!TryGetUnique(slotAddress, out var row))
+        {
+            return false;
+        }
+
+        if (row is null)
+        {
+            return true;
+        }
+
+        var relocation = row.Relocation;
+        if (relocation.Type != ElfConstants.RArm64Relative || relocation.Addend < 0)
+        {
+            return false;
+        }
+
+        target = checked((ulong)relocation.Addend);
+        return true;
+    }
+
+    internal sealed record IndexedRelocation(
+        RelaRelocation Relocation,
+        ElfSectionSymbolIdentity? SectionSymbol,
+        bool IsDynamic);
+
+    private readonly record struct RelocationIdentity(
+        ulong Offset,
+        ulong Info,
+        long Addend,
+        ulong SourceAddress,
+        bool IsPlt);
+}

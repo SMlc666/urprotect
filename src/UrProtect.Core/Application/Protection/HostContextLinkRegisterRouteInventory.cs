@@ -20,7 +20,8 @@ internal static class HostContextLinkRegisterRouteInventory
         ElfFile file,
         IReadOnlyList<string> sectionNames,
         ElfFunctionSymbol selectedFunction,
-        IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions)
+        IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
+        BoundedRelocationOffsetIndex relocations)
     {
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
         {
@@ -102,7 +103,13 @@ internal static class HostContextLinkRegisterRouteInventory
         var incoming = new RouteState?[instructions.Count];
         var pending = new Queue<int>();
         var stackSlotWork = new StackSlotWorkBudget(MaximumStackSlotWork);
-        var entryRoots = GetEntryRoots(file, sectionNames, instructions, indexByAddress, out var entryRootsValid);
+        var entryRoots = GetEntryRoots(
+            file,
+            sectionNames,
+            instructions,
+            indexByAddress,
+            relocations,
+            out var entryRootsValid);
         if (!entryRootsValid)
         {
             return false;
@@ -142,6 +149,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 instructions[index].Address,
                 instruction,
                 before,
+                relocations,
                 stackSlotWork);
             if (stackSlotWork.Exceeded)
             {
@@ -214,6 +222,7 @@ internal static class HostContextLinkRegisterRouteInventory
         ulong address,
         Aarch64Instruction instruction,
         RouteState before,
+        BoundedRelocationOffsetIndex relocations,
         StackSlotWorkBudget stackSlotWork)
     {
         var state = before.Clone(stackSlotWork);
@@ -270,7 +279,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
             var addressValue = output.Index == 30 && output.Width != 64
                 ? null
-                : TryGetWrittenAddress(file, instruction, state, out var knownAddress)
+                : TryGetWrittenAddress(file, instruction, state, relocations, out var knownAddress)
                 ? knownAddress
                 : (ulong?)null;
             var hasKnownStackBase = TryGetWrittenStackBase(instruction, state, output, out var knownStackBase);
@@ -857,6 +866,7 @@ internal static class HostContextLinkRegisterRouteInventory
         ElfFile file,
         Aarch64Instruction instruction,
         RouteState state,
+        BoundedRelocationOffsetIndex relocations,
         out ulong address)
     {
         address = default;
@@ -932,7 +942,7 @@ internal static class HostContextLinkRegisterRouteInventory
             && state.RegisterAddresses[memory[0].Base.Index] is { } baseAddress
             && TryAddOffset(baseAddress, memory[0].Offset, out var slotAddress))
         {
-            return TryReadRelocatedPointer(file, slotAddress, out address);
+            return TryReadRelocatedPointer(file, relocations, slotAddress, out address);
         }
 
         return false;
@@ -1128,7 +1138,11 @@ internal static class HostContextLinkRegisterRouteInventory
         || mnemonic.StartsWith("STXP", StringComparison.OrdinalIgnoreCase)
         || mnemonic.StartsWith("STLXP", StringComparison.OrdinalIgnoreCase);
 
-    private static bool TryReadRelocatedPointer(ElfFile file, ulong slotAddress, out ulong target)
+    private static bool TryReadRelocatedPointer(
+        ElfFile file,
+        BoundedRelocationOffsetIndex relocations,
+        ulong slotAddress,
+        out ulong target)
     {
         target = default;
         if (!file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(slotAddress), sizeof(ulong), out var offset)
@@ -1140,30 +1154,25 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var raw = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
             checked((int)offset.Value), sizeof(ulong)));
-        var rows = file.RelaRelocations
-            .Concat(file.SectionRelocations.Select(row => row.Relocation))
-            .Where(row => row.Offset == slotAddress)
-            .DistinctBy(row => (row.Offset, row.Info, row.Addend, row.SourceAddress, row.IsPlt))
-            .ToArray();
-        if (rows.Length == 0)
+        if (!relocations.TryGetUnique(slotAddress, out var indexed))
+        {
+            return false;
+        }
+
+        if (indexed is null)
         {
             target = raw;
             return true;
         }
 
-        if (rows.Length != 1)
-        {
-            return false;
-        }
-
-        var relocation = rows[0];
+        var relocation = indexed.Relocation;
         if (relocation.Type == ElfConstants.RArm64Relative && relocation.Addend >= 0)
         {
             target = checked((ulong)relocation.Addend);
             return true;
         }
 
-        var sectionOwner = file.SectionRelocations.FirstOrDefault(row => row.Relocation == relocation)?.Symbol;
+        var sectionOwner = indexed.SectionSymbol;
         if (sectionOwner is { SectionIndex: not 0 } && sectionOwner.Value <= ulong.MaxValue - checked((ulong)Math.Max(0, relocation.Addend)))
         {
             target = sectionOwner.Value + checked((ulong)Math.Max(0, relocation.Addend));
@@ -1221,20 +1230,11 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<string> sectionNames,
         IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
         Dictionary<ulong, int> indexByAddress,
+        BoundedRelocationOffsetIndex relocations,
         out bool valid)
     {
         var roots = new HashSet<int>();
         var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
-        if (!LifecycleArrayRelocationIndex.TryCreate(
-                file.RelaRelocations,
-                file.SectionRelocations.Select(row => row.Relocation),
-                out var lifecycleRelocations)
-            || lifecycleRelocations is null)
-        {
-            valid = false;
-            return roots;
-        }
-
         var rootsValid = true;
         foreach (var function in file.FunctionSymbols)
         {
@@ -1277,8 +1277,9 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        foreach (var relocation in file.RelaRelocations.Concat(file.SectionRelocations.Select(row => row.Relocation)))
+        foreach (var indexedRelocation in relocations.Rows)
         {
+            var relocation = indexedRelocation.Relocation;
             if (relocation.Type == ElfConstants.RArm64IRelative && relocation.Addend >= 0)
             {
                 AddRoot(checked((ulong)relocation.Addend));
@@ -1337,7 +1338,7 @@ internal static class HostContextLinkRegisterRouteInventory
             for (ulong relative = 0; relative < size; relative += sizeof(ulong))
             {
                 var slotAddress = address + relative;
-                if (!TryReadLifecycleArrayPointer(file, slotAddress, lifecycleRelocations, out var target))
+                if (!TryReadLifecycleArrayPointer(file, slotAddress, relocations, out var target))
                 {
                     rootsValid = false;
                     return;
@@ -1356,7 +1357,7 @@ internal static class HostContextLinkRegisterRouteInventory
     private static bool TryReadLifecycleArrayPointer(
         ElfFile file,
         ulong slotAddress,
-        LifecycleArrayRelocationIndex relocations,
+        BoundedRelocationOffsetIndex relocations,
         out ulong target)
     {
         target = default;
