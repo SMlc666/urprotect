@@ -229,19 +229,44 @@ tests plus the relevant malformed-input path:
   facts. This negative establishes fail-closed behavior only and does not claim
   external-table support or widen indirect-call admission.
 - Generic BLR target provenance requires source-digest-bound closed-entry
-  evidence covering incoming direct-control-flow and exception/unwind landing
-  pad transfers; symbol extents, FDE ownership, and relocation records alone do
-  not prove this inventory. The HostContext profile may attach evidence only
-  through `HostContextProofContextFactory` for its exact dynamic entry after a
-  bounded whole-image scan (source at most 16 MiB, executable sections at most
-  1 MiB total). Every executable section must be aligned and file-backed, every
-  instruction must decode, relocated control-flow sites and external indirect
-  transfers fail closed, and direct edges into the selected extent interior
-  are rejected. If unwind metadata exists, it must parse with only empty or
-  `zR` CIE augmentation, no FDE augmentation payload, no LSDA/ARM landing-pad
-  sections, and one exact selected-function FDE. An entry symbol or FDE alone
-  never satisfies the gate. This HostContext inventory does not enumerate
-  jump-table owners or establish general BLR support.
+  evidence covering incoming direct-control-flow, call/return, lifecycle, and
+  exception/unwind landing-pad routes; symbol extents, FDE ownership, and
+  relocation records alone do not prove this inventory. The HostContext profile
+  may attach evidence only through `HostContextProofContextFactory` for its
+  exact dynamic entry after a bounded whole-image scan (source at most 16 MiB,
+  executable `PF_X PT_LOAD` bytes at most 1 MiB total). Every file-backed word
+  in those segments must be aligned and decode; a segment with an omitted
+  memory tail, overlapping executable extent, or undecodable instruction fails
+  closed. Direct transfers and preceding-instruction fallthrough into the
+  selected extent are rejected; nonselected computed transfers and selected
+  non-call computed transfers fail closed, and selected BLR self-recursion is
+  rejected because its callee-entry state is not merged into the original
+  function-entry seed. The exact X30 return provenance is followed across
+  decoded direct flow and modeled call continuations; unknown, clobbered, or
+  selected-interior return routes are not treated as ordinary exits.
+- The inventory includes ELF entry, function-symbol entries, and loader
+  `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots. Lifecycle arrays must
+  be bounded, file-backed, loader-stable (writable arrays require exact
+  `PT_GNU_RELRO` coverage), and their RELATIVE targets are resolved; a lifecycle
+  target into the selected extent rejects the proof. Until resolver return
+  values are modeled, any image-local IRELATIVE relocation or defined GNU IFUNC
+  invalidates the inventory. Data relocations and aligned raw words pointing
+  into the selected extent are checked, while a pointer value alone is not
+  considered an executed edge. In-image vtable, PLT/PLT0, and other computed
+  consumers are rejected unless the selected call passes its exact source
+  proof. Personality/LSDA, ARM exidx/extab, exception-return, and in-image
+  signal-return routes fail closed. Rehydration must rederive every retained
+  BLR claim from the source at the publication boundary, including HostContext
+  X0 field identity and guard proof; retained target metadata cannot prove
+  itself. An entry symbol or FDE alone never satisfies the gate.
+- This is an image-local claim, not a process-wide call-graph proof. External
+  DSOs/host callbacks that re-enter the selected function, external
+  `longjmp`/`setcontext` implementations, and external signal handlers that
+  rewrite saved contexts are outside the declared observation scope. The exact
+  selected HostContext dynamic entry is the only ABI seed; X0 represents the
+  documented HostContext argument. The inventory does not enumerate jump-table
+  owners or establish general BLR support; `child.general-ownership` remains
+  open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

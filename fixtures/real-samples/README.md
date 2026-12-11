@@ -676,27 +676,27 @@ production architecture-boundary check and protection-policy, PR manifest,
 and runtime-closure validators passed. These x86_64 CLI replays do not execute
 the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
-### Elimination Slice 8: BLR target provenance — current hosted record and review fixes
+### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier record is run
-[#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223),
-bound to code/evidence head `1821236`. CI was green; the artifact records **14
-validated positives / 20 rejections across all 34 selected rows**, and all six
-Slice 8 rows project as `CandidateNeedsValidation` /
+The latest hosted confirmation for the round-2 code is run
+[#48691042833](https://github.com/SMlc666/urprotect/actions/runs/48691042833),
+bound to code/evidence head `66331ea`. CI was green and the PR was clean; its
+artifact records **14 validated positives / 20 rejections across all 34
+selected rows**. All six Slice 8 rows project as `CandidateNeedsValidation` /
 `IndirectTargetUnresolved`, matching the locked local CLI results below. Run
-[#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at
-`85d092e` is the historical projection-gap record; run #48567233394 at
-`c5c51ba` is historical pre-review evidence. The original 14/20 baseline is
-attributed to [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. PR-tier only is confirmed; nightly and release remain open.
+[#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223) at
+`1821236` is the prior hosted confirmation; #48644979423 at `85d092e` is the
+historical projection-gap record; #48567233394 at `c5c51ba` is historical
+pre-review evidence. The original 14/20 baseline remains attributed to
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`. This is PR-tier evidence only; nightly and release remain open.
 
-Run #48652766223 confirms the producer-outcome projection fix at code head
-`1821236`. The stricter inventory and publication-revalidation changes in this
-round are newer than that evidence head; hosted confirmation of those changes
-remains pending. This documentation commit becomes the PR head; CI on this
-docs-only head is documentation confirmation, not a new evidence run.
+Run #48691042833 confirms the code at `66331ea`, not the review fixes made
+after that code head. Those newer code changes need a fresh hosted matrix run.
+This documentation commit becomes the PR head; CI on this docs-only head is
+documentation confirmation, not a new evidence run.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48652766223` / `1821236` | Current local CLI outcome after round 2 |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48691042833` / `66331ea` | Current local CLI outcome after round 3 |
 | --- | --- | --- | --- | --- |
 | `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
 | `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
@@ -709,39 +709,45 @@ Run #48644979423 historically projected these rows as `Unknown` because its
 normalizer did not recognize the exact closed-entry diagnostic. The projection
 fix accepts only the unique matching function-level error and top-level failed
 `SemanticPlan` record with unpublished output, and emits a fixed safe summary
-with the original offset. Run #48652766223 confirms the fix at code head
-`1821236`; the independent checker remains unchanged, and ambiguous, malformed,
-unsafe, or unbound reports remain `Unknown`.
+with the original offset. Run #48691042833 confirms the projection and
+round-2 inventory/publication code at `66331ea`; the independent checker
+remains unchanged, and ambiguous, malformed, unsafe, or unbound reports remain
+`Unknown`.
 
 The review fixes require PT_GNU_RELRO coverage before a RELATIVE slot can be
 treated as immutable; discard address provenance after W-register arithmetic;
 invalidate X19–X29 across Go or unknown-ABI calls; and enforce ARM64 Go pclntab
 quantum 4 plus aligned text, entries, and ranges. The HostContext production
-inventory now scans every file-backed word in each `PF_X PT_LOAD`, independent
-of section flags. It rejects external direct transfers into any selected byte,
-recursive selected direct calls, fallthrough into the selected entry, selected
-non-call or external unbounded computed transfers, non-link-register `RET`,
-`SVC`, and IRELATIVE/IFUNC resolver entries in the selected extent. Unwind
-metadata with personality/LSDA landing-pad routes is rejected. Rehydration
-rederives this source-bound inventory for every selected BLR before Native
+inventory scans every file-backed word in each `PF_X PT_LOAD`, independent of
+section flags. It rejects in-image direct transfers into the selected extent,
+entry fallthrough, selected self-recursion, unbounded computed transfers,
+unproven X30 exits/returns, lifecycle callbacks into the selected extent,
+unmodeled IRELATIVE/IFUNC resolvers, and exception/unwind metadata that may
+install an in-image landing pad. Rehydration rederives both the closed-entry
+inventory and the HostContext X0 callback/guard proof from source before Native
 Image publication. Exact symbol/FDE and relocation evidence alone still does
 not establish inventory for these six locked ELFs, so they fail closed; Git's
 slot `0x3a13f0` also fails the separate RELRO requirement. These are unresolved
 blockers, not impossibility findings or validated positives.
 `child.general-ownership` remains open. The HostContext inventory does not
-enumerate jump-table owners or change those six row outcomes.
+enumerate jump-table owners.
 
-For this round, the managed test assembly and Release CLI built with zero
-warnings/errors; the direct focused-method harness passed 23/23 inventory and
-production-default rehydration methods. The architecture-boundary self-test and
-AArch64 encoding checks passed. The cross-built CFI fixture has distinct R, RX,
-and R loads. The six fresh archive and extracted-member digests matched the
-policy; all six Release CLI runs exited 4 with no candidate and the precise
+The inventory claim is image-local. External DSOs and host callbacks that may
+re-enter the selected function, external `longjmp`/`setcontext` implementations,
+and external signal handlers that rewrite a signal context are outside its
+declared observation scope; in-image `SVC`, exception returns, unbounded `BR`,
+and unresolved loader entries fail closed. The exact HostContext dynamic entry
+is the only ABI seed, with X0 treated as the documented HostContext argument;
+callers that violate that API contract are not validated here.
+
+For this round, the managed test assembly and Release CLI build with zero
+warnings/errors; focused red-before-fix and positive regressions are recorded
+in the plan. The six fresh archive and extracted-member digests match policy;
+all six Release CLI runs exit 4 with no candidate and the precise
 `IndirectTargetUnresolved` outcomes in the table. These x86_64 replays do not
-execute AArch64 target behavior. The 14/20 hosted result remains the artifact
-at code/evidence head `1821236`; round-2 code changes await a fresh hosted
-matrix run. No Slice 8 row is a validated positive under the stricter local
-proof.
+execute AArch64 target behavior. Run #48691042833 records the prior code head
+`66331ea`; the code changes after it need a fresh hosted matrix run. No Slice 8
+row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
 [#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)

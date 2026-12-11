@@ -782,37 +782,38 @@ run. Nightly and release remain open.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier record is run
-[#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223),
-bound to code/evidence head `1821236`. CI was green; the artifact reports
-**14 validated positives / 20 rejections among 34 selected rows**. All six
-Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
-their selected BLR offsets: `aria2` 4,740; `cpio` 92,644; `gnu-tar` 262,292;
-`git` 2,599,656; `caddy` `0x4714f8`; and `git-lfs` `0x4684a8`. They publish no
-candidate. The original 14/20 baseline remains attributed to run
-[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`; #48567233394 at `c5c51ba` is historical pre-review evidence,
-and #48644979423 at `85d092e` is the superseded projection-gap run. This is
+The latest hosted confirmation for the round-2 code is run
+[#48691042833](https://github.com/SMlc666/urprotect/actions/runs/48691042833),
+bound to code/evidence head `66331ea`. CI was green and the PR was clean; its
+artifact records **14 validated positives / 20 rejections among 34 selected
+rows**. It reports all six Slice 8 rows as `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`, with no candidate: `aria2` `dynsym:27` at 4,740;
+`cpio` `dynsym:141` at 92,644; `gnu-tar` `dynsym:240` at 262,292; `git`
+`dynsym:262` at 2,599,656; `caddy` `dynsym:140` at `0x4714f8`; and `git-lfs`
+`dynsym:83` at `0x4684a8`. The original 14/20 baseline remains attributed to
+run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code/evidence head `a424d30`; #48567233394 at `c5c51ba` is historical
+pre-review evidence, #48644979423 at `85d092e` is the historical projection-gap
+run, and #48652766223 at `1821236` is the prior hosted confirmation. This is
 PR-tier evidence only; nightly and release remain open.
 
-Run #48652766223 confirms the closed-entry diagnostic projection fix at its
-code head. The stricter inventory and publication-revalidation changes in this
-round are newer than that evidence head, so hosted confirmation of those code
-changes remains pending. This documentation commit becomes the PR head; CI on
-this docs-only head is documentation confirmation, not a new evidence run.
+The current review fixes after `66331ea` are newer than that artifact and need
+a fresh hosted matrix run. This documentation commit becomes the PR head; CI
+on this docs-only head confirms documentation only, not new evidence.
 
-The inventory scans every file-backed word in every `PF_X` `PT_LOAD`, not just
-sections marked executable, and fails closed on undecodable or unbounded
-segments. It rejects direct transfers into any selected byte, entry fallthrough,
-unbounded computed transfers, non-link-register `RET`, `SVC`, and in-range
-IRELATIVE/IFUNC resolver entries; unwind metadata with landing-pad routes is
-not accepted. Rehydration independently rederives the source-bound inventory
-for selected BLRs before publishing a Native Image. The six locked rows remain
-blocked because their exact images do not establish the required inventory;
-Git's RELATIVE slot `0x3a13f0` also fails the separate RELRO requirement. These
-are unresolved engineering debt, not impossibility findings or validated
-positives. `child.general-ownership` remains open. The inventory does not
-enumerate jump-table owners or change those six row outcomes.
+The source-bound inventory scans every file-backed word in every `PF_X`
+`PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
+transfers into the selected extent, entry fallthrough, unbounded computed
+transfers, unsafe X30 return routes, loader lifecycle/resolver entries, and
+unwind metadata that can introduce landing-pad routes. Rehydration rederives
+the closed-entry inventory and HostContext X0 callback/guard proof from the
+source ELF before Native Image publication. Direct and relocated data pointers
+are checked; in-image vtable/PLT computed transfers fail closed unless they
+meet the selected-call proof. External DSOs, host callbacks that re-enter the
+selected function, signal-context edits, and external `longjmp`/context-restore
+implementations are outside this image-local inventory scope. The six locked
+rows remain unresolved blockers, not impossibility findings or validated
+positives. `child.general-ownership` remains open.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
