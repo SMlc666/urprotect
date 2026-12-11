@@ -14,6 +14,7 @@ internal static class HostContextLinkRegisterRouteInventory
 {
     private const int MaximumInstructions = 65_536;
     private const int MaximumStackSlots = 4_096;
+    private const long MaximumStackSlotWork = 1_048_576;
 
     public static bool IsClosed(
         ElfFile file,
@@ -100,9 +101,20 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var incoming = new RouteState?[instructions.Count];
         var pending = new Queue<int>();
-        foreach (var entry in GetEntryRoots(file, sectionNames, instructions, indexByAddress))
+        var stackSlotWork = new StackSlotWorkBudget(MaximumStackSlotWork);
+        var entryRoots = GetEntryRoots(file, sectionNames, instructions, indexByAddress, out var entryRootsValid);
+        if (!entryRootsValid)
+        {
+            return false;
+        }
+
+        foreach (var entry in entryRoots)
         {
             MergeAt(entry, RouteState.CreateEntry());
+            if (stackSlotWork.Exceeded)
+            {
+                return false;
+            }
         }
 
         // No code may be silently omitted from the source-only entry inventory:
@@ -124,7 +136,17 @@ internal static class HostContextLinkRegisterRouteInventory
             }
 
             var instruction = instructions[index].Instruction;
-            var after = Transfer(file, selectedFunction, instructions[index].Address, instruction, before);
+            var after = Transfer(
+                file,
+                selectedFunction,
+                instructions[index].Address,
+                instruction,
+                before,
+                stackSlotWork);
+            if (stackSlotWork.Exceeded)
+            {
+                return false;
+            }
             if (externalExits[index] && IsUnsafeExit(after.LinkRegister, selectedFunction))
             {
                 return false;
@@ -143,7 +165,12 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 var outgoing = edge.IsCallTarget
                     ? after.CreateCalleeEntry()
-                    : after.Clone();
+                    : after.Clone(stackSlotWork);
+                if (stackSlotWork.Exceeded)
+                {
+                    return false;
+                }
+
                 if (!MergeAt(edge.TargetIndex, outgoing))
                 {
                     updates++;
@@ -151,6 +178,11 @@ internal static class HostContextLinkRegisterRouteInventory
                     {
                         return false;
                     }
+                }
+
+                if (stackSlotWork.Exceeded)
+                {
+                    return false;
                 }
             }
         }
@@ -166,7 +198,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
 
-            if (incoming[targetIndex]!.MergeFrom(outgoing, selectedFunction))
+            if (incoming[targetIndex]!.MergeFrom(outgoing, selectedFunction, stackSlotWork))
             {
                 pending.Enqueue(targetIndex);
                 return false;
@@ -181,9 +213,10 @@ internal static class HostContextLinkRegisterRouteInventory
         ElfFunctionSymbol selectedFunction,
         ulong address,
         Aarch64Instruction instruction,
-        RouteState before)
+        RouteState before,
+        StackSlotWorkBudget stackSlotWork)
     {
-        var state = before.Clone();
+        var state = before.Clone(stackSlotWork);
         if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
             || instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
                 && instruction.Properties.HasFlag(Aarch64InstructionProperties.Call))
@@ -208,7 +241,7 @@ internal static class HostContextLinkRegisterRouteInventory
             return state;
         }
 
-        var stackHandled = TryTransferLinkRegisterStackAccess(instruction, state);
+        var stackHandled = TryTransferLinkRegisterStackAccess(instruction, state, stackSlotWork);
         var writtenRegisters = GetWrittenRegisters(instruction);
         foreach (var output in writtenRegisters)
         {
@@ -260,7 +293,10 @@ internal static class HostContextLinkRegisterRouteInventory
         return state;
     }
 
-    private static bool TryTransferLinkRegisterStackAccess(Aarch64Instruction instruction, RouteState state)
+    private static bool TryTransferLinkRegisterStackAccess(
+        Aarch64Instruction instruction,
+        RouteState state,
+        StackSlotWorkBudget stackSlotWork)
     {
         var isLoad = instruction.Mnemonic.StartsWith("LD", StringComparison.OrdinalIgnoreCase);
         var isStore = instruction.Mnemonic.StartsWith("ST", StringComparison.OrdinalIgnoreCase);
@@ -280,7 +316,7 @@ internal static class HostContextLinkRegisterRouteInventory
         {
             if (isStore)
             {
-                state.StackSlots.Clear();
+                ClearStackSlots(state, stackSlotWork);
             }
 
             return false;
@@ -292,7 +328,7 @@ internal static class HostContextLinkRegisterRouteInventory
             if (isStore)
             {
                 // An untracked base or indexed address may alias any saved frame slot.
-                state.StackSlots.Clear();
+                ClearStackSlots(state, stackSlotWork);
             }
 
             return false;
@@ -325,7 +361,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 if (isStore)
                 {
-                    state.StackSlots.Clear();
+                    ClearStackSlots(state, stackSlotWork);
                 }
 
                 return false;
@@ -335,7 +371,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 if (isStore)
                 {
-                    InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length));
+                    InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length), stackSlotWork);
                 }
 
                 UpdateStackPointer(memory, state, baseOffset);
@@ -345,8 +381,8 @@ internal static class HostContextLinkRegisterRouteInventory
             var slot = checked(memoryAddress + checked((long)linkIndex * elementSize));
             if (isStore)
             {
-                InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length));
-                state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
+                InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length), stackSlotWork);
+                TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
             {
@@ -373,8 +409,8 @@ internal static class HostContextLinkRegisterRouteInventory
 
             if (isStore)
             {
-                InvalidateStackSlots(state, slot, sizeof(ulong));
-                state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
+                InvalidateStackSlots(state, slot, sizeof(ulong), stackSlotWork);
+                TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
             {
@@ -395,11 +431,11 @@ internal static class HostContextLinkRegisterRouteInventory
         {
             if (TryGetStackMemoryAddress(memory, baseOffset, out var storeAddress))
             {
-                InvalidateStackSlots(state, storeAddress, memory.AccessSize);
+                InvalidateStackSlots(state, storeAddress, memory.AccessSize, stackSlotWork);
             }
             else
             {
-                state.StackSlots.Clear();
+                ClearStackSlots(state, stackSlotWork);
             }
         }
 
@@ -407,11 +443,20 @@ internal static class HostContextLinkRegisterRouteInventory
         return true;
     }
 
-    private static void InvalidateStackSlots(RouteState state, long storeAddress, int accessSize)
+    private static void InvalidateStackSlots(
+        RouteState state,
+        long storeAddress,
+        int accessSize,
+        StackSlotWorkBudget stackSlotWork)
     {
         if (accessSize <= 0 || storeAddress > long.MaxValue - accessSize)
         {
-            state.StackSlots.Clear();
+            ClearStackSlots(state, stackSlotWork);
+            return;
+        }
+
+        if (!stackSlotWork.TryCharge(state.StackSlots.Count))
+        {
             return;
         }
 
@@ -424,6 +469,25 @@ internal static class HostContextLinkRegisterRouteInventory
                 state.StackSlots.Remove(slot);
             }
         }
+    }
+
+    private static void ClearStackSlots(RouteState state, StackSlotWorkBudget stackSlotWork)
+    {
+        if (stackSlotWork.TryCharge(state.StackSlots.Count))
+        {
+            state.StackSlots.Clear();
+        }
+    }
+
+    private static void TrySaveLinkRegisterSlot(RouteState state, long slot, StackSlotWorkBudget stackSlotWork)
+    {
+        if (!state.StackSlots.ContainsKey(slot) && state.StackSlots.Count >= MaximumStackSlots)
+        {
+            stackSlotWork.Exceeded = true;
+            return;
+        }
+
+        state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);
     }
 
     private static void UpdateStackPointer(Aarch64MemoryReference memory, RouteState state, long baseOffset)
@@ -752,9 +816,12 @@ internal static class HostContextLinkRegisterRouteInventory
         ElfFile file,
         IReadOnlyList<string> sectionNames,
         IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
-        Dictionary<ulong, int> indexByAddress)
+        Dictionary<ulong, int> indexByAddress,
+        out bool valid)
     {
         var roots = new HashSet<int>();
+        var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
+        var rootsValid = true;
         foreach (var function in file.FunctionSymbols)
         {
             if (indexByAddress.TryGetValue(function.Value, out var index))
@@ -814,6 +881,7 @@ internal static class HostContextLinkRegisterRouteInventory
             roots.Add(0);
         }
 
+        valid = rootsValid;
         return roots;
 
         void AddRoot(ulong address)
@@ -826,12 +894,28 @@ internal static class HostContextLinkRegisterRouteInventory
 
         void AddArrayRoots(ulong address, ulong size)
         {
-            if (size == 0
-                || size % sizeof(ulong) != 0
+            if (size == 0)
+            {
+                return;
+            }
+
+            if (size % sizeof(ulong) != 0
                 || size > 1024 * 1024
                 || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var offset)
                 || offset.Value > (ulong)file.Bytes.Length
                 || size > (ulong)file.Bytes.Length - offset.Value)
+            {
+                rootsValid = false;
+                return;
+            }
+
+            if (!lifecycleArrayBudget.TryReserve(address, size, out var alreadyScanned))
+            {
+                rootsValid = false;
+                return;
+            }
+
+            if (alreadyScanned)
             {
                 return;
             }
@@ -839,8 +923,13 @@ internal static class HostContextLinkRegisterRouteInventory
             for (ulong relative = 0; relative < size; relative += sizeof(ulong))
             {
                 var slotAddress = address + relative;
-                if (!TryReadRelocatedPointer(file, slotAddress, out var target)
-                    || target is 0 or ulong.MaxValue)
+                if (!TryReadRelocatedPointer(file, slotAddress, out var target))
+                {
+                    rootsValid = false;
+                    return;
+                }
+
+                if (target is 0 or ulong.MaxValue)
                 {
                     continue;
                 }
@@ -942,6 +1031,33 @@ internal static class HostContextLinkRegisterRouteInventory
 
     private readonly record struct SavedLinkValue(LinkValue LinkRegister, ulong? Address);
 
+    private sealed class StackSlotWorkBudget
+    {
+        private readonly long maximum;
+        private long used;
+
+        public StackSlotWorkBudget(long maximum)
+        {
+            this.maximum = maximum;
+        }
+
+        public bool Exceeded { get; set; }
+
+        public bool TryCharge(int slots) => TryCharge((long)slots);
+
+        public bool TryCharge(long slots)
+        {
+            if (Exceeded || slots < 0 || slots > maximum - used)
+            {
+                Exceeded = true;
+                return false;
+            }
+
+            used += slots;
+            return true;
+        }
+    }
+
     private sealed class RouteState
     {
         public LinkValue LinkRegister { get; set; }
@@ -989,15 +1105,27 @@ internal static class HostContextLinkRegisterRouteInventory
             return callee;
         }
 
-        public RouteState Clone() => new(
-            LinkRegister,
-            (ulong?[])RegisterAddresses.Clone(),
-            (long?[])RegisterStackBases.Clone(),
-            StackPointerOffset,
-            new Dictionary<long, SavedLinkValue>(StackSlots));
-
-        public bool MergeFrom(RouteState other, ElfFunctionSymbol selectedFunction)
+        public RouteState Clone(StackSlotWorkBudget stackSlotWork)
         {
+            stackSlotWork.TryCharge(StackSlots.Count);
+            return new RouteState(
+                LinkRegister,
+                (ulong?[])RegisterAddresses.Clone(),
+                (long?[])RegisterStackBases.Clone(),
+                StackPointerOffset,
+                new Dictionary<long, SavedLinkValue>(StackSlots));
+        }
+
+        public bool MergeFrom(
+            RouteState other,
+            ElfFunctionSymbol selectedFunction,
+            StackSlotWorkBudget stackSlotWork)
+        {
+            if (!stackSlotWork.TryCharge(checked((long)StackSlots.Count + other.StackSlots.Count)))
+            {
+                return false;
+            }
+
             var changed = false;
             var mergedLink = LinkValue.Merge(LinkRegister, other.LinkRegister, selectedFunction);
             if (mergedLink != LinkRegister)
@@ -1062,8 +1190,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
             if (StackSlots.Count > MaximumStackSlots)
             {
-                StackSlots.Clear();
-                changed = true;
+                stackSlotWork.Exceeded = true;
             }
 
             return changed;

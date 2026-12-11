@@ -9,6 +9,48 @@ using UrProtect.Core.UnwindMetadata;
 
 namespace UrProtect.Core.Application.Protection;
 
+internal sealed class LifecycleArrayWorkBudget
+{
+    private const ulong MaximumAggregateBytes = 1024 * 1024;
+    private const ulong MaximumAggregateSlots = MaximumAggregateBytes / sizeof(ulong);
+    private readonly HashSet<(ulong Address, ulong Size)> scannedRanges = new();
+    private ulong scannedBytes;
+    private ulong scannedSlots;
+
+    public bool TryReserve(ulong address, ulong size, out bool alreadyScanned)
+    {
+        alreadyScanned = false;
+        if (size == 0)
+        {
+            return true;
+        }
+
+        if (size > MaximumAggregateBytes || size % sizeof(ulong) != 0)
+        {
+            return false;
+        }
+
+        var range = (address, size);
+        if (!scannedRanges.Add(range))
+        {
+            alreadyScanned = true;
+            return true;
+        }
+
+        var slots = size / sizeof(ulong);
+        if (size > MaximumAggregateBytes - scannedBytes
+            || slots > MaximumAggregateSlots - scannedSlots)
+        {
+            scannedRanges.Remove(range);
+            return false;
+        }
+
+        scannedBytes += size;
+        scannedSlots += slots;
+        return true;
+    }
+}
+
 /// <summary>
 /// Derives a bounded closed-entry inventory for the exact HostContext entry
 /// from the source ELF. This is deliberately stricter than ordinary symbol/FDE
@@ -630,6 +672,7 @@ internal static class HostContextClosedEntryInventory
         ulong rangeStart,
         ulong rangeSize)
     {
+        var lifecycleArrayBudget = new LifecycleArrayWorkBudget();
         var lifecycleTags = new HashSet<ulong>
         {
             ElfConstants.DtInit,
@@ -692,7 +735,8 @@ internal static class HostContextClosedEntryInventory
                     addressRows[0].Value,
                     sizeRows[0].Value,
                     rangeStart,
-                    rangeSize))
+                    rangeSize,
+                    lifecycleArrayBudget))
             {
                 return true;
             }
@@ -721,7 +765,8 @@ internal static class HostContextClosedEntryInventory
                     section.Address,
                     section.Size,
                     rangeStart,
-                    rangeSize))
+                    rangeSize,
+                    lifecycleArrayBudget))
             {
                 return true;
             }
@@ -735,7 +780,8 @@ internal static class HostContextClosedEntryInventory
         ulong arrayAddress,
         ulong arraySize,
         ulong rangeStart,
-        ulong rangeSize)
+        ulong rangeSize,
+        LifecycleArrayWorkBudget lifecycleArrayBudget)
     {
         if (arraySize == 0)
         {
@@ -757,6 +803,16 @@ internal static class HostContextClosedEntryInventory
             || arraySize > (ulong)file.Bytes.Length - fileOffset.Value)
         {
             return false;
+        }
+
+        if (!lifecycleArrayBudget.TryReserve(arrayAddress, arraySize, out var alreadyScanned))
+        {
+            return false;
+        }
+
+        if (alreadyScanned)
+        {
+            return true;
         }
 
         if (!IsLoaderStableFileBackedRange(file, arrayAddress, arraySize))

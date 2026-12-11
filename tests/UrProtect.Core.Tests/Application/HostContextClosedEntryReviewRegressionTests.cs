@@ -241,6 +241,60 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void StraightLineStackSlotStateWorkExhaustsAggregateInventoryBudget()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var sectionNameTable = file.SectionHeaders[file.Header.SectionNameIndex];
+        var sectionNameBytes = file.Bytes.Slice(
+            checked((int)sectionNameTable.Offset),
+            checked((int)sectionNameTable.Size));
+        var sectionNames = new string[file.SectionHeaders.Count];
+        for (var index = 0; index < sectionNames.Length; index++)
+        {
+            Assert.True(ElfParserUtilities.TryReadString(
+                sectionNameBytes,
+                file.SectionHeaders[index].Name,
+                out sectionNames[index]));
+        }
+
+        var decoder = new AsmStoneAdapter();
+        var instructions = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        const int uniqueSlots = 1_500;
+        for (var index = 0; index < uniqueSlots; index++)
+        {
+            // STR X30, [SP, #(index * 8)]; unique slots make each straight-line
+            // state clone grow, without requiring a CFG merge to expose the cost.
+            var encoding = 0xF90003FEu | (checked((uint)index) << 10);
+            var address = checked(selected.Value + ((ulong)index * sizeof(uint)));
+            var decoded = decoder.Decode(encoding, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructions.Add((address, decoded.Instruction!));
+        }
+
+        Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            sectionNames,
+            selected,
+            instructions));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LifecycleArrayBudgetDeduplicatesRangesAndCapsAggregateBytesAndSlots()
+    {
+        var budget = new LifecycleArrayWorkBudget();
+        const ulong firstAddress = 0x1000;
+        const ulong oneMiB = 1024 * 1024;
+
+        Assert.True(budget.TryReserve(firstAddress, oneMiB, out var duplicate));
+        Assert.False(duplicate);
+        Assert.True(budget.TryReserve(firstAddress, oneMiB, out duplicate));
+        Assert.True(duplicate);
+        Assert.False(budget.TryReserve(firstAddress + oneMiB, sizeof(ulong), out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SelectedFunctionCannotReturnWithItsInFunctionCallContinuationInX30()
     {
         var (source, file, selected, observer) = ReadStaticFixture();
