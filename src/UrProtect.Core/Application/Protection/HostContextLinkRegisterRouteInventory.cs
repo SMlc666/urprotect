@@ -194,7 +194,12 @@ internal static class HostContextLinkRegisterRouteInventory
             state.SetLinkRegister(
                 continuation,
                 IsInside(selectedFunction, continuation));
-            for (var register = 0; register <= 18; register++)
+            // This image-wide route walk carries no call-effect contract for
+            // arbitrary callees. In particular, Go ABIInternal has no
+            // callee-saved X19-X29, and unknown ABIs provide no preservation
+            // guarantee. Match the indirect-call provenance rule by discarding
+            // all general-register provenance through X29 at each call.
+            for (var register = 0; register <= 29; register++)
             {
                 state.RegisterAddresses[register] = null;
                 state.RegisterStackBases[register] = null;
@@ -542,14 +547,17 @@ internal static class HostContextLinkRegisterRouteInventory
         out ulong address)
     {
         address = default;
-        if ((instruction.Mnemonic is "ADR" or "ADRP") && instruction.DirectTarget is { } pcRelative)
+        if ((instruction.Mnemonic.Equals("ADR", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("ADRP", StringComparison.OrdinalIgnoreCase))
+            && instruction.DirectTarget is { } pcRelative)
         {
             address = pcRelative;
             return true;
         }
 
         var inputs = GetInputRegisters(instruction);
-        if (instruction.Mnemonic is "ADD" or "SUB")
+        if (instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
+            || instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
         {
             var immediate = instruction.Operands
                 .Where(operand => operand.Kind == Aarch64OperandKind.Immediate && operand.Immediate is not null)
@@ -561,7 +569,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 && state.RegisterAddresses[inputs[0].Index] is { } sourceAddress)
             {
                 var delta = immediate[0];
-                if (instruction.Mnemonic == "SUB")
+                if (instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
                 {
                     delta = checked(-delta);
                 }
@@ -579,7 +587,7 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        if (instruction.Mnemonic == "MOV" && inputs.Length == 1)
+        if (instruction.Mnemonic.Equals("MOV", StringComparison.OrdinalIgnoreCase) && inputs.Length == 1)
         {
             if (state.RegisterAddresses[inputs[0].Index] is { } inputAddress)
             {
