@@ -283,6 +283,17 @@ internal static class HostContextLinkRegisterRouteInventory
             .Where(operand => operand.Kind == Aarch64OperandKind.RegisterPair)
             .SelectMany(operand => operand.Registers)
             .ToArray();
+        if (pair.Length == 0
+            && (instruction.Mnemonic.Equals("STP", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase)))
+        {
+            pair = (isStore ? GetInputRegisters(instruction) : GetWrittenRegisters(instruction))
+                .Where(register => register.Class == Aarch64RegisterClass.General
+                    && register.Index < 31
+                    && register.Role is not (Aarch64RegisterRole.Zero or Aarch64RegisterRole.StackPointer))
+                .ToArray();
+        }
+
         var single = GetInputRegisters(instruction).Where(IsLinkRegister).ToArray();
         if (pair.Length > 0)
         {
@@ -293,12 +304,16 @@ internal static class HostContextLinkRegisterRouteInventory
                 return true;
             }
 
-            if (!TryGetStackMemoryAddress(memory, baseOffset, out var memoryAddress))
+            var elementSize = pair[0].Width / 8;
+            if (elementSize <= 0
+                || pair.Any(register => register.Width / 8 != elementSize)
+                || memory.AccessSize != elementSize
+                || !TryGetStackMemoryAddress(memory, baseOffset, out var memoryAddress))
             {
                 return false;
             }
 
-            var slot = memoryAddress + checked(linkIndex * sizeof(ulong));
+            var slot = memoryAddress + checked((long)linkIndex * elementSize);
             if (isStore)
             {
                 state.StackSlots[slot] = new SavedLinkValue(state.LinkRegister, state.RegisterAddresses[30]);

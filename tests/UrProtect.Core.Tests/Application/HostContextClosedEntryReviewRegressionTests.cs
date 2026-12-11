@@ -71,6 +71,34 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void StackPairX30SaveUsesSecondElementSlotForReload()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        Assert.Equal(0UL, selected.Size % sizeof(uint));
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 4);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^4] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var currentSelected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(parsed.File, currentSelected, out var failure));
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SelectedFunctionCannotReturnWithItsInFunctionCallContinuationInX30()
     {
         var (source, file, selected, observer) = ReadStaticFixture();
