@@ -850,7 +850,7 @@ The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.j
 
 ## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
 
-**Current hosted evidence of record.** Run [#48838658504](https://github.com/SMlc666/urprotect/actions/runs/48838658504) is green and PR-clean at code/evidence head `b9aaa68`. Its PR-tier artifact records 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are earlier hosted records. Nightly and release remain open. Run #48838658504 is the current hosted confirmation through `b9aaa68`; the complete pair/RMW write handling, stack-derived pointer escape handling, and owner-provider index reuse added for this re-review postdate that head and require a fresh hosted matrix run. CI on a later docs-only PR head confirms documentation, not new behavior evidence.
+**Current hosted evidence of record.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) is green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact records 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. The pair-lane correction in commit `9d61c87` postdates hosted code/evidence head `6c760e5` and requires a fresh hosted matrix run. CI on a later docs-only PR head confirms documentation, not new behavior evidence.
 
 The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
 
@@ -888,7 +888,38 @@ The confirmation re-review 4 fixes close three additional soundness/work gaps. `
 
 The scope is deliberately image-local. It does not claim `child.general-ownership` closure, arbitrary jump-table ownership, or process-wide absence of external callbacks. A route class not represented by bounded source evidence leaves the proof unavailable; it does not become an implicit safe exit.
 
-Local verification for confirmation re-review 6: the test-project Release build completed with zero warnings/errors. The direct-invocation harness passed 17/17 focused cases, including generated decoder memory-write families, FMOV stack-pointer escape, repeated RELATIVE-owner lookup, and shared owner/inventory relocation indexing. The relative-owner enumeration regression was red before the cache (eight calls re-enumerated both source lists) and now observes each list once. The filtered VSTest build completed, but VSTest could not connect to its testhost within 90 seconds; no suite pass is claimed. All six locked member digests matched policy. Their fresh Release CLI runs each exited 4, published no candidate, and retained `CandidateNeedsValidation` / `IndirectTargetUnresolved`: `aria2` dynsym:27 at 4,740; `cpio` dynsym:141 at 92,644; `gnu-tar` dynsym:240 at 262,292; `git` dynsym:262 at 2,599,656; `caddy` dynsym:140 at 4,658,424; and `git-lfs` dynsym:83 at 4,621,480. Each says the source-digest-bound closed-entry inventory is not established. These x86_64 replays do not execute AArch64 target behavior. Run #48838658504 confirms hosted evidence through code head `b9aaa68`; the complete memory-effect and stack-pointer escape fixes after that head need their own hosted matrix confirmation.
+Local verification for confirmation re-review 6: the test-project Release build completed with zero warnings/errors. The direct-invocation harness passed 17/17 focused cases, including generated decoder memory-write families, FMOV stack-pointer escape, repeated RELATIVE-owner lookup, and shared owner/inventory relocation indexing. The relative-owner enumeration regression was red before the cache (eight calls re-enumerated both source lists) and now observes each list once. The filtered VSTest build completed, but VSTest could not connect to its testhost within 90 seconds; no suite pass is claimed. All six locked member digests matched policy. Their fresh Release CLI runs each exited 4, published no candidate, and retained `CandidateNeedsValidation` / `IndirectTargetUnresolved`: `aria2` dynsym:27 at 4,740; `cpio` dynsym:141 at 92,644; `gnu-tar` dynsym:240 at 262,292; `git` dynsym:262 at 2,599,656; `caddy` dynsym:140 at 4,658,424; and `git-lfs` dynsym:83 at 4,621,480. Each says the source-digest-bound closed-entry inventory is not established. These x86_64 replays do not execute AArch64 target behavior. Run #48838658504 confirms hosted evidence through code head `b9aaa68`; run #48855581996 is the later hosted confirmation through `6c760e5`.
+
+## PR #61 confirmation re-review 7 — generated pair-transfer lane identity
+
+The route inventory now handles every generated-table GPR pair form that the
+decoder classifies: STP/LDP W and X offset, pre-index, and post-index forms;
+STNP/LDNP W and X offset forms. It preserves both ordered lanes, including
+XZR/WZR placeholders, so a zero lane cannot shift the stack-slot identity.
+Unknown or malformed pair shapes clear the affected saved-X30 and stack-base
+facts rather than falling through to scalar `AccessSize` handling. The exact
+forms are enumerated in the regression-test comment against
+`A64GeneratedInstructionTable.cs`; non-GPR pair forms remain unclassified and
+fail closed.
+
+Regressions `LdnpWithZeroFirstLaneCannotRestoreX30FromFirstSlot`,
+`StnpSecondLaneStackBaseSpillSurvivesFirstLaneOverwriteAndInvalidatesAtCall`,
+and `StpLdpZeroLanePositionsCannotShiftX30SlotIdentity` were red before the
+fix and pass after it. Existing positive coverage
+`StackPairX30SaveUsesSecondElementSlotForReload` still passes. The Release test
+project build succeeded with zero warnings/errors. A direct-invocation harness
+passed these four pair-lane cases; filtered VSTest again failed to connect to
+testhost within 90 seconds, so no VSTest suite pass is claimed.
+
+After the fix, all six locked Release CLI replays still exit 4 without
+publishing candidates and retain `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`: `aria2` dynsym:27 at 4,740; `cpio` dynsym:141 at
+92,644; `gnu-tar` dynsym:240 at 262,292; `git` dynsym:262 at 2,599,656;
+`caddy` dynsym:140 at 4,658,424; and `git-lfs` dynsym:83 at 4,621,480. The
+latest hosted artifact is run #48855581996, bound to code/evidence head
+`6c760e5`, and predates commit `9d61c87`; a fresh hosted matrix run must
+confirm the pair-lane fix. The local x86_64 replays do not execute AArch64
+target behavior.
 
 ## PR #61 CI regression — HostContext callback revalidation scope
 

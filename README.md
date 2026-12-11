@@ -783,8 +783,8 @@ run. Nightly and release remain open.
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
 The current hosted PR-tier evidence of record is run
-[#48838658504](https://github.com/SMlc666/urprotect/actions/runs/48838658504),
-bound to code/evidence head `b9aaa68`. Its green, PR-clean artifact records
+[#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996),
+bound to code/evidence head `6c760e5`. Its green, PR-clean artifact records
 **14 validated positives / 20 rejections among 34 selected rows**. All six
 Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
 no candidate: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
@@ -795,10 +795,11 @@ original 14/20 baseline remains attributed to run
 at code/evidence head `a424d30`; #48816010838 at `0268b8b`, #48784099591 at
 `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`,
 #48652766223 at `1821236`, #48644979423 at `85d092e`, and #48567233394 at
-`c5c51ba` are historical hosted records. Nightly and release remain open.
-The complete memory-effect and stack-derived-pointer escape fixes after
-`b9aaa68` need their own hosted matrix confirmation. This docs commit's CI is
-a later PR-head confirmation of documentation only, not new behavior evidence.
+`c5c51ba` and #48838658504 at `b9aaa68` are historical hosted records.
+Nightly and release remain open. The generated GPR pair-lane fix in commit
+`9d61c87` postdates hosted code/evidence head `6c760e5` and needs its own
+hosted matrix confirmation. This docs commit's CI is a later PR-head
+confirmation of documentation only, not new behavior evidence.
 
 The source-bound inventory scans every file-backed word in every `PF_X`
 `PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
@@ -842,8 +843,9 @@ Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
 All six locked Release CLI rows still reject before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
 offsets. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
-the complete memory-effect, stack-pointer escape, and owner-index changes in
-this re-review postdate that run and need a fresh matrix run.
+run #48855581996 is the current hosted record through code/evidence head
+`6c760e5`. The pair-lane fix in `9d61c87` postdates that run and needs a fresh
+matrix run.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per

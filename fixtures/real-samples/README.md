@@ -679,8 +679,8 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
 The current hosted PR-tier evidence of record is run
-[#48838658504](https://github.com/SMlc666/urprotect/actions/runs/48838658504),
-bound to code/evidence head `b9aaa68`. Its green, PR-clean artifact records
+[#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996),
+bound to code/evidence head `6c760e5`. Its green, PR-clean artifact records
 **14 validated positives / 20 rejections across all 34 selected rows**. All
 six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`,
 with no candidate; locked local CLI results after the current re-review fixes are
@@ -690,12 +690,12 @@ at `a424d30`. Run #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`,
 #48742594466 at `ee66049`, #48691042833 at `66331ea`, #48652766223 at
 `1821236`, #48644979423 at `85d092e`, and #48567233394 at `c5c51ba` are
 historical hosted records. This is PR-tier evidence only; nightly and release
-remain open. The complete memory-effect, stack-pointer escape, and owner-index
-changes after `b9aaa68` need a fresh hosted matrix run. This docs commit's CI
-is a later PR-head confirmation of documentation only, not new behavior
-evidence.
+remain open. The generated GPR pair-lane fix in commit `9d61c87` postdates
+hosted code/evidence head `6c760e5` and needs its own hosted matrix run. This
+docs commit's CI is a later PR-head confirmation of documentation only, not
+new behavior evidence.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48838658504` / `b9aaa68` | Current local CLI outcome after review 6 fixes |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48855581996` / `6c760e5` | Current local CLI outcome after review 7 pair-lane fix |
 | --- | --- | --- | --- | --- |
 | `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
 | `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
@@ -778,9 +778,9 @@ Release CLI rows exit 4 without a candidate and retain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the offsets in the
 table; the diagnostic says symbol/FDE and relocation evidence do not
 establish the source-digest-bound closed-entry inventory. These x86_64 replays
-do not execute AArch64 target behavior. Run #48838658504 records the preceding
-hosted code/evidence head `b9aaa68`; re-review 6 fixes need a fresh hosted
-matrix run.
+do not execute AArch64 target behavior. Run #48855581996 is the current hosted
+record for code/evidence head `6c760e5`; pair-lane changes in `9d61c87` need a
+fresh hosted matrix run.
 No Slice 8 row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
