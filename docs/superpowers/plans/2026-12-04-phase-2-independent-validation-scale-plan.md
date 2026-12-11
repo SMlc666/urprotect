@@ -850,7 +850,7 @@ The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.j
 
 ## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
 
-**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. The later run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, is the current hosted confirmation and confirms pair-lane correction `9d61c87`. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. The duplicate-destination fix in `28cc428` postdates `b0bd7db` and needs a hosted matrix run; this documentation checkpoint is not new behavior evidence.
+**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; it was superseded by run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397`, which confirmed duplicate-destination correction `28cc428`. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. Confirmation re-review 9 code fix `de2561b` postdates `4e54397` and requires a fresh hosted matrix run; this documentation checkpoint is not new behavior evidence.
 
 The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
 
@@ -934,19 +934,21 @@ seven review regression cases were red before the fix; RMW pair forms and the
 scalar writeback load were already fail-closed.
 
 The current hosted PR-tier record is run
-[#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575),
-green and PR-clean at code/evidence head `b0bd7db`. It records 14 validated
+[#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018),
+green and PR-clean at code/evidence head `4e54397`. It records 14 validated
 positives / 20 rejections across 34 selected rows and confirms the preceding
-pair-lane fix `9d61c87`. The six Slice 8 rows remain
+duplicate-destination fix `28cc428`. The six Slice 8 rows remain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` with no candidate:
 aria2 dynsym:27 at 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at
 262,292; git dynsym:262 at 2,599,656; caddy dynsym:140 at 0x4714f8; and
 git-lfs dynsym:83 at 0x4684a8. The 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 at code/evidence head `a424d30`; run #48855581996 at `6c760e5` is historical.
-The duplicate-destination fix in `28cc428` postdates the current hosted
-evidence, so a fresh hosted matrix run must confirm it. Nightly and release
-remain open. This documentation checkpoint does not add behavior evidence.
+Run #48868451575 at `b0bd7db` is a historical hosted record. Confirmation
+re-review 9 fix `de2561b` postdates the current hosted evidence, so a fresh
+hosted matrix run must confirm it. Nightly and release remain open. The
+docs-only commit following that code checkpoint becomes the PR head; its CI is
+documentation confirmation rather than new behavior evidence.
 
 Local verification after `28cc428`: the Release test-project build completed
 with zero warnings/errors, and the direct-invocation focused harness passed
@@ -964,6 +966,49 @@ CLI replays. All six exited 4 without candidate publication and retained
 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at 262,292; git
 dynsym:262 at 2,599,656; caddy dynsym:140 at 4,658,424; and git-lfs dynsym:83
 at 4,621,480. These x86_64 runs do not execute AArch64 target behavior.
+
+## PR #61 confirmation re-review 9 — X30 loads and writeback provenance
+
+The inventory now clears X30 stack-base facts when a handled scalar or pair
+load restores the independent saved-link value. BL/BLR writes also clear the
+prior X30 stack-base value; an unmodeled writeback base is invalidated after
+all decoded destinations have been processed, and a writeback data destination
+that aliases its base is compared by architectural register identity across
+W/X views. Exact supported writeback updates retain only the newly derived
+base value and clear stale code-address facts. Regressions
+`HandledX30LoadCannotReuseItsOldStackBaseForAnotherLoad`,
+`CallLinkRegisterWriteCannotRetainOldStackBaseProvenance`,
+`PairWritebackRejectsWViewDestinationAliasingXViewBase`, and
+`UnclassifiedScalarWritebackCannotRetainOldStackBaseProvenance` cover these
+paths. The call regression was red before the fix: stale X30 provenance let a
+post-call load recover a stack spill and reach an external return; it now
+rejects. The other three regressions were also red before their corresponding
+restore/writeback fixes.
+
+The current hosted PR-tier record remains run
+[#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018),
+green and PR-clean at code/evidence head `4e54397`. It records 14 validated
+positives / 20 rejections across 34 selected rows; all six Slice 8 rows remain
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate.
+The original 14/20 baseline remains attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`. The code fix in `de2561b` postdates the hosted artifact and needs
+a fresh hosted matrix run. Nightly and release remain open. The docs-only commit
+following `de2561b` becomes the PR head; its CI confirms documentation only,
+not the behavior change.
+
+Local verification: the Release CLI build passed with zero warnings/errors.
+A direct-invocation harness passed 10/10 focused checks, including the four
+new regressions, the existing positive stack-pair restore, three lane-order
+regressions, and two scalar/pair writeback-alias cases. The filtered VSTest
+run again failed to connect to its testhost within 90 seconds; no VSTest suite
+pass is claimed. The six locked ELF digests matched policy. Fresh Release CLI
+replays all exited 4 without candidate publication and retained
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`: aria2 dynsym:27 at
+4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at 262,292; git
+dynsym:262 at 2,599,656; caddy dynsym:140 at 4,658,424; and git-lfs
+dynsym:83 at 4,621,480. These x86_64 runs do not execute AArch64 target
+behavior.
 
 ## PR #61 CI regression — HostContext callback revalidation scope
 
