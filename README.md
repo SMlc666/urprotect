@@ -783,8 +783,8 @@ run. Nightly and release remain open.
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
 The current hosted PR-tier evidence of record is run
-[#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996),
-bound to code/evidence head `6c760e5`. Its green, PR-clean artifact records
+[#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575),
+bound to code/evidence head `b0bd7db`. Its green, PR-clean artifact records
 **14 validated positives / 20 rejections among 34 selected rows**. All six
 Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
 no candidate: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
@@ -792,14 +792,15 @@ no candidate: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
 `dynsym:140` at `0x4714f8`; and `git-lfs` `dynsym:83` at `0x4684a8`. The
 original 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code/evidence head `a424d30`; #48816010838 at `0268b8b`, #48784099591 at
-`1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`,
+at code/evidence head `a424d30`; #48855581996 at `6c760e5`,
+#48816010838 at `0268b8b`, #48784099591 at `1c0d14d`,
+#48742594466 at `ee66049`, #48691042833 at `66331ea`,
 #48652766223 at `1821236`, #48644979423 at `85d092e`, and #48567233394 at
 `c5c51ba` and #48838658504 at `b9aaa68` are historical hosted records.
-Nightly and release remain open. The generated GPR pair-lane fix in commit
-`9d61c87` postdates hosted code/evidence head `6c760e5` and needs its own
-hosted matrix confirmation. This docs commit's CI is a later PR-head
-confirmation of documentation only, not new behavior evidence.
+Nightly and release remain open. Run #48868451575 confirms the generated GPR
+pair-lane fix in commit `9d61c87`. The duplicate-destination fix in commit
+`28cc428` postdates code/evidence head `b0bd7db` and still needs a hosted matrix
+confirmation. This documentation checkpoint does not add behavior evidence.
 
 The source-bound inventory scans every file-backed word in every `PF_X`
 `PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
@@ -843,9 +844,9 @@ Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
 All six locked Release CLI rows still reject before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
 offsets. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
-run #48855581996 is the current hosted record through code/evidence head
-`6c760e5`. The pair-lane fix in `9d61c87` postdates that run and needs a fresh
-matrix run.
+run #48868451575 is the current hosted record through code/evidence head
+`b0bd7db` and confirms pair-lane fix `9d61c87`. The duplicate-destination fix
+in `28cc428` postdates that run and needs a fresh matrix run.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
