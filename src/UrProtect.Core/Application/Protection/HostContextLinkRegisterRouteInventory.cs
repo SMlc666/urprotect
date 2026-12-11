@@ -238,6 +238,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 state.RegisterAddresses[register] = null;
                 state.RegisterStackBases[register] = null;
+                state.RegisterStackBaseUnknown[register] = false;
             }
 
             return state;
@@ -252,7 +253,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 continue;
             }
 
-            if (output.Role == Aarch64RegisterRole.StackPointer || output.Index == 31)
+            if (IsStackPointerRegister(output))
             {
                 if (!stackHandled)
                 {
@@ -272,11 +273,15 @@ internal static class HostContextLinkRegisterRouteInventory
                 : TryGetWrittenAddress(file, instruction, state, out var knownAddress)
                 ? knownAddress
                 : (ulong?)null;
-            var stackBase = TryGetWrittenStackBase(instruction, state, out var knownStackBase)
+            var hasKnownStackBase = TryGetWrittenStackBase(instruction, state, output, out var knownStackBase);
+            var hasStackBaseInput = GetInputRegisters(instruction)
+                .Any(register => HasStackBaseProvenance(register, state));
+            var stackBase = hasKnownStackBase
                 ? knownStackBase
                 : (long?)null;
             state.RegisterAddresses[output.Index] = addressValue;
             state.RegisterStackBases[output.Index] = stackBase;
+            state.RegisterStackBaseUnknown[output.Index] = hasStackBaseInput && !hasKnownStackBase;
             if (output.Index == 30)
             {
                 if (addressValue is { } targetAddress)
@@ -312,6 +317,26 @@ internal static class HostContextLinkRegisterRouteInventory
         if (memoryEffect is Aarch64MemoryEffect.ReadModifyWrite
             or Aarch64MemoryEffect.ConditionalWrite)
         {
+            if (GetInputRegisters(instruction).Any(register => HasStackBaseProvenance(register, state)))
+            {
+                state.StackBaseEscaped = true;
+            }
+
+            if (IsPairAtomicMemoryWrite(instruction.Mnemonic))
+            {
+                // The decoder currently exposes the access width of one
+                // register binding for CASP/STXP pair forms. Until the complete
+                // architectural footprint is projected, invalidate every
+                // saved-LR slot rather than trusting a half-width overlap test.
+                ClearStackSlots(state, stackSlotWork);
+                if (state.StackBaseSpills.Count > 0)
+                {
+                    state.StackBaseEscaped = true;
+                    state.StackBaseSpills.Clear();
+                }
+                return false;
+            }
+
             if (memoryRows.Length != 1
                 || memoryRows[0].AccessSize <= 0
                 || !TryGetMemoryBaseStackOffset(memoryRows[0], state, out var atomicBaseOffset)
@@ -320,10 +345,16 @@ internal static class HostContextLinkRegisterRouteInventory
                 // An atomic or conditional write with an untracked address may
                 // alias any caller-saved LR slot.
                 ClearStackSlots(state, stackSlotWork);
+                if (state.StackBaseSpills.Count > 0)
+                {
+                    state.StackBaseEscaped = true;
+                    state.StackBaseSpills.Clear();
+                }
             }
             else
             {
                 InvalidateStackSlots(state, writeAddress, memoryRows[0].AccessSize, stackSlotWork);
+                InvalidateStackBaseSpills(state, writeAddress, memoryRows[0].AccessSize, stackSlotWork);
             }
 
             // RMW result registers are still architectural writes, so leave
@@ -337,6 +368,7 @@ internal static class HostContextLinkRegisterRouteInventory
             // The backend reports a memory effect but cannot establish its
             // exact read/write shape. Do not retain any saved-slot fact.
             ClearStackSlots(state, stackSlotWork);
+            MarkUntrackedStackBaseStore(instruction, state);
             return false;
         }
 
@@ -352,6 +384,7 @@ internal static class HostContextLinkRegisterRouteInventory
             if (isStore)
             {
                 ClearStackSlots(state, stackSlotWork);
+                MarkUntrackedStackBaseStore(instruction, state);
             }
 
             return false;
@@ -364,6 +397,7 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 // An untracked base or indexed address may alias any saved frame slot.
                 ClearStackSlots(state, stackSlotWork);
+                MarkUntrackedStackBaseStore(instruction, state);
             }
 
             return false;
@@ -399,6 +433,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 if (isStore)
                 {
                     ClearStackSlots(state, stackSlotWork);
+                    MarkUntrackedStackBaseStore(instruction, state);
                 }
 
                 return false;
@@ -408,7 +443,10 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 if (isStore)
                 {
-                    InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length), stackSlotWork);
+                    var transferWidth = checked(elementSize * pair.Length);
+                    InvalidateStackSlots(state, memoryAddress, transferWidth, stackSlotWork);
+                    InvalidateStackBaseSpills(state, memoryAddress, transferWidth, stackSlotWork);
+                    TransferStackBasePairSpills(pair, memoryAddress, elementSize, state, stackSlotWork);
                 }
 
                 UpdateStackPointer(memory, state, baseOffset);
@@ -418,7 +456,10 @@ internal static class HostContextLinkRegisterRouteInventory
             var slot = checked(memoryAddress + checked((long)linkIndex * elementSize));
             if (isStore)
             {
-                InvalidateStackSlots(state, memoryAddress, checked(elementSize * pair.Length), stackSlotWork);
+                var transferWidth = checked(elementSize * pair.Length);
+                InvalidateStackSlots(state, memoryAddress, transferWidth, stackSlotWork);
+                InvalidateStackBaseSpills(state, memoryAddress, transferWidth, stackSlotWork);
+                TransferStackBasePairSpills(pair, memoryAddress, elementSize, state, stackSlotWork);
                 if (elementSize == sizeof(ulong))
                 {
                     TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
@@ -459,6 +500,7 @@ internal static class HostContextLinkRegisterRouteInventory
             if (isStore)
             {
                 InvalidateStackSlots(state, slot, sizeof(ulong), stackSlotWork);
+                InvalidateStackBaseSpills(state, slot, sizeof(ulong), stackSlotWork);
                 TrySaveLinkRegisterSlot(state, slot, stackSlotWork);
             }
             else if (state.StackSlots.TryGetValue(slot, out var saved))
@@ -492,10 +534,33 @@ internal static class HostContextLinkRegisterRouteInventory
             if (TryGetStackMemoryAddress(memory, baseOffset, out var storeAddress))
             {
                 InvalidateStackSlots(state, storeAddress, memory.AccessSize, stackSlotWork);
+                InvalidateStackBaseSpills(state, storeAddress, memory.AccessSize, stackSlotWork);
+                var trackedInput = GetInputRegisters(instruction)
+                    .Where(register => HasStackBaseProvenance(register, state))
+                    .ToArray();
+                if (trackedInput.Length == 1
+                    && memory.AccessSize == sizeof(ulong)
+                    && trackedInput[0].Width == 64
+                    && TryGetStackBaseValue(trackedInput[0], state, out var spilledStackBase))
+                {
+                    SaveStackBaseSpill(
+                        state,
+                        storeAddress,
+                        spilledStackBase,
+                        stackSlotWork);
+                }
+                else if (trackedInput.Length > 0)
+                {
+                    // The exact spilled value or its full transfer width is not
+                    // represented by this store shape. Keep a fail-closed alias
+                    // marker so the next call cannot trust a saved LR slot.
+                    state.StackBaseEscaped = true;
+                }
             }
             else
             {
                 ClearStackSlots(state, stackSlotWork);
+                MarkUntrackedStackBaseStore(instruction, state);
             }
         }
 
@@ -531,16 +596,117 @@ internal static class HostContextLinkRegisterRouteInventory
         }
     }
 
+    private static void InvalidateStackBaseSpills(
+        RouteState state,
+        long storeAddress,
+        int accessSize,
+        StackSlotWorkBudget stackSlotWork)
+    {
+        if (accessSize <= 0 || storeAddress > long.MaxValue - accessSize)
+        {
+            if (state.StackBaseSpills.Count > 0)
+            {
+                state.StackBaseEscaped = true;
+                state.StackBaseSpills.Clear();
+            }
+
+            return;
+        }
+
+        if (!stackSlotWork.TryCharge(state.StackBaseSpills.Count))
+        {
+            return;
+        }
+
+        var storeEnd = storeAddress + accessSize;
+        foreach (var slot in state.StackBaseSpills.Keys.ToArray())
+        {
+            if (slot > long.MaxValue - sizeof(ulong)
+                || storeAddress < slot + sizeof(ulong) && slot < storeEnd)
+            {
+                state.StackBaseSpills.Remove(slot);
+            }
+        }
+    }
+
+    private static void TransferStackBasePairSpills(
+        IReadOnlyList<Aarch64RegisterView> pair,
+        long memoryAddress,
+        int elementSize,
+        RouteState state,
+        StackSlotWorkBudget stackSlotWork)
+    {
+        for (var index = 0; index < pair.Count; index++)
+        {
+            var register = pair[index];
+            if (!HasStackBaseProvenance(register, state))
+            {
+                continue;
+            }
+
+            if (elementSize != sizeof(ulong)
+                || register.Width != 64
+                || !TryGetStackBaseValue(register, state, out var stackBase))
+            {
+                state.StackBaseEscaped = true;
+                continue;
+            }
+
+            SaveStackBaseSpill(
+                state,
+                checked(memoryAddress + checked((long)index * elementSize)),
+                stackBase,
+                stackSlotWork);
+        }
+    }
+
+    private static void SaveStackBaseSpill(
+        RouteState state,
+        long slot,
+        long stackBase,
+        StackSlotWorkBudget stackSlotWork)
+    {
+        if (!state.StackBaseSpills.ContainsKey(slot)
+            && state.StackBaseSpills.Count >= MaximumStackSlots)
+        {
+            stackSlotWork.Exceeded = true;
+            return;
+        }
+
+        state.StackBaseSpills[slot] = stackBase;
+    }
+
+    private static void MarkUntrackedStackBaseStore(Aarch64Instruction instruction, RouteState state)
+    {
+        if (GetInputRegisters(instruction).Any(register => HasStackBaseProvenance(register, state))
+            || state.StackBaseSpills.Count > 0)
+        {
+            state.StackBaseEscaped = true;
+            state.StackBaseSpills.Clear();
+        }
+    }
+
     private static void InvalidateEscapedStackSlotsAtCall(
         RouteState state,
         StackSlotWorkBudget stackSlotWork)
     {
+        if (state.StackBaseSpills.Count > 0)
+        {
+            // A callee can mutate an escaped stack spill. Drop exact spill
+            // identities and invalidate saved LR facts before that pointer can
+            // be reloaded as an untracked value later.
+            state.StackBaseEscaped = true;
+            state.StackBaseSpills.Clear();
+        }
+
         if (state.StackSlots.Count == 0)
         {
             return;
         }
 
-        if (!state.RegisterStackBases.Any(address => address is not null))
+        if (!state.StackBaseEscaped
+            && !state.RegisterStackBases.Any(address => address is not null)
+            && !state.RegisterStackBaseUnknown.Any(unknown => unknown))
         {
             return;
         }
@@ -582,7 +748,7 @@ internal static class HostContextLinkRegisterRouteInventory
         var mode = memory.AddressingMode;
         var index = memory.Base.Index;
         var updated = checked(baseOffset + memory.Offset);
-        if (index == 31 || memory.Base.Role == Aarch64RegisterRole.StackPointer)
+        if (IsStackPointerRegister(memory.Base))
         {
             state.StackPointerOffset = updated;
         }
@@ -609,7 +775,7 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         var index = memory.Base.Index;
-        if (memory.Base.Role == Aarch64RegisterRole.StackPointer || index == 31)
+        if (IsStackPointerRegister(memory.Base))
         {
             baseOffset = state.StackPointerOffset.GetValueOrDefault();
             return state.StackPointerOffset is not null;
@@ -660,7 +826,7 @@ internal static class HostContextLinkRegisterRouteInventory
             .Take(2)
             .ToArray();
         if (inputs.Length == 1
-            && (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
+            && IsStackPointerRegister(inputs[0])
             && immediate.Length == 1
             && state.StackPointerOffset is { } spOffset
             && (instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
@@ -775,28 +941,46 @@ internal static class HostContextLinkRegisterRouteInventory
     private static bool TryGetWrittenStackBase(
         Aarch64Instruction instruction,
         RouteState state,
+        Aarch64RegisterView output,
         out long stackBase)
     {
         stackBase = default;
         var inputs = GetInputRegisters(instruction);
-        if (instruction.Mnemonic.Equals("MOV", StringComparison.OrdinalIgnoreCase) && inputs.Length == 1
-            && (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
-            && state.StackPointerOffset is { } sp)
+        var outputs = GetWrittenRegisters(instruction)
+            .Where(register => register.Class == Aarch64RegisterClass.General)
+            .ToArray();
+        if (outputs.Length == 1
+            && outputs[0].Width == 64
+            && output.Width == 64
+            && TryGetRegisterCopySource(instruction, inputs, output, out var copySource))
         {
-            stackBase = sp;
-            return true;
+            if (IsStackPointerRegister(copySource)
+                && state.StackPointerOffset is { } sp)
+            {
+                stackBase = sp;
+                return true;
+            }
+
+            if (copySource.Index < state.RegisterStackBases.Length
+                && state.RegisterStackBases[copySource.Index] is { } copiedBase)
+            {
+                stackBase = copiedBase;
+                return true;
+            }
         }
 
         if ((instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
                 || instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
-            && inputs.Length == 1)
+            && inputs.Length == 1
+            && inputs[0].Width == 64
+            && output.Width == 64)
         {
             var immediate = instruction.Operands
                 .Where(operand => operand.Kind == Aarch64OperandKind.Immediate && operand.Immediate is not null)
                 .Select(operand => operand.Immediate!.Value)
                 .Take(2)
                 .ToArray();
-            long? inputBase = (inputs[0].Role == Aarch64RegisterRole.StackPointer || inputs[0].Index == 31)
+            long? inputBase = IsStackPointerRegister(inputs[0])
                 ? state.StackPointerOffset
                 : inputs[0].Index < state.RegisterStackBases.Length
                     ? state.RegisterStackBases[inputs[0].Index]
@@ -811,8 +995,138 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
+        if (output.Width == 64
+            && instruction.MemoryEffect == Aarch64MemoryEffect.Read
+            && (instruction.Mnemonic.Equals("LDR", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase)))
+        {
+            var memoryRows = instruction.Operands
+                .Where(operand => operand.Kind == Aarch64OperandKind.Memory
+                    && operand.Memory is not null
+                    && !operand.IsImplicit)
+                .Select(operand => operand.Memory!)
+                .Take(2)
+                .ToArray();
+            if (memoryRows.Length == 1
+                && memoryRows[0].AccessSize == sizeof(ulong)
+                && memoryRows[0].Index is null
+                && TryGetMemoryBaseStackOffset(memoryRows[0], state, out var baseOffset)
+                && TryGetStackMemoryAddress(memoryRows[0], baseOffset, out var firstSlot))
+            {
+                var outputIndex = 0;
+                if (instruction.Mnemonic.Equals("LDP", StringComparison.OrdinalIgnoreCase))
+                {
+                    var pairOutputs = GetWrittenRegisters(instruction)
+                        .Where(register => register.Class == Aarch64RegisterClass.General)
+                        .ToArray();
+                    outputIndex = Array.FindIndex(pairOutputs, register => register == output);
+                    if (pairOutputs.Length != 2 || outputIndex < 0)
+                    {
+                        return false;
+                    }
+                }
+
+                var spillAddress = checked(firstSlot + checked((long)outputIndex * sizeof(ulong)));
+                if (state.StackBaseSpills.TryGetValue(spillAddress, out stackBase))
+                {
+                    return true;
+                }
+            }
+        }
+
         return false;
     }
+
+    private static bool TryGetRegisterCopySource(
+        Aarch64Instruction instruction,
+        IReadOnlyList<Aarch64RegisterView> inputs,
+        Aarch64RegisterView output,
+        out Aarch64RegisterView source)
+    {
+        source = default;
+        if (instruction.Mnemonic.Equals("MOV", StringComparison.OrdinalIgnoreCase)
+            && inputs.Count == 1
+            && inputs[0].Width == 64)
+        {
+            source = inputs[0];
+            return true;
+        }
+
+        // The backend names the architectural MOV alias ORR. Accept only the
+        // exact 64-bit Xd = XZR | Xm, LSL #0 encoding; any other ORR expression
+        // is not a stack-base-preserving transfer.
+        var sourceIndex = (int)((instruction.Encoding >> 16) & 0x1Fu);
+        if (!instruction.Mnemonic.Equals("ORR", StringComparison.OrdinalIgnoreCase)
+            || (instruction.Encoding & 0xFFE0_FFE0u) != 0xAA00_03E0u
+            || (int)(instruction.Encoding & 0x1Fu) != output.Index)
+        {
+            return false;
+        }
+
+        var sourceMatches = inputs
+            .Where(register => register.Index == sourceIndex
+                && register.Width == 64
+                && register.Role != Aarch64RegisterRole.Zero)
+            .Take(2)
+            .ToArray();
+        if (sourceMatches.Length != 1)
+        {
+            return false;
+        }
+
+        source = sourceMatches[0];
+        return true;
+    }
+
+    private static bool HasStackBaseProvenance(Aarch64RegisterView register, RouteState state) =>
+        register.Class == Aarch64RegisterClass.General
+        && register.Width == 64
+        && (IsStackPointerRegister(register)
+            ? state.StackPointerOffset is not null
+            : register.Index < state.RegisterStackBases.Length
+                && (state.RegisterStackBases[register.Index] is not null
+                    || state.RegisterStackBaseUnknown[register.Index]));
+
+    private static bool IsStackPointerRegister(Aarch64RegisterView register) =>
+        register.Role == Aarch64RegisterRole.StackPointer
+        || register.Index == 31 && register.Role != Aarch64RegisterRole.Zero;
+
+    private static bool TryGetStackBaseValue(
+        Aarch64RegisterView register,
+        RouteState state,
+        out long stackBase)
+    {
+        stackBase = default;
+        if (register.Class != Aarch64RegisterClass.General || register.Width != 64)
+        {
+            return false;
+        }
+
+        if (IsStackPointerRegister(register))
+        {
+            if (state.StackPointerOffset is not { } stackPointerOffset)
+            {
+                return false;
+            }
+
+            stackBase = stackPointerOffset;
+            return true;
+        }
+
+        if (register.Index < state.RegisterStackBases.Length
+            && state.RegisterStackBases[register.Index] is { } registerStackBase)
+        {
+            stackBase = registerStackBase;
+            return true;
+        }
+
+        return false;
+    }
+
+    private static bool IsPairAtomicMemoryWrite(string mnemonic) =>
+        mnemonic.StartsWith("CASP", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.StartsWith("STXP", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.StartsWith("STLXP", StringComparison.OrdinalIgnoreCase);
 
     private static bool TryReadRelocatedPointer(ElfFile file, ulong slotAddress, out ulong target)
     {
@@ -1193,30 +1507,45 @@ internal static class HostContextLinkRegisterRouteInventory
 
         public long?[] RegisterStackBases { get; }
 
+        public bool[] RegisterStackBaseUnknown { get; }
+
         public long? StackPointerOffset { get; set; }
 
+        public bool StackBaseEscaped { get; set; }
+
         public Dictionary<long, SavedLinkValue> StackSlots { get; }
+
+        public Dictionary<long, long> StackBaseSpills { get; }
 
         private RouteState(
             LinkValue linkRegister,
             ulong?[] registerAddresses,
             long?[] registerStackBases,
+            bool[] registerStackBaseUnknown,
             long? stackPointerOffset,
-            Dictionary<long, SavedLinkValue> stackSlots)
+            bool stackBaseEscaped,
+            Dictionary<long, SavedLinkValue> stackSlots,
+            Dictionary<long, long> stackBaseSpills)
         {
             LinkRegister = linkRegister;
             RegisterAddresses = registerAddresses;
             RegisterStackBases = registerStackBases;
+            RegisterStackBaseUnknown = registerStackBaseUnknown;
             StackPointerOffset = stackPointerOffset;
+            StackBaseEscaped = stackBaseEscaped;
             StackSlots = stackSlots;
+            StackBaseSpills = stackBaseSpills;
         }
 
         public static RouteState CreateEntry() => new(
             LinkValue.SafeExit,
             new ulong?[32],
             new long?[32],
+            new bool[32],
             0,
-            new Dictionary<long, SavedLinkValue>());
+            false,
+            new Dictionary<long, SavedLinkValue>(),
+            new Dictionary<long, long>());
 
         public void SetLinkRegister(ulong address, bool selectedCallContinuation)
         {
@@ -1234,13 +1563,16 @@ internal static class HostContextLinkRegisterRouteInventory
 
         public RouteState Clone(StackSlotWorkBudget stackSlotWork)
         {
-            stackSlotWork.TryCharge(StackSlots.Count);
+            stackSlotWork.TryCharge(checked(StackSlots.Count + StackBaseSpills.Count));
             return new RouteState(
                 LinkRegister,
                 (ulong?[])RegisterAddresses.Clone(),
                 (long?[])RegisterStackBases.Clone(),
+                (bool[])RegisterStackBaseUnknown.Clone(),
                 StackPointerOffset,
-                new Dictionary<long, SavedLinkValue>(StackSlots));
+                StackBaseEscaped,
+                new Dictionary<long, SavedLinkValue>(StackSlots),
+                new Dictionary<long, long>(StackBaseSpills));
         }
 
         public bool MergeFrom(
@@ -1248,12 +1580,21 @@ internal static class HostContextLinkRegisterRouteInventory
             ElfFunctionSymbol selectedFunction,
             StackSlotWorkBudget stackSlotWork)
         {
-            if (!stackSlotWork.TryCharge(checked((long)StackSlots.Count + other.StackSlots.Count)))
+            if (!stackSlotWork.TryCharge(checked((long)StackSlots.Count
+                    + other.StackSlots.Count
+                    + StackBaseSpills.Count
+                    + other.StackBaseSpills.Count)))
             {
                 return false;
             }
 
             var changed = false;
+            if (other.StackBaseEscaped && !StackBaseEscaped)
+            {
+                StackBaseEscaped = true;
+                changed = true;
+            }
+
             var mergedLink = LinkValue.Merge(LinkRegister, other.LinkRegister, selectedFunction);
             if (mergedLink != LinkRegister)
             {
@@ -1270,11 +1611,26 @@ internal static class HostContextLinkRegisterRouteInventory
                     changed = true;
                 }
 
-                if (RegisterStackBases[index] != other.RegisterStackBases[index]
-                    && RegisterStackBases[index] is not null)
+                var currentHasStackBase = RegisterStackBases[index] is not null
+                    || RegisterStackBaseUnknown[index];
+                var otherHasStackBase = other.RegisterStackBases[index] is not null
+                    || other.RegisterStackBaseUnknown[index];
+                var sameKnownStackBase = !RegisterStackBaseUnknown[index]
+                    && !other.RegisterStackBaseUnknown[index]
+                    && RegisterStackBases[index] == other.RegisterStackBases[index];
+                if ((currentHasStackBase || otherHasStackBase) && !sameKnownStackBase)
                 {
-                    RegisterStackBases[index] = null;
-                    changed = true;
+                    if (RegisterStackBases[index] is not null)
+                    {
+                        RegisterStackBases[index] = null;
+                        changed = true;
+                    }
+
+                    if (!RegisterStackBaseUnknown[index])
+                    {
+                        RegisterStackBaseUnknown[index] = true;
+                        changed = true;
+                    }
                 }
             }
 
@@ -1282,6 +1638,26 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 StackPointerOffset = null;
                 changed = true;
+            }
+
+            foreach (var spill in StackBaseSpills.ToArray())
+            {
+                if (!other.StackBaseSpills.TryGetValue(spill.Key, out var otherBase)
+                    || otherBase != spill.Value)
+                {
+                    StackBaseSpills.Remove(spill.Key);
+                    StackBaseEscaped = true;
+                    changed = true;
+                }
+            }
+
+            if (other.StackBaseSpills.Any(spill => !StackBaseSpills.ContainsKey(spill.Key)))
+            {
+                if (!StackBaseEscaped)
+                {
+                    StackBaseEscaped = true;
+                    changed = true;
+                }
             }
 
             foreach (var slot in StackSlots.Keys.ToArray())

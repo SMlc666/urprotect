@@ -197,6 +197,8 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Theory]
     [InlineData(0xC8A07D21u, "CAS", Aarch64MemoryEffect.ConditionalWrite)]
+    [InlineData(0x48207FE2u, "CASP", Aarch64MemoryEffect.ConditionalWrite)]
+    [InlineData(0xC82407E0u, "STXP", Aarch64MemoryEffect.ConditionalWrite)]
     [InlineData(0xF8200121u, "LDADD", Aarch64MemoryEffect.ReadModifyWrite)]
     [InlineData(0xF8208121u, "SWP", Aarch64MemoryEffect.ReadModifyWrite)]
     [Trait("Category", "Protect")]
@@ -249,6 +251,75 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
         words[^6] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
         words[^5] = 0x910003E0u; // ADD X0, SP, #0; callee can adjust this escaped pointer to overwrite saved LR.
+        words[^4] = call.Encoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void CallInvalidatesSavedX30WhenStackSlotPointerIsCopiedAndOriginalRegisterClobbered()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 8);
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^8] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^7] = 0x910023F3u; // ADD X19, SP, #8; address of saved X30.
+        words[^6] = 0xAA1303E0u; // MOV X0, X19; copy pointer passed to callee.
+        words[^5] = 0xD2800013u; // MOVZ X19, #0; destroy the only other pointer copy.
+        words[^4] = call.Encoding;
+        words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[^2] = 0x910043FFu; // ADD SP, SP, #16.
+        words[^1] = 0xD65F03C0u; // RET X30.
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void CallInvalidatesSavedX30WhenStackSlotPointerEscapesThroughSpillAndReload()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 9);
+        var callAddress = selected.Value + checked((ulong)((instructionCount - 4) * sizeof(uint)));
+        var externalCallee = checked(selected.Value + selected.Size + 0x1000);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            externalCallee));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[^9] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[^8] = 0x910023F3u; // ADD X19, SP, #8; address of saved X30.
+        words[^7] = 0xF9000BF3u; // STR X19, [SP, #16]; spill stack-derived pointer.
+        words[^6] = 0xD2800013u; // MOVZ X19, #0; clear source register.
+        words[^5] = 0xF9400BE0u; // LDR X0, [SP, #16]; reload pointer for callee.
         words[^4] = call.Encoding;
         words[^3] = 0xF94007FEu; // LDR X30, [SP, #8].
         words[^2] = 0x910043FFu; // ADD SP, SP, #16.
