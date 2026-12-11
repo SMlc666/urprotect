@@ -24,6 +24,7 @@ internal static class HostContextClosedEntryInventory
     private const ulong ShfAlloc = 0x2;
     private const ulong ShfExecInstr = 0x4;
     private const ushort ShnUndefined = 0;
+    private const int MaximumRelrRelocationSlots = 1_048_576;
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
@@ -50,7 +51,26 @@ internal static class HostContextClosedEntryInventory
             .ToArray();
         if (executableSections.Length == 0
             || !TryGetExecutableLoadSegments(file, out var executableSegments)
-            || HasLoaderResolverEntryIntoRange(file, selectedFunction.Value, selectedFunction.Size))
+            || ContainsPoint(selectedFunction.Value, selectedFunction.Size, file.Header.Entry)
+            || HasInteriorSymbolEntry(file, selectedFunction.Value, selectedFunction.Size)
+            || HasUnmodeledLoaderResolver(file)
+            || HasLoaderLifecycleEntryIntoRange(
+                file,
+                sectionNames,
+                selectedFunction.Value,
+                selectedFunction.Size))
+        {
+            return null;
+        }
+
+        if (!TryGetRelrRelocationSlots(file, out var relrRelocationSlots)
+            || HasRelocatedDataPointerIntoRange(
+                file,
+                selectedFunction.Value,
+                selectedFunction.Size,
+                relrRelocationSlots)
+            || HasRawDataPointerIntoInterior(file, selectedFunction.Value, selectedFunction.Size)
+            || HasUnmodeledLoaderMutationOrInterposition(file, relrRelocationSlots))
         {
             return null;
         }
@@ -97,6 +117,7 @@ internal static class HostContextClosedEntryInventory
             .Append("unwind=").Append(unwindIdentity).Append('\n');
 
         var decoder = new AsmStoneAdapter();
+        var decodedInstructions = new List<(ulong Address, Aarch64Instruction Instruction)>();
         foreach (var segmentRow in executableSegments)
         {
             var segment = segmentRow.Segment;
@@ -118,23 +139,22 @@ internal static class HostContextClosedEntryInventory
                 }
 
                 var instruction = decoded.Instruction;
+                decodedInstructions.Add((address, instruction));
                 var isSelectedInstruction = address >= selectedFunction.Value
                     && address - selectedFunction.Value < selectedFunction.Size;
-                if (instruction.Mnemonic.Equals("SVC", StringComparison.OrdinalIgnoreCase))
+                if (IsUnmodeledExceptionControlTransfer(instruction.Mnemonic))
                 {
                     // An in-image SVC may perform rt_sigreturn. Its signal frame can
-                    // restore a PC/register set that enters the selected extent, so
-                    // source-only inventory cannot model this route.
+                    // or other synchronous exception transfer can install an
+                    // execution context not represented in this source-only graph.
                     return null;
                 }
 
                 if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
                     && !IsOrdinaryLinkRegisterReturn(instruction))
                 {
-                    // A non-link-register RET is an unresolved transfer. A RET X30
-                    // is the ordinary return edge: every way its link register can
-                    // be set into the selected extent is covered by the direct-call,
-                    // indirect-call, and preceding-instruction checks below.
+                    // Only RET X30 is an ordinary ABI form. Its value is checked
+                    // in the image-wide LR provenance graph below.
                     return null;
                 }
 
@@ -179,6 +199,15 @@ internal static class HostContextClosedEntryInventory
                         .Append(target.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
                 }
             }
+        }
+
+        if (!HostContextLinkRegisterRouteInventory.IsClosed(
+                file,
+                sectionNames,
+                selectedFunction,
+                decodedInstructions))
+        {
+            return null;
         }
 
         return new Aarch64IndirectCallClosedEntryEvidence(
@@ -358,17 +387,15 @@ internal static class HostContextClosedEntryInventory
         return true;
     }
 
-    private static bool HasLoaderResolverEntryIntoRange(ElfFile file, ulong rangeStart, ulong rangeSize)
+    private static bool HasUnmodeledLoaderResolver(ElfFile file)
     {
-        if (file.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64IRelative
-                && relocation.Addend >= 0
-                && ContainsPoint(rangeStart, rangeSize, checked((ulong)relocation.Addend)))
-            || file.SectionRelocations.Any(row => row.Relocation.Type == ElfConstants.RArm64IRelative
-                && row.Relocation.Addend >= 0
-                && ContainsPoint(rangeStart, rangeSize, checked((ulong)row.Relocation.Addend)))
+        // Scanning a resolver body does not prove what function pointer it
+        // returns. Until resolver results are modeled, an in-image IFUNC or
+        // IRELATIVE loader entry makes the closed-entry claim incomplete.
+        if (file.RelaRelocations.Any(relocation => relocation.Type == ElfConstants.RArm64IRelative)
+            || file.SectionRelocations.Any(row => row.Relocation.Type == ElfConstants.RArm64IRelative)
             || file.DynamicSymbols.Any(symbol => (symbol.Info & 0x0F) == ElfConstants.SttGnuIfunc
-                && symbol.SectionIndex != ShnUndefined
-                && ContainsPoint(rangeStart, rangeSize, symbol.Value)))
+                && symbol.SectionIndex != ShnUndefined))
         {
             return true;
         }
@@ -380,8 +407,8 @@ internal static class HostContextClosedEntryInventory
                 || table.Offset > (ulong)file.Bytes.Length
                 || table.Size > (ulong)file.Bytes.Length - table.Offset)
             {
-                // An unreadable static symbol table cannot establish that no
-                // image-local GNU IFUNC resolver entry targets this extent.
+                // An unreadable static symbol table cannot establish the
+                // absence of image-local GNU IFUNC resolver behavior.
                 return true;
             }
 
@@ -398,8 +425,7 @@ internal static class HostContextClosedEntryInventory
                 }
 
                 var sectionIndex = BinaryPrimitives.ReadUInt16LittleEndian(bytes.Slice(offset + 6, sizeof(ushort)));
-                var value = BinaryPrimitives.ReadUInt64LittleEndian(bytes.Slice(offset + 8, sizeof(ulong)));
-                if (sectionIndex != ShnUndefined && ContainsPoint(rangeStart, rangeSize, value))
+                if (sectionIndex != ShnUndefined)
                 {
                     return true;
                 }
@@ -407,6 +433,563 @@ internal static class HostContextClosedEntryInventory
         }
 
         return false;
+    }
+
+    private static bool HasInteriorSymbolEntry(ElfFile file, ulong rangeStart, ulong rangeSize)
+    {
+        var rangeEnd = checked(rangeStart + rangeSize);
+        if (file.FunctionSymbols.Any(symbol => symbol.Value > rangeStart && symbol.Value < rangeEnd))
+        {
+            return true;
+        }
+
+        // Any defined non-local dynamic symbol can be found by another object
+        // or by dlsym, even if the producer labels it as NOTYPE or OBJECT.
+        // A symbol exactly at the selected entry is still the modeled ABI
+        // entry; only a strict interior start supplies a second register seed.
+        return file.DynamicSymbols.Any(symbol => symbol.SectionIndex != ShnUndefined
+            && (symbol.Info >> 4) != 0
+            && symbol.Value > rangeStart
+            && symbol.Value < rangeEnd);
+    }
+
+    private static bool HasRawDataPointerIntoInterior(ElfFile file, ulong rangeStart, ulong rangeSize)
+    {
+        var bytes = file.Bytes.Span;
+        var examinedBytes = 0UL;
+        foreach (var segment in file.ProgramHeaders.Where(header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) == 0))
+        {
+            if (segment.Offset > (ulong)bytes.Length
+                || segment.FileSize > (ulong)bytes.Length - segment.Offset
+                || segment.FileSize > MaximumSourceBytes - examinedBytes)
+            {
+                return true;
+            }
+
+            examinedBytes += segment.FileSize;
+
+            if (segment.FileSize < sizeof(ulong))
+            {
+                continue;
+            }
+
+            var start = checked((int)segment.Offset);
+            var length = checked((int)segment.FileSize);
+            var firstAlignedWord = checked((int)((sizeof(ulong)
+                - (segment.VirtualAddress % sizeof(ulong))) % sizeof(ulong)));
+            for (var relative = firstAlignedWord; relative <= length - sizeof(ulong); relative += sizeof(ulong))
+            {
+                var candidate = BinaryPrimitives.ReadUInt64LittleEndian(
+                    bytes.Slice(start + relative, sizeof(ulong)));
+                if (candidate > rangeStart && candidate - rangeStart < rangeSize)
+                {
+                    // This includes unrelocated ET_EXEC function pointers and
+                    // vtable words that can expose a second, interior entry.
+                    // Integer coincidences are conservatively treated as an
+                    // unproven image-local entry route. A pointer to the exact
+                    // declared ABI entry is not itself a transfer; all in-image
+                    // indirect consumers are independently rejected or proven.
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool HasUnmodeledLoaderMutationOrInterposition(
+        ElfFile file,
+        IReadOnlyList<ulong> relrRelocationSlots)
+    {
+        var unmodeledTags = new HashSet<ulong>
+        {
+            ElfConstants.DtAudit,
+            ElfConstants.DtDepAudit,
+            ElfConstants.DtConfig,
+            ElfConstants.DtAuxiliary,
+            ElfConstants.DtFilter,
+            ElfConstants.DtTextRel,
+            ElfConstants.DtRel,
+            ElfConstants.DtRelSz,
+            ElfConstants.DtRelEnt,
+            ElfConstants.DtAndroidRel,
+            ElfConstants.DtAndroidRelsz,
+            ElfConstants.DtAndroidRela,
+            ElfConstants.DtAndroidRelasz,
+            ElfConstants.DtAndroidRelr,
+            ElfConstants.DtAndroidRelrsz,
+            ElfConstants.DtAndroidRelrent,
+        };
+        if (file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
+                || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0)
+            || file.AndroidPackedRelocations.Count != 0)
+        {
+            return true;
+        }
+
+        if (file.RelaRelocations.Any(relocation => IsExecutableLoadAddress(file, relocation.Offset))
+            || relrRelocationSlots.Any(address => IsExecutableLoadAddress(file, address)))
+        {
+            return true;
+        }
+
+        return file.SectionHeaders.Any(section => section.Size != 0
+            && section.Type is ElfConstants.ShtRel or ElfConstants.ShtAndroidRel or ElfConstants.ShtAndroidRela
+                or ElfConstants.ShtAndroidRelr);
+    }
+
+    private static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
+    {
+        slots = Array.Empty<ulong>();
+        if (file.RelrWords.Count == 0)
+        {
+            return !file.DynamicEntries.Any(entry => entry.Tag is ElfConstants.DtRelr
+                or ElfConstants.DtRelrSz
+                or ElfConstants.DtRelrEnt);
+        }
+
+        var result = new List<ulong>();
+        var seen = new HashSet<ulong>();
+        var cursor = 0UL;
+        var hasCursor = false;
+        foreach (var word in file.RelrWords)
+        {
+            if ((word.Value & 1) == 0)
+            {
+                if (word.Value % sizeof(ulong) != 0
+                    || !AddSlot(word.Value)
+                    || word.Value > ulong.MaxValue - sizeof(ulong))
+                {
+                    return false;
+                }
+
+                cursor = word.Value + sizeof(ulong);
+                hasCursor = true;
+                continue;
+            }
+
+            if (!hasCursor || cursor > ulong.MaxValue - (63 * sizeof(ulong)))
+            {
+                return false;
+            }
+
+            var bitmap = word.Value >> 1;
+            for (var bit = 0; bit < 63; bit++)
+            {
+                if ((bitmap & (1UL << bit)) == 0)
+                {
+                    continue;
+                }
+
+                var address = cursor + checked((ulong)bit * sizeof(ulong));
+                if (!AddSlot(address))
+                {
+                    return false;
+                }
+            }
+
+            cursor += 63 * sizeof(ulong);
+        }
+
+        slots = result.ToArray();
+        return true;
+
+        bool AddSlot(ulong address)
+        {
+            if (result.Count >= MaximumRelrRelocationSlots
+                || !seen.Add(address)
+                || !file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(address),
+                    sizeof(ulong),
+                    out var fileOffset)
+                || fileOffset.Value > (ulong)file.Bytes.Length
+                || sizeof(ulong) > (ulong)file.Bytes.Length - fileOffset.Value)
+            {
+                return false;
+            }
+
+            result.Add(address);
+            return true;
+        }
+    }
+
+    private static bool IsExecutableLoadAddress(ElfFile file, ulong address) =>
+        file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) != 0
+            && ContainsPoint(header.VirtualAddress, header.MemorySize, address));
+
+    private static bool HasLoaderLifecycleEntryIntoRange(
+        ElfFile file,
+        IReadOnlyList<string> sectionNames,
+        ulong rangeStart,
+        ulong rangeSize)
+    {
+        var lifecycleTags = new HashSet<ulong>
+        {
+            ElfConstants.DtInit,
+            ElfConstants.DtFini,
+            ElfConstants.DtPreinitArray,
+            ElfConstants.DtPreinitArraySz,
+            ElfConstants.DtInitArray,
+            ElfConstants.DtInitArraySz,
+            ElfConstants.DtFiniArray,
+            ElfConstants.DtFiniArraySz,
+        };
+        if (file.DynamicEntries.Any(entry => lifecycleTags.Contains(entry.Tag)))
+        {
+            if (!TryGetDynamicTable(file, out var dynamicAddress, out var dynamicSize)
+                || !IsLoaderStableFileBackedRange(file, dynamicAddress, dynamicSize))
+            {
+                return true;
+            }
+        }
+
+        foreach (var tag in new[] { ElfConstants.DtInit, ElfConstants.DtFini })
+        {
+            var entries = file.DynamicEntries.Where(entry => entry.Tag == tag).ToArray();
+            if (entries.Length > 1)
+            {
+                return true;
+            }
+
+            if (entries.Length == 1 && entries[0].Value != 0)
+            {
+                if (!IsExecutableAddress(file, entries[0].Value))
+                {
+                    return true;
+                }
+
+                if (ContainsPoint(rangeStart, rangeSize, entries[0].Value))
+                {
+                    return true;
+                }
+            }
+        }
+
+        foreach (var pair in new[]
+        {
+            (Address: ElfConstants.DtPreinitArray, Size: ElfConstants.DtPreinitArraySz),
+            (Address: ElfConstants.DtInitArray, Size: ElfConstants.DtInitArraySz),
+            (Address: ElfConstants.DtFiniArray, Size: ElfConstants.DtFiniArraySz),
+        })
+        {
+            var addressRows = file.DynamicEntries.Where(entry => entry.Tag == pair.Address).ToArray();
+            var sizeRows = file.DynamicEntries.Where(entry => entry.Tag == pair.Size).ToArray();
+            if (addressRows.Length == 0 && sizeRows.Length == 0)
+            {
+                continue;
+            }
+
+            if (addressRows.Length != 1 || sizeRows.Length != 1
+                || !TryInspectLifecycleArray(
+                    file,
+                    addressRows[0].Value,
+                    sizeRows[0].Value,
+                    rangeStart,
+                    rangeSize))
+            {
+                return true;
+            }
+        }
+
+        for (var index = 0; index < file.SectionHeaders.Count; index++)
+        {
+            var section = file.SectionHeaders[index];
+            var name = sectionNames[index];
+            var isArray = section.Type is ElfConstants.ShtPreinitArray
+                    or ElfConstants.ShtInitArray
+                    or ElfConstants.ShtFiniArray
+                || name.StartsWith(".preinit_array", StringComparison.Ordinal)
+                || name.StartsWith(".init_array", StringComparison.Ordinal)
+                || name.StartsWith(".fini_array", StringComparison.Ordinal)
+                || name.StartsWith(".ctors", StringComparison.Ordinal)
+                || name.StartsWith(".dtors", StringComparison.Ordinal);
+            if (!isArray || (section.Flags & ShfAlloc) == 0)
+            {
+                continue;
+            }
+
+            if (section.Type == ElfConstants.ShtNobits
+                || !TryInspectLifecycleArray(
+                    file,
+                    section.Address,
+                    section.Size,
+                    rangeStart,
+                    rangeSize))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryInspectLifecycleArray(
+        ElfFile file,
+        ulong arrayAddress,
+        ulong arraySize,
+        ulong rangeStart,
+        ulong rangeSize)
+    {
+        if (arraySize == 0)
+        {
+            return arrayAddress == 0 || file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(arrayAddress),
+                0,
+                out _);
+        }
+
+        if (arrayAddress % sizeof(ulong) != 0
+            || arraySize % sizeof(ulong) != 0
+            || arraySize > MaximumExecutableBytes
+            || arrayAddress > ulong.MaxValue - arraySize
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(arrayAddress),
+                arraySize,
+                out var fileOffset)
+            || fileOffset.Value > (ulong)file.Bytes.Length
+            || arraySize > (ulong)file.Bytes.Length - fileOffset.Value)
+        {
+            return false;
+        }
+
+        if (!IsLoaderStableFileBackedRange(file, arrayAddress, arraySize))
+        {
+            return false;
+        }
+
+        for (ulong relative = 0; relative < arraySize; relative += sizeof(ulong))
+        {
+            var slotAddress = checked(arrayAddress + relative);
+            var slotOffset = checked((int)(fileOffset.Value + relative));
+            var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(slotOffset, sizeof(ulong)));
+            if (!TryResolveLifecycleArrayTarget(file, slotAddress, rawTarget, out var target))
+            {
+                return false;
+            }
+
+            if (target is 0 or ulong.MaxValue)
+            {
+                continue;
+            }
+
+            if (!IsExecutableAddress(file, target))
+            {
+                // A loader callback whose destination cannot be mapped to the
+                // source image is outside this bounded image-local inventory.
+                return false;
+            }
+
+            if (ContainsPoint(rangeStart, rangeSize, target))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryResolveLifecycleArrayTarget(
+        ElfFile file,
+        ulong slotAddress,
+        ulong rawTarget,
+        out ulong target)
+    {
+        target = rawTarget;
+        var relocations = file.RelaRelocations
+            .Concat(file.SectionRelocations.Select(row => row.Relocation))
+            .Where(relocation => relocation.Offset == slotAddress)
+            .DistinctBy(relocation => (
+                relocation.Offset,
+                relocation.Info,
+                relocation.Addend,
+                relocation.SourceAddress,
+                relocation.IsPlt))
+            .ToArray();
+        if (relocations.Length == 0)
+        {
+            return true;
+        }
+
+        if (relocations.Length != 1
+            || relocations[0].Type != ElfConstants.RArm64Relative
+            || relocations[0].Addend < 0)
+        {
+            return false;
+        }
+
+        target = checked((ulong)relocations[0].Addend);
+        return true;
+    }
+
+    private static bool IsExecutableAddress(ElfFile file, ulong address) =>
+        file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) != 0
+            && ContainsPoint(header.VirtualAddress, header.FileSize, address));
+
+    private static bool TryGetDynamicTable(ElfFile file, out ulong address, out ulong size)
+    {
+        address = default;
+        size = default;
+        var dynamicSegments = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtDynamic)
+            .ToArray();
+        if (dynamicSegments.Length != 1 || dynamicSegments[0].FileSize == 0)
+        {
+            return false;
+        }
+
+        address = dynamicSegments[0].VirtualAddress;
+        size = dynamicSegments[0].FileSize;
+        return true;
+    }
+
+    private static bool IsLoaderStableFileBackedRange(ElfFile file, ulong address, ulong size)
+    {
+        if (size == 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var mappedOffset))
+        {
+            return false;
+        }
+
+        var loads = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad
+                && ContainsRange(header.VirtualAddress, header.FileSize, address, size)
+                && ContainsRange(header.Offset, header.FileSize, mappedOffset.Value, size)
+                && address - header.VirtualAddress == mappedOffset.Value - header.Offset)
+            .ToArray();
+        if (loads.Length != 1)
+        {
+            return false;
+        }
+
+        if ((loads[0].Flags & ElfConstants.PfW) == 0)
+        {
+            return true;
+        }
+
+        var hasDynamicLoader = file.Header.Type == ElfConstants.TypeDyn
+            || file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) == 1;
+        if (!hasDynamicLoader)
+        {
+            return false;
+        }
+
+        var relroSegments = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtGnuRelro
+                && ContainsRange(header.VirtualAddress, header.FileSize, address, size)
+                && ContainsRange(header.VirtualAddress, header.MemorySize, address, size)
+                && header.Offset <= (ulong)file.Bytes.Length
+                && size <= (ulong)file.Bytes.Length - header.Offset
+                && address - header.VirtualAddress <= ulong.MaxValue - header.Offset
+                && header.Offset + (address - header.VirtualAddress) == mappedOffset.Value)
+            .ToArray();
+        return relroSegments.Length == 1;
+    }
+
+    private static bool HasRelocatedDataPointerIntoRange(
+        ElfFile file,
+        ulong rangeStart,
+        ulong rangeSize,
+        IReadOnlyList<ulong> relrRelocationSlots)
+    {
+        foreach (var relocation in file.RelaRelocations)
+        {
+            if (TryGetRelocationTarget(file, relocation, null, out var target)
+                && ContainsPoint(rangeStart, rangeSize, target))
+            {
+                return true;
+            }
+        }
+
+        foreach (var row in file.SectionRelocations)
+        {
+            if (TryGetRelocationTarget(file, row.Relocation, row.Symbol, out var target)
+                && ContainsPoint(rangeStart, rangeSize, target))
+            {
+                return true;
+            }
+        }
+
+        foreach (var slotAddress in relrRelocationSlots)
+        {
+            if (file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(slotAddress),
+                    sizeof(ulong),
+                    out var offset)
+                && offset.Value <= (ulong)file.Bytes.Length
+                && sizeof(ulong) <= (ulong)file.Bytes.Length - offset.Value)
+            {
+                var target = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
+                    checked((int)offset.Value), sizeof(ulong)));
+                if (ContainsPoint(rangeStart, rangeSize, target))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryGetRelocationTarget(
+        ElfFile file,
+        RelaRelocation relocation,
+        ElfSectionSymbolIdentity? sectionSymbol,
+        out ulong target)
+    {
+        target = default;
+        if (relocation.Type is ElfConstants.RArm64Relative or ElfConstants.RArm64IRelative)
+        {
+            if (relocation.Addend < 0)
+            {
+                return false;
+            }
+
+            target = checked((ulong)relocation.Addend);
+            return true;
+        }
+
+        ulong symbolValue;
+        if (sectionSymbol is { SectionIndex: not ShnUndefined } linkedSymbol)
+        {
+            symbolValue = linkedSymbol.Value;
+        }
+        else if (relocation.SymbolIndex > 0
+            && relocation.SymbolIndex < file.DynamicSymbols.Count
+            && file.DynamicSymbols[checked((int)relocation.SymbolIndex)].SectionIndex != ShnUndefined)
+        {
+            symbolValue = file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Value;
+        }
+        else
+        {
+            return false;
+        }
+
+        var addend = relocation.Type == ElfConstants.RArm64GlobDat
+            || relocation.Type == ElfConstants.RArm64JumpSlot
+            ? 0L
+            : relocation.Addend;
+        if (addend < 0)
+        {
+            var magnitude = checked((ulong)-addend);
+            if (symbolValue < magnitude)
+            {
+                return false;
+            }
+
+            target = symbolValue - magnitude;
+            return true;
+        }
+
+        if (symbolValue > ulong.MaxValue - checked((ulong)addend))
+        {
+            return false;
+        }
+
+        target = symbolValue + checked((ulong)addend);
+        return true;
     }
 
     private static bool IsOrdinaryLinkRegisterReturn(Aarch64Instruction instruction)
@@ -426,6 +1009,15 @@ internal static class HostContextClosedEntryInventory
                 && registers[0].Index == 30
                 && registers[0].Width == 64);
     }
+
+    private static bool IsUnmodeledExceptionControlTransfer(string mnemonic) =>
+        mnemonic.Equals("SVC", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("HVC", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("SMC", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("BRK", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("HLT", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("ERET", StringComparison.OrdinalIgnoreCase)
+        || mnemonic.Equals("DRPS", StringComparison.OrdinalIgnoreCase);
 
     private static bool CanFallThrough(Aarch64Instruction instruction) =>
         instruction.ControlFlow is Aarch64ControlFlowKind.None

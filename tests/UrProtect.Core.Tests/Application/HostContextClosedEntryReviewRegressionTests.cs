@@ -44,11 +44,77 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void LinkRegisterAddressOfSelectedExtentCannotReachAnInImageReturnGadget()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            observer.Value,
+            selected.Value,
+            DestinationRegister: 30));
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Branch26,
+            observer.Value + sizeof(uint),
+            selected.Value - sizeof(uint)));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(FileOffsetOf(file, observer.Value)), adr.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, observer.Value + sizeof(uint))),
+            branch.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, selected.Value - sizeof(uint))),
+            0xD65F03C0); // RET X30 at the word before the selected entry.
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SelectedFunctionCannotReturnWithItsInFunctionCallContinuationInX30()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        Assert.Equal(16UL * sizeof(uint), selected.Size);
+        for (ulong offset = 0; offset < selected.Size; offset += sizeof(uint))
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + offset)),
+                0xD503201Fu); // NOP
+        }
+
+        var callAddress = selected.Value + selected.Size - (2 * sizeof(uint));
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            observer.Value));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(FileOffsetOf(file, callAddress)), call.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, callAddress + sizeof(uint))),
+            0xD65F03C0u); // RET X30 would loop to the call continuation in this function.
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void SelectedNonCallComputedBranchInvalidatesClosedEntryInventory()
     {
         var (source, _, selected, _) = ReadStaticFixture();
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(FileOffsetOf(ElfParser.Parse(source).File!, selected.Value)),
             0xD61F0000u); // BR X0 has an unbounded destination.
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnselectedVtableOrSetjmpDispatchCannotSupplyAnUninventoriedEntry()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, observer.Value)),
+            0xD63F0000u); // BLR X0 is an unbounded in-image computed call.
 
         AssertInventoryRejects(source, selected);
     }
@@ -107,6 +173,44 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void IRelativeResolverWithUnmodeledReturnedTargetInvalidatesClosedEntryInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var relocation = Assert.Single(file.RelaRelocations);
+        var resolverAddress = selected.Value + selected.Size + sizeof(uint);
+        Assert.False(Contains(selected.Value, selected.Size, resolverAddress, sizeof(uint)));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(relocation.SourceAddress), ElfConstants.RelaEntrySize64, out var relocationOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)relocationOffset.Value + sizeof(ulong))),
+            ElfConstants.RArm64IRelative);
+        BinaryPrimitives.WriteInt64LittleEndian(
+            source.AsSpan(checked((int)relocationOffset.Value + (2 * sizeof(ulong)))),
+            checked((long)resolverAddress));
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void IfuncResolverWithUnmodeledReturnedTargetInvalidatesClosedEntryInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var sectionSymbol = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)),
+            row => (row.symbol.Info & 0x0Fu) == 3);
+        var dynsym = Assert.Single(file.SectionHeaders, section => section.Type == ElfConstants.ShtDynSym);
+        var symbolOffset = checked((int)dynsym.Offset + (sectionSymbol.index * ElfConstants.SymbolEntrySize64));
+        var resolverAddress = selected.Value + selected.Size + sizeof(uint);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 8), resolverAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 16), sizeof(uint));
+        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(symbolOffset + 6), sectionSymbol.symbol.SectionIndex);
+        source[symbolOffset + 4] = (byte)((source[symbolOffset + 4] & 0xF0) | 10); // STT_GNU_IFUNC
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void IfuncResolverEntryInsideSelectedExtentInvalidatesClosedEntryInventory()
     {
         var (fixture, original, selected, _) = ReadStaticFixture();
@@ -121,6 +225,266 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         BinaryPrimitives.WriteUInt64LittleEndian(fixture.AsSpan(symbolInfoOffset + 4), selected.Value);
 
         AssertInventoryRejects(fixture, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LoaderDirectLifecycleEntryIntoSelectedExtentInvalidatesInventory()
+    {
+        foreach (var tag in new[] { ElfConstants.DtInit, ElfConstants.DtFini })
+        {
+            var (source, _, selected) = ReadDynamicFixture();
+            AppendDynamicEntries(source, new DynamicEntry(tag, selected.Value));
+
+            AssertInventoryRejects(source, selected);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ElfEntryIntoSelectedExtentInvalidatesHostContextInventory()
+    {
+        var (source, _, selected) = ReadDynamicFixture();
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(ElfHeaderOffsets.Entry),
+            selected.Value);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Equal(selected.Value, parsed.File!.Header.Entry);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DynamicSymbolAliasIntoSelectedInteriorInvalidatesInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        foreach (var relativeOffset in new[] { 0UL, 24UL, 40UL, 52UL })
+        {
+            // Remove the stack/LR-save asymmetry and callback transfer so the
+            // alias itself is the only new route in this regression.
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + relativeOffset)),
+                0xD503201Fu);
+        }
+
+        var routeOnlyBaseline = ElfParser.Parse(source);
+        Assert.True(routeOnlyBaseline.IsSuccess, string.Join(Environment.NewLine, routeOnlyBaseline.Diagnostics));
+        var routeOnlyFunction = Assert.Single(routeOnlyBaseline.File!.FunctionSymbols,
+            function => function.IsDynamic && function.TableIndex == selected.TableIndex);
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(routeOnlyBaseline.File, routeOnlyFunction, out _));
+
+        var dynsym = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
+            row => row.section.Type == ElfConstants.ShtDynSym);
+        var interiorAlias = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)),
+            row => row.symbol.Value == selected.Value
+                && (row.symbol.Info & 0x0Fu) == 3); // Existing .text STT_SECTION row, not relocation-owned.
+        var textIndex = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
+            row => NameOf(file, row.section) == ".text").index;
+        var symbolOffset = checked((int)dynsym.section.Offset
+            + (interiorAlias.index * ElfConstants.SymbolEntrySize64));
+        source[symbolOffset + 4] = (byte)((1 << 4) | ElfConstants.SttFunc); // Global function alias.
+        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(symbolOffset + 6), checked((ushort)textIndex));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 8), selected.Value + sizeof(uint));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 16), sizeof(uint));
+
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        Assert.Contains(changed.File!.FunctionSymbols, function => function.IsDynamic
+            && function.Value == selected.Value + sizeof(uint)
+            && function.Size == sizeof(uint));
+        Assert.DoesNotContain(changed.File.RelaRelocations, relocation => relocation.SymbolIndex == interiorAlias.index);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DynamicLoaderInterpositionMetadataInvalidatesClosedEntryInventory()
+    {
+        foreach (var tag in new[]
+        {
+            ElfConstants.DtConfig,
+            ElfConstants.DtDepAudit,
+            ElfConstants.DtAudit,
+            ElfConstants.DtAuxiliary,
+            ElfConstants.DtFilter,
+        })
+        {
+            var (source, _, selected) = ReadDynamicFixture();
+            AppendDynamicEntries(source, new DynamicEntry(tag, 0x1D8));
+
+            AssertInventoryRejects(source, selected);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RuntimeRelocationIntoExecutableLoadInvalidatesClosedEntryInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var relocation = Assert.Single(file.RelaRelocations);
+        Assert.Contains(file.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) != 0
+            && Contains(header.VirtualAddress, header.FileSize, selected.Value, sizeof(uint)));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(relocation.SourceAddress), ElfConstants.RelaEntrySize64, out var offset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)offset.Value)),
+            selected.Value);
+
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        Assert.Equal(selected.Value, Assert.Single(changed.File!.RelaRelocations).Offset);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnmappedRelrRelocationSlotInvalidatesClosedEntryInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        const ulong relrTableAddress = 0x1FFE8;
+        AppendDynamicEntries(
+            source,
+            new DynamicEntry(ElfConstants.DtRelr, relrTableAddress),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(relrTableAddress), sizeof(ulong), out var relrOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)relrOffset.Value)),
+            0x1F000); // Aligned RELR target slot outside every PT_LOAD.
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DynamicTextRelocationMetadataInvalidatesClosedEntryInventory()
+    {
+        var (source, _, selected) = ReadDynamicFixture();
+        AppendDynamicEntries(source, new DynamicEntry(ElfConstants.DtTextRel, 0));
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawNonExecutableLoadPointerIntoSelectedInteriorInvalidatesInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        const ulong pointerSlot = 0x1FFE8;
+        Assert.Contains(file.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) == 0
+            && Contains(header.VirtualAddress, header.FileSize, pointerSlot, sizeof(ulong)));
+        Assert.DoesNotContain(file.RelaRelocations, relocation => relocation.Offset == pointerSlot);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pointerSlot), sizeof(ulong), out var offset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)offset.Value)),
+            selected.Value + sizeof(uint));
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawSelectedEntryAddressAloneIsNotAnImageLocalControlTransfer()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        const ulong pointerSlot = 0x1FFE8;
+        Assert.DoesNotContain(file.RelaRelocations, relocation => relocation.Offset == pointerSlot);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pointerSlot), sizeof(ulong), out var offset));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(checked((int)offset.Value)), selected.Value);
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        var changedSelected = Assert.Single(changed.File!.FunctionSymbols,
+            function => function.IsDynamic && function.TableIndex == selected.TableIndex);
+
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(changed.File, changedSelected, out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void WritableUnprotectedLifecycleArrayCannotBeAssumedEntryFree()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        const ulong arraySlot = 0x1FFE8;
+        Assert.Contains(file.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfW) != 0
+            && Contains(header.VirtualAddress, header.FileSize, arraySlot, sizeof(ulong)));
+        Assert.DoesNotContain(file.ProgramHeaders, header => header.Type == ElfConstants.PtGnuRelro
+            && Contains(header.VirtualAddress, header.FileSize, arraySlot, sizeof(ulong)));
+        Assert.DoesNotContain(file.RelaRelocations, relocation => relocation.Offset == arraySlot);
+        AppendDynamicEntries(
+            source,
+            new DynamicEntry(ElfConstants.DtInitArray, arraySlot),
+            new DynamicEntry(ElfConstants.DtInitArraySz, sizeof(ulong)));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(arraySlot),
+            sizeof(ulong),
+            out var slotOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(checked((int)slotOffset.Value)), 0);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawInitArrayEntryIntoSelectedExtentInvalidatesInventory()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        const ulong arraySlot = 0x1FFE8;
+        Assert.DoesNotContain(file.RelaRelocations, relocation => relocation.Offset == arraySlot);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(arraySlot), sizeof(ulong), out var slotOffset));
+        AppendDynamicEntries(
+            source,
+            new DynamicEntry(ElfConstants.DtInitArray, arraySlot),
+            new DynamicEntry(ElfConstants.DtInitArraySz, sizeof(ulong)));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)slotOffset.Value)),
+            selected.Value);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeRelocationInLoaderLifecycleArrayCannotEnterSelectedExtent()
+    {
+        foreach (var (addressTag, sizeTag) in new[]
+        {
+            (ElfConstants.DtPreinitArray, ElfConstants.DtPreinitArraySz),
+            (ElfConstants.DtInitArray, ElfConstants.DtInitArraySz),
+            (ElfConstants.DtFiniArray, ElfConstants.DtFiniArraySz),
+        })
+        {
+            var (source, file, selected) = ReadDynamicFixture();
+            const ulong arraySlot = 0x1FFF8;
+            AppendDynamicEntries(
+                source,
+                new DynamicEntry(addressTag, arraySlot),
+                new DynamicEntry(sizeTag, sizeof(ulong)));
+            var relocation = Assert.Single(file.RelaRelocations);
+            Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(relocation.SourceAddress),
+                ElfConstants.RelaEntrySize64,
+                out var relaOffset));
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(checked((int)relaOffset.Value)), arraySlot);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                source.AsSpan(checked((int)relaOffset.Value + sizeof(ulong))),
+                ElfConstants.RArm64Relative);
+            BinaryPrimitives.WriteInt64LittleEndian(
+                source.AsSpan(checked((int)relaOffset.Value + (2 * sizeof(ulong)))),
+                checked((long)selected.Value));
+
+            AssertInventoryRejects(source, selected);
+        }
     }
 
     [Fact]
@@ -273,11 +637,39 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.Null(HostContextClosedEntryInventory.TryCreate(file, selected, out _));
     }
 
+    private static void AppendDynamicEntries(byte[] source, params DynamicEntry[] additions)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var dynamic = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtDynamic);
+        var terminator = Assert.Single(file.DynamicEntries.Select((entry, index) => (entry, index)), row =>
+            row.entry.IsTerminator);
+        var entryOffset = checked((int)dynamic.header.Offset
+            + (terminator.index * ElfConstants.DynamicEntrySize64));
+        for (var index = 0; index < additions.Length; index++)
+        {
+            var offset = entryOffset + (index * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(offset), additions[index].Tag);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(offset + sizeof(ulong)), additions[index].Value);
+        }
+
+        var terminatorOffset = entryOffset + (additions.Length * ElfConstants.DynamicEntrySize64);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(terminatorOffset), ElfConstants.DtNull);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(terminatorOffset + sizeof(ulong)), 0);
+    }
+
     private static int FileOffsetOf(ElfFile file, ulong address)
     {
         Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(uint), out var offset));
         return checked((int)offset.Value);
     }
+
+    private static bool Contains(ulong containerStart, ulong containerSize, ulong address, ulong size) =>
+        address >= containerStart
+        && address - containerStart <= containerSize
+        && size <= containerSize - (address - containerStart);
 
     private static string NameOf(ElfFile file, SectionHeader section)
     {

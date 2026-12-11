@@ -205,6 +205,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
             if (TryProveCall(
                     file,
+                    selectedFunction,
                     instruction,
                     state,
                     functionOwnerEvidenceProvider,
@@ -522,6 +523,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || symbolTableSectionIndex >= file.SectionHeaders.Count)
         {
             failure = "The static function-pointer RELA pair does not identify one exact same-image, non-preemptible STT_FUNC symbol and section owner.";
+            return false;
+        }
+
+        if (symbol.Value == selectedFunction.Value && symbol.Size == selectedFunction.Size)
+        {
+            failure = "The static BLR target is the selected function itself; recursive callee-entry register state is not modeled by the instruction-zero provenance CFG.";
             return false;
         }
 
@@ -1950,6 +1957,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
     private static bool TryProveCall(
         ElfFile file,
+        ElfFunctionSymbol selectedFunction,
         Aarch64FunctionInstruction instruction,
         FlowState state,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
@@ -2091,6 +2099,13 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 && owner.FunctionSize > 0
                 && !string.IsNullOrWhiteSpace(owner.OwnerIdentity))
             {
+                if (owner.FunctionAddress == selectedFunction.Value
+                    && owner.FunctionSize == selectedFunction.Size)
+                {
+                    failure = "The BLR target is the selected function itself; recursive callee-entry register state is not modeled by the instruction-zero provenance CFG.";
+                    return false;
+                }
+
                 var relativeSuffix = relativeSlot is { } slot
                     ? $":relative@{slot:X}:{relativeRelocationSource:X}"
                     : string.Empty;

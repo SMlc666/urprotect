@@ -479,9 +479,9 @@ internal static partial class ElfFixture
         const int functionAddress = 0x1200;
         const int sectionHeaderStart = 0x300;
         const int symbolTableOffset = 0x500;
-        const int codeSize = 18 * sizeof(uint);
-        const int successIndex = 7;
-        const int failureIndex = 16;
+        const int codeSize = 22 * sizeof(uint);
+        const int successIndex = 9;
+        const int failureIndex = 19;
 
         WriteProgramHeader(
             bytes.AsSpan(),
@@ -496,14 +496,15 @@ internal static partial class ElfFixture
         WriteUInt64(bytes.AsSpan(), sectionHeaderStart + (4 * ElfConstants.SectionHeaderSize64) + 32, codeSize);
         WriteUInt64(bytes.AsSpan(), symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16, codeSize);
 
-        var words = new uint[18];
-        words[0] = 0xAA0003E6u; // MOV X6, X0 (HostContext root for this selected test entry)
-        words[1] = 0xF94004C1u; // LDR X1, [X6, #8]
-        words[2] = EncodeTestBranch(functionAddress + (2 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 1, 4, false);
-        words[3] = 0xB94004C2u; // LDR W2, [X6, #4]
+        var words = new uint[22];
+        words[0] = 0xA9BF7BFDu; // STP X29, X30, [SP, #-16]!
+        words[1] = 0xAA0003E6u; // MOV X6, X0 (HostContext root for this selected test entry)
+        words[2] = 0xF94004C1u; // LDR X1, [X6, #8]
+        words[3] = EncodeTestBranch(functionAddress + (3 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 1, 4, false);
+        words[4] = 0xB94004C2u; // LDR W2, [X6, #4]
         var compare = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
             Aarch64InstructionEncodingFamily.CompareImmediate,
-            functionAddress + (4 * sizeof(uint)),
+            functionAddress + (5 * sizeof(uint)),
             72,
             BaseRegister: 2,
             DestinationWidth: 32));
@@ -512,23 +513,26 @@ internal static partial class ElfFixture
             throw new InvalidOperationException(compare.Diagnostic);
         }
 
-        words[4] = compare.Encoding;
-        words[5] = EncodeConditionalBranch(
-            functionAddress + (5 * sizeof(uint)),
+        words[5] = compare.Encoding;
+        words[6] = EncodeConditionalBranch(
+            functionAddress + (6 * sizeof(uint)),
             functionAddress + (successIndex * sizeof(uint)),
             conditionCode: 2);
-        words[6] = 0xD65F03C0u; // RET (short-table failure)
-        words[7] = 0xF9401CC3u; // LDR X3, [X6, #56]
-        words[8] = EncodeCompareAndBranch(functionAddress + (8 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 3, 64, false);
-        words[9] = 0xF94020C4u; // LDR X4, [X6, #64]
-        words[10] = EncodeCompareAndBranch(functionAddress + (10 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 4, 64, false);
-        words[11] = 0x910100C9u; // ADD X9, X6, #64 (the review counterexample's host-field alias)
-        words[12] = 0xC89FFD3Fu; // STLR XZR, [X9]
-        words[13] = 0xF94020C4u; // LDR X4, [X6, #64] (reload after the nulling write)
-        words[14] = 0xD63F0080u; // BLR X4
-        words[15] = 0xD65F03C0u; // RET
-        words[16] = 0x52800020u; // MOV W0, #1
-        words[17] = 0xD65F03C0u; // RET
+        words[7] = 0xA8C17BFDu; // LDP X29, X30, [SP], #16 (short-table failure)
+        words[8] = 0xD65F03C0u; // RET
+        words[9] = 0xF9401CC3u; // LDR X3, [X6, #56]
+        words[10] = EncodeCompareAndBranch(functionAddress + (10 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 3, 64, false);
+        words[11] = 0xF94020C4u; // LDR X4, [X6, #64]
+        words[12] = EncodeCompareAndBranch(functionAddress + (12 * sizeof(uint)), functionAddress + (failureIndex * sizeof(uint)), 4, 64, false);
+        words[13] = 0x910100C9u; // ADD X9, X6, #64 (the review counterexample's host-field alias)
+        words[14] = 0xC89FFD3Fu; // STLR XZR, [X9]
+        words[15] = 0xF94020C4u; // LDR X4, [X6, #64] (reload after the nulling write)
+        words[16] = 0xD63F0080u; // BLR X4
+        words[17] = 0xA8C17BFDu; // LDP X29, X30, [SP], #16
+        words[18] = 0xD65F03C0u; // RET
+        words[19] = 0x52800020u; // MOV W0, #1
+        words[20] = 0xA8C17BFDu; // LDP X29, X30, [SP], #16
+        words[21] = 0xD65F03C0u; // RET
 
         for (var index = 0; index < words.Length; index++)
         {
@@ -541,8 +545,8 @@ internal static partial class ElfFixture
     public static byte[] HostContextJoinCallbackIntactPie()
     {
         var bytes = HostContextJoinClearedByReleaseStorePie();
-        WriteUInt32(bytes.AsSpan(), 0x200 + (11 * sizeof(uint)), 0xD503201Fu);
-        WriteUInt32(bytes.AsSpan(), 0x200 + (12 * sizeof(uint)), 0xD503201Fu);
+        WriteUInt32(bytes.AsSpan(), 0x200 + (13 * sizeof(uint)), 0xD503201Fu);
+        WriteUInt32(bytes.AsSpan(), 0x200 + (14 * sizeof(uint)), 0xD503201Fu);
         return bytes;
     }
 
@@ -555,9 +559,9 @@ internal static partial class ElfFixture
 
         const int codeOffset = 0x200;
         const ulong functionAddress = 0x1200;
-        const int comparisonIndex = 10;
-        const int branchIndex = 11;
-        const int failureIndex = 16;
+        const int comparisonIndex = 12;
+        const int branchIndex = 13;
+        const int failureIndex = 19;
         var bytes = HostContextJoinCallbackIntactPie();
         var compare = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
             Aarch64InstructionEncodingFamily.CompareImmediate,
@@ -586,8 +590,8 @@ internal static partial class ElfFixture
         var bytes = HostContextJoinCallbackIntactPie();
         const int codeOffset = 0x200;
         const ulong functionAddress = 0x1200;
-        const int addressIndex = 11;
-        const int atomicIndex = 12;
+        const int addressIndex = 13;
+        const int atomicIndex = 14;
         var addAddress = functionAddress + (addressIndex * sizeof(uint));
         var add = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
             Aarch64InstructionEncodingFamily.AddImmediate,

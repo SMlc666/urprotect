@@ -9,20 +9,23 @@ internal static partial class ElfFixture
     private static readonly uint[] DefaultRelativeFunctionPointerCallSuffix =
         [0xD63F0040, 0xD65F03C0];
 
-    public static byte[] RelativeGotFunctionPointerCallPie(ulong relativeAddend = 0x1200)
+    public static byte[] RelativeGotFunctionPointerCallPie(ulong relativeAddend = 0x1280)
         => RelativeGotFunctionPointerCallPieWithSuffix(
             DefaultRelativeFunctionPointerCallSuffix,
             relativeAddend);
 
     public static byte[] RelativeGotFunctionPointerCallPieWithSuffix(
         IReadOnlyList<uint> suffix,
-        ulong relativeAddend = 0x1200,
+        ulong relativeAddend = 0x1280,
         byte targetRegister = 2)
     {
         ArgumentNullException.ThrowIfNull(suffix);
         var bytes = RelativeGotAddressReferencePie(relativeAddend);
         const int codeFileOffset = 0x200;
         var selectedFunctionSize = checked((2 + suffix.Count) * sizeof(uint));
+        const ulong callbackAddress = 0x1280;
+        const int callbackFileOffset = checked(codeFileOffset + (int)(callbackAddress - 0x1200));
+        const ulong executableExtentSize = callbackAddress + sizeof(uint) - 0x1200;
         const int sectionHeadersOffset = 0x300;
         const int symbolTableOffset = 0x500;
 
@@ -47,18 +50,33 @@ internal static partial class ElfFixture
                 suffix[index]);
         }
 
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(callbackFileOffset), 0xD65F03C0); // callback RET
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(symbolTableOffset + (3 * ElfConstants.SymbolEntrySize64) + 8),
+            callbackAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(symbolTableOffset + (3 * ElfConstants.SymbolEntrySize64) + 16),
+            sizeof(uint));
+        bytes[symbolTableOffset + (3 * ElfConstants.SymbolEntrySize64) + 4] = (byte)((1 << 4) | 2);
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            bytes.AsSpan(symbolTableOffset + (3 * ElfConstants.SymbolEntrySize64) + 6),
+            4);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(sectionHeadersOffset + (2 * ElfConstants.SectionHeaderSize64) + 32),
+            4 * ElfConstants.SymbolEntrySize64);
+
         BinaryPrimitives.WriteUInt64LittleEndian(
             bytes.AsSpan(symbolTableOffset + (2 * ElfConstants.SymbolEntrySize64) + 16),
             checked((ulong)selectedFunctionSize));
         BinaryPrimitives.WriteUInt64LittleEndian(
             bytes.AsSpan(sectionHeadersOffset + (4 * ElfConstants.SectionHeaderSize64) + 32),
-            checked((ulong)selectedFunctionSize));
+            executableExtentSize);
         BinaryPrimitives.WriteUInt64LittleEndian(
             bytes.AsSpan(ElfFixture.SecondProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize),
-            checked((ulong)selectedFunctionSize));
+            executableExtentSize);
         BinaryPrimitives.WriteUInt64LittleEndian(
             bytes.AsSpan(ElfFixture.SecondProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize),
-            checked((ulong)selectedFunctionSize));
+            executableExtentSize);
         return bytes;
     }
 }
