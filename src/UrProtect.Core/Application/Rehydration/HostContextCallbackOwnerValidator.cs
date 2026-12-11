@@ -97,7 +97,7 @@ internal static class HostContextCallbackOwnerValidator
 
         if (claims.Length == 0)
         {
-            if (!TryContainsBlr(source, entry, out var containsBlr))
+            if (!TryContainsNonTlsDescBlr(source, snapshot, entry, out var containsBlr))
             {
                 diagnostics.Error(
                     DiagnosticCode.SemanticPlanMalformed,
@@ -185,8 +185,15 @@ internal static class HostContextCallbackOwnerValidator
         return valid && !diagnostics.HasErrors;
     }
 
-    private static bool TryContainsBlr(ElfFile source, ElfFunctionSymbol function, out bool containsBlr)
+    internal static bool TryContainsNonTlsDescBlr(
+        ElfFile source,
+        SemanticPlanSnapshot snapshot,
+        ElfFunctionSymbol function,
+        out bool containsBlr)
     {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        ArgumentNullException.ThrowIfNull(function);
         containsBlr = false;
         if (source.Bytes.Length is 0 or > HostContextClosedEntryInventory.MaximumSourceBytes
             || function.Size == 0
@@ -215,7 +222,11 @@ internal static class HostContextCallbackOwnerValidator
                 return false;
             }
 
-            if (string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            if (string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
+                && !GenericRehydrationEngine.IsValidatedTlsDescCall(
+                    source,
+                    snapshot,
+                    new VirtualAddress(address)))
             {
                 containsBlr = true;
                 return true;

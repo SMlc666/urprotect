@@ -1552,7 +1552,7 @@ public static class GenericRehydrationEngine
         return valid && !diagnostics.HasErrors;
     }
 
-    private static bool IsValidatedTlsDescCall(
+    internal static bool IsValidatedTlsDescCall(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         VirtualAddress address)

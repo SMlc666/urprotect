@@ -282,6 +282,55 @@ public sealed class TlsLocalExecWorkflowTests
 
     [Fact]
     [Trait("Category", "TlsDesc")]
+    public void HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr()
+    {
+        var source = ElfFixture.TlsDescriptorFunctionPie();
+        var setup = CreateEmission(
+            source,
+            "tls.tlsdesc.callback-applicability",
+            "tls.tlsdesc.callback-applicability.producer",
+            new[] { ProtectionPass.ControlFlowFlattening },
+            "tlsdesc_entry");
+        var sourceFile = Assert.IsType<ElfFile>(ElfParser.Parse(source).File);
+        var selected = Assert.Single(sourceFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        var image = Assert.IsType<ProtectedImageDocument>(
+            ProtectedImageCodec.Decode(setup.Emission.ArtifactBytes!).Image);
+        var snapshotOperation = Assert.Single(image.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshotResult = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshotResult.IsSuccess, string.Join(Environment.NewLine, snapshotResult.Diagnostics));
+        Assert.True(GenericRehydrationEngine.IsValidatedTlsDescCall(
+            sourceFile,
+            snapshotResult.Snapshot!,
+            new VirtualAddress(checked(selected.Value + (3 * sizeof(uint))))),
+            "The fixture must carry the exact source and snapshot-bound TLSDESC marker before callback applicability skips it.");
+
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescBlr(
+            sourceFile,
+            snapshotResult.Snapshot!,
+            selected,
+            out var containsUnvalidatedBlr));
+        Assert.False(containsUnvalidatedBlr,
+            "The exact marker-validated TLSDESC resolver call must not be treated as a HostContext callback.");
+
+        var changedSource = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(changedSource.AsSpan(0x60C), 0xD63F0040u);
+        var changedFile = Assert.IsType<ElfFile>(ElfParser.Parse(changedSource).File);
+        var changedSelected = Assert.Single(changedFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        Assert.False(GenericRehydrationEngine.IsValidatedTlsDescCall(
+            changedFile,
+            snapshotResult.Snapshot!,
+            new VirtualAddress(checked(changedSelected.Value + (3 * sizeof(uint))))));
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescBlr(
+            changedFile,
+            snapshotResult.Snapshot!,
+            changedSelected,
+            out containsUnvalidatedBlr));
+        Assert.True(containsUnvalidatedBlr,
+            "A BLR whose source bytes no longer match the retained TLSDESC marker must not receive the bypass.");
+    }
+
+    [Fact]
+    [Trait("Category", "TlsDesc")]
     public void TlsDescCompositeFunctionIdentityPassesCallOwnershipAndRetainsLayoutRejection()
     {
         var setup = CreateEmission(
