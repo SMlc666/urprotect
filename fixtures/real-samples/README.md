@@ -678,22 +678,22 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The latest hosted evidence of record before confirmation re-review 3 is run
-[#48742594466](https://github.com/SMlc666/urprotect/actions/runs/48742594466),
-bound to code/evidence head `ee66049`. Its green PR-tier artifact records **14
+The current hosted PR-tier evidence of record is run
+[#48784099591](https://github.com/SMlc666/urprotect/actions/runs/48784099591),
+bound to code/evidence head `1c0d14d`. Its green artifact records **14
 validated positives / 20 rejections across all 34 selected rows**. All six
 Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
-no candidate; locked local CLI results after round 4 are listed below. The
-original 14/20 baseline remains attributed to
+no candidate; locked local CLI results after the re-review 4 fixes are listed
+below. The original 14/20 baseline remains attributed to
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. Runs #48691042833 at `66331ea`, #48652766223 at `1821236`,
-#48644979423 at `85d092e`, and #48567233394 at `c5c51ba` are earlier hosted
-records. This is PR-tier evidence only; nightly and release remain open. The
-round-4 fixes in this branch postdate `ee66049` and require a fresh hosted
-matrix run. This docs commit is the newer PR head; its CI is documentation
-confirmation, not a new evidence run.
+at `a424d30`. Run #48742594466 at `ee66049`, #48691042833 at `66331ea`,
+#48652766223 at `1821236`, #48644979423 at `85d092e`, and #48567233394 at
+`c5c51ba` are historical hosted records. This is PR-tier evidence only; nightly
+and release remain open. The current review-fix code changes postdate `1c0d14d`
+and require a fresh hosted matrix run. This docs commit is the newer PR head;
+its CI is documentation confirmation, not a new evidence run.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48742594466` / `ee66049` | Current local CLI outcome after round 4 |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48784099591` / `1c0d14d` | Current local CLI outcome after review 4 fixes |
 | --- | --- | --- | --- | --- |
 | `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
 | `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
@@ -711,8 +711,8 @@ round-2 inventory/publication code at `ee66049`; the independent checker
 remains unchanged, and ambiguous, malformed, unsafe, or unbound reports remain
 `Unknown`.
 
-The review fixes require PT_GNU_RELRO coverage before a RELATIVE slot can be
-treated as immutable; discard address provenance after W-register arithmetic;
+The earlier review fixes require PT_GNU_RELRO coverage before a RELATIVE slot
+can be treated as immutable; discard address provenance after W-register arithmetic;
 invalidate X19–X29 across Go or unknown-ABI calls; and enforce ARM64 Go pclntab
 quantum 4 plus aligned text, entries, and ranges. Round 4 also invalidates
 saved X30 facts on overlapping stack stores and X19–X29 address facts across
@@ -742,7 +742,16 @@ not establish inventory for these six locked ELFs, so they fail closed; Git's
 slot `0x3a13f0` also fails the separate RELRO requirement. These are unresolved
 blockers, not impossibility findings or validated positives.
 `child.general-ownership` remains open. The HostContext inventory does not
-enumerate jump-table owners.
+enumerate jump-table owners. Review 4 additionally uses decoder memory-effect
+classification for X30 stack facts, invalidates saved slots when an unknown
+callee receives a stack-derived pointer, and restores X30 provenance only from
+full-width reloads; regressions cover CAS, LDADD, SWP, passed-slot calls,
+LDR W30, and LDP W29/W30. BLRAA/BLRAB/BLRAAZ/BLRABZ now enter every decoded
+indirect-call inventory and reject because no authenticated-call owner
+contract exists; decoder/projector and retained-dispatch regressions cover
+those forms. Both lifecycle inventory paths use a single bounded relocation
+offset index (262,144 examined-row ceiling); tests pin single enumeration,
+ambiguous offsets, and over-budget rejection.
 
 The inventory claim is image-local. External DSOs and host callbacks that may
 re-enter the selected function, external `longjmp`/`setcontext` implementations,
@@ -752,15 +761,16 @@ and unresolved loader entries fail closed. The exact HostContext dynamic entry
 is the only ABI seed, with X0 treated as the documented HostContext argument;
 callers that violate that API contract are not validated here.
 
-For round 4, the managed test assembly and Release CLI build with zero
-warnings/errors; the focused direct-invocation harness passed 8/8 regression
-cases, including unowned-helper publication rejection and both aggregate work
-budgets. The six fresh archive and extracted-member digests match policy; all
-six Release CLI runs exit 4 with no candidate and the precise
-`IndirectTargetUnresolved` outcomes in the table. These x86_64 replays do not
-execute AArch64 target behavior. Run #48742594466 records code head `ee66049`;
-the round-4 code changes after it need a fresh hosted matrix run. No Slice 8
-row is a validated positive under the stricter local proof.
+For confirmation re-review 4, the test-project and Release CLI builds had zero
+warnings/errors; direct invocation passed 19/19 focused regression cases.
+The six fresh extracted-member digests match policy. All six Release CLI runs
+exit 4 with no candidate and `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at the offsets in the table; the current diagnostic
+says symbol/FDE and relocation evidence do not establish the source-digest-
+bound closed-entry inventory. These x86_64 replays do not execute AArch64
+target behavior. Run #48784099591 records the preceding code head `1c0d14d`;
+the current review-fix code changes after it need a fresh hosted matrix run. No
+Slice 8 row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
 [#48233350534](https://github.com/SMlc666/urprotect/actions/runs/48233350534)

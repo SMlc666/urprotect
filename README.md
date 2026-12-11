@@ -782,22 +782,22 @@ run. Nightly and release remain open.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The latest hosted evidence of record before confirmation re-review 3 is run
-[#48742594466](https://github.com/SMlc666/urprotect/actions/runs/48742594466),
-bound to code/evidence head `ee66049`. CI was green; its PR-tier artifact records
-**14 validated positives / 20 rejections among 34 selected rows**. All six
-Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
-no candidate: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
+The current hosted PR-tier evidence of record is run
+[#48784099591](https://github.com/SMlc666/urprotect/actions/runs/48784099591),
+bound to code/evidence head `1c0d14d`. Its green artifact records **14
+validated positives / 20 rejections among 34 selected rows**. All six Slice 8
+rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no
+candidate: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
 `gnu-tar` `dynsym:240` at 262,292; `git` `dynsym:262` at 2,599,656; `caddy`
 `dynsym:140` at `0x4714f8`; and `git-lfs` `dynsym:83` at `0x4684a8`. The
 original 14/20 baseline remains attributed to run
 [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at code/evidence head `a424d30`; #48691042833 at `66331ea`, #48652766223 at
-`1821236`, #48644979423 at `85d092e`, and #48567233394 at `c5c51ba` are earlier
-hosted records. Nightly and release remain open. The round-4 fixes in this
-branch postdate `ee66049` and require a fresh hosted matrix run. This docs
-commit is a newer PR head; its CI confirms documentation, not behavior
-evidence.
+at code/evidence head `a424d30`; #48742594466 at `ee66049`, #48691042833 at
+`66331ea`, #48652766223 at `1821236`, #48644979423 at `85d092e`, and
+#48567233394 at `c5c51ba` are historical hosted records. Nightly and release
+remain open. The current review-fix code changes postdate `1c0d14d` and await a
+new hosted matrix run. This docs commit is a newer PR head; its CI confirms
+documentation, not behavior evidence.
 
 The source-bound inventory scans every file-backed word in every `PF_X`
 `PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
@@ -826,9 +826,18 @@ The stack-slot route walk has a 1,048,576-operation aggregate work budget and a
 4,096-live-slot cap; lifecycle arrays have a 1 MiB / 131,072-slot aggregate
 limit per scan phase with exact duplicate ranges skipped. Regressions cover an
 unowned selected-helper BLR on production-default rehydration, straight-line
-stack-state growth, and lifecycle-array deduplication/caps. The six locked
-rows still replay locally as unpublished `CandidateNeedsValidation` /
-`IndirectTargetUnresolved`; hosted confirmation of round 4 is pending.
+stack-state growth, and lifecycle-array deduplication/caps. The re-review 4
+fixes use decoder memory-effect classes for saved-X30 tracking, discard saved
+slots across unknown calls when a stack-derived pointer escapes, and require
+full-width reloads; regressions cover CAS, LDADD, SWP, passed-slot calls, LDR
+W30, and LDP W29/W30. All decoded indirect calls, including BLRAA/BLRAB and
+their zero-modifier forms, enter owner/completeness scans; authenticated forms
+fail closed without a recognized contract. Lifecycle relocation slots now
+use a single offset index capped at 262,144 examined rows. The six locked rows
+still replay locally as unpublished `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`; the latest local diagnostic says their
+symbol/FDE/relocation evidence does not establish the closed-entry inventory.
+Hosted confirmation of the re-review 4 fixes is pending a new matrix run.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
