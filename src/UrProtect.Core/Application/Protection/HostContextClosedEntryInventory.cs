@@ -52,7 +52,7 @@ internal static class HostContextClosedEntryInventory
         if (executableSections.Length == 0
             || !TryGetExecutableLoadSegments(file, out var executableSegments)
             || ContainsPoint(selectedFunction.Value, selectedFunction.Size, file.Header.Entry)
-            || HasInteriorSymbolEntry(file, selectedFunction.Value, selectedFunction.Size)
+            || HasInteriorSymbolEntry(file, selectedFunction)
             || HasUnmodeledLoaderResolver(file)
             || HasLoaderLifecycleEntryIntoRange(
                 file,
@@ -435,8 +435,10 @@ internal static class HostContextClosedEntryInventory
         return false;
     }
 
-    private static bool HasInteriorSymbolEntry(ElfFile file, ulong rangeStart, ulong rangeSize)
+    private static bool HasInteriorSymbolEntry(ElfFile file, ElfFunctionSymbol selectedFunction)
     {
+        var rangeStart = selectedFunction.Value;
+        var rangeSize = selectedFunction.Size;
         var rangeEnd = checked(rangeStart + rangeSize);
         if (file.FunctionSymbols.Any(symbol => symbol.Value > rangeStart && symbol.Value < rangeEnd))
         {
@@ -445,12 +447,15 @@ internal static class HostContextClosedEntryInventory
 
         // Any defined non-local dynamic symbol can be found by another object
         // or by dlsym, even if the producer labels it as NOTYPE or OBJECT.
-        // A symbol exactly at the selected entry is still the modeled ABI
-        // entry; only a strict interior start supplies a second register seed.
-        return file.DynamicSymbols.Any(symbol => symbol.SectionIndex != ShnUndefined
-            && (symbol.Info >> 4) != 0
-            && symbol.Value > rangeStart
-            && symbol.Value < rangeEnd);
+        // Only the selected dynamic table entry supplies the HostContext ABI
+        // seed. A second exported name at the same address is another external
+        // entry whose calling convention is not established by this proof.
+        return file.DynamicSymbols.Select((symbol, index) => (Symbol: symbol, Index: index))
+            .Any(row => row.Symbol.SectionIndex != ShnUndefined
+                && (row.Symbol.Info >> 4) != 0
+                && (row.Symbol.Value > rangeStart && row.Symbol.Value < rangeEnd
+                    || row.Symbol.Value == rangeStart
+                        && (!selectedFunction.IsDynamic || row.Index != selectedFunction.TableIndex)));
     }
 
     private static bool HasRawDataPointerIntoInterior(ElfFile file, ulong rangeStart, ulong rangeSize)

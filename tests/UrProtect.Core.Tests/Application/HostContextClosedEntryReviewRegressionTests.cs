@@ -301,6 +301,47 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SecondExportedDynamicSymbolAtSelectedEntryInvalidatesHostContextSeed()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        foreach (var relativeOffset in new[] { 0UL, 24UL, 40UL, 52UL })
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + relativeOffset)),
+                0xD503201Fu);
+        }
+
+        var routeOnlyBaseline = ElfParser.Parse(source);
+        Assert.True(routeOnlyBaseline.IsSuccess, string.Join(Environment.NewLine, routeOnlyBaseline.Diagnostics));
+        var routeOnlyFunction = Assert.Single(routeOnlyBaseline.File!.FunctionSymbols,
+            function => function.IsDynamic && function.TableIndex == selected.TableIndex);
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(routeOnlyBaseline.File, routeOnlyFunction, out _));
+
+        var dynsym = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
+            row => row.section.Type == ElfConstants.ShtDynSym);
+        var alias = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)),
+            row => row.symbol.Value == selected.Value
+                && (row.symbol.Info & 0x0Fu) == 3); // Existing unnamed STT_SECTION row.
+        var textIndex = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
+            row => NameOf(file, row.section) == ".text").index;
+        var symbolOffset = checked((int)dynsym.section.Offset
+            + (alias.index * ElfConstants.SymbolEntrySize64));
+        source[symbolOffset + 4] = (byte)((1 << 4) | ElfConstants.SttFunc); // Second global function alias.
+        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(symbolOffset + 6), checked((ushort)textIndex));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 8), selected.Value);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(symbolOffset + 16), selected.Size);
+
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        Assert.Contains(changed.File!.DynamicSymbols, symbol => symbol.SectionIndex == textIndex
+            && symbol.Value == selected.Value
+            && (symbol.Info >> 4) == 1
+            && (symbol.Info & 0x0Fu) == ElfConstants.SttFunc);
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void DynamicLoaderInterpositionMetadataInvalidatesClosedEntryInventory()
     {
         foreach (var tag in new[]
