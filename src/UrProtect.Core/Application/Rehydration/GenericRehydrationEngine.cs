@@ -439,7 +439,8 @@ public static class GenericRehydrationEngine
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
         var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
             ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
-        if (!ValidateClosedEntryForSelectedIndirectCalls(
+        if (!ValidateRetainedBlrOwnerDispatch(source, decoded.Snapshot, diagnostics)
+            || !ValidateClosedEntryForSelectedIndirectCalls(
                 source,
                 document,
                 decoded.Snapshot,
@@ -1330,6 +1331,16 @@ public static class GenericRehydrationEngine
                     continue;
                 }
 
+                if (!HasSourceRevalidatedBlrOwner(snapshot, address, targetExtensions[0]))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected BLR target has no recognized source-revalidated owner contract.",
+                        address.Value);
+                    valid = false;
+                    continue;
+                }
+
                 var projection = Aarch64SemanticInstructionProjector.Project(
                     new Aarch64FunctionInstruction(fileOffset, address.Value, raw, decoded));
                 if (!projection.IsSuccess
@@ -1367,6 +1378,94 @@ public static class GenericRehydrationEngine
         }
 
         return valid;
+    }
+
+    private static bool HasSourceRevalidatedBlrOwner(
+        SemanticPlanSnapshot snapshot,
+        VirtualAddress callAddress,
+        SemanticIndirectTargetExtension targetExtension)
+    {
+        if (targetExtension.SourceAddress != callAddress
+            || targetExtension.SourceInstruction != SemanticEntityId.Instruction(callAddress))
+        {
+            return false;
+        }
+
+        var target = targetExtension.Target;
+        if (target.Resolution == SemanticTargetResolution.Exact)
+        {
+            var staticOwners = snapshot.Extensions
+                .OfType<SemanticStaticFunctionPointerCallExtension>()
+                .Where(owner => owner.CallAddress == callAddress)
+                .ToArray();
+            return staticOwners.Length == 1
+                && targetExtension.Diagnostic == SemanticStaticFunctionPointerCallContract.ProofKind
+                && target.Identity == staticOwners[0].TargetMappingIdentity
+                && target.SourceAddress == staticOwners[0].TargetSourceRange.VirtualAddress;
+        }
+
+        if (target.Resolution != SemanticTargetResolution.RuntimeResolved
+            || target.RuntimeBinding is not { } binding)
+        {
+            return false;
+        }
+
+        // These runtime families have independent source rederivation earlier
+        // in Rehydrate: HostContextCallbackOwnerValidator,
+        // SemanticDynamicImportCallContract, and
+        // InImageFunctionCallOwnerValidator respectively. Keep this dispatch
+        // exhaustive so a profile-level helper scope cannot bless an unknown
+        // RuntimeResolved string as its own proof.
+        if (binding.StartsWith("aarch64:host-context:", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (binding.StartsWith("aarch64:elf-import:", StringComparison.Ordinal))
+        {
+            var imports = snapshot.Extensions
+                .OfType<SemanticDynamicImportCallExtension>()
+                .Where(owner => owner.CallAddress == callAddress
+                    && string.Equals(owner.RuntimeBinding, binding, StringComparison.Ordinal))
+                .ToArray();
+            return imports.Length == 1;
+        }
+
+        return binding.StartsWith("aarch64:in-image-function:", StringComparison.Ordinal);
+    }
+
+    internal static bool ValidateRetainedBlrOwnerDispatch(
+        ElfFile source,
+        SemanticPlanSnapshot snapshot,
+        DiagnosticBag diagnostics)
+    {
+        var targetsByAddress = snapshot.Extensions
+            .OfType<SemanticIndirectTargetExtension>()
+            .GroupBy(extension => extension.SourceAddress.Value)
+            .ToDictionary(group => group.Key, group => group.ToArray());
+        foreach (var instruction in snapshot.Plan.Instructions.Where(instruction =>
+                     instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+                     && string.Equals(instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)))
+        {
+            var address = instruction.SourceVirtualAddress;
+            if (IsValidatedTlsDescCall(source, snapshot, address))
+            {
+                continue;
+            }
+
+            if (!targetsByAddress.TryGetValue(address.Value, out var targets)
+                || targets.Length != 1
+                || !HasSourceRevalidatedBlrOwner(snapshot, address, targets[0]))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A retained BLR target has no recognized source-revalidated owner contract.",
+                    address.Value);
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static bool ValidateClosedEntryForSelectedIndirectCalls(

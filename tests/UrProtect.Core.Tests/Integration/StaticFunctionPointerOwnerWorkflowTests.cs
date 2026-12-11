@@ -307,7 +307,109 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         Assert.Null(result.NativeImage);
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+            && diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsUnownedBlrOnSelectedHelperWhenEntryIsUnselected()
+    {
+        var source = ReadClosedEntryFixture();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
+        var helper = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_observer");
+        var entry = Assert.Single(parsed.File.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        // The unselected entry's independent indirect call would prevent the
+        // fixture inventory from closing the helper's image-wide routes.
+        WriteInstruction(parsed.File, source, entry.Value + 8 * sizeof(uint), 0xD503201Fu);
+        // Restore the helper's call after the fixture helper made it inert.
+        // The forged snapshot below removes the only static owner claim, leaving
+        // a selected HostContext-profile helper BLR with urp_entry unselected.
+        WriteInstruction(parsed.File, source, helper.Value + 8 * sizeof(uint), 0xD63F0020u);
+        var scenario = CreateScenario(source, "urp_observer");
+        var forgedTarget = SemanticTarget.RuntimeResolved("fixture:unowned-helper-blr");
+        var tamperedArtifact = ReencodeSnapshot(scenario, snapshot =>
+        {
+            var plan = snapshot.Plan;
+            var targetExtension = Assert.Single(plan.Extensions.OfType<SemanticIndirectTargetExtension>(),
+                target => target.SourceAddress.Value == helper.Value + 8 * sizeof(uint));
+            Assert.Single(plan.Extensions.OfType<SemanticStaticFunctionPointerCallExtension>());
+            var extensions = plan.Extensions
+                .Where(extension => extension is not SemanticStaticFunctionPointerCallExtension)
+                .Select(extension =>
+                ReferenceEquals(extension, targetExtension)
+                    ? new SemanticIndirectTargetExtension(
+                        targetExtension.SourceInstruction,
+                        targetExtension.SourceAddress,
+                        forgedTarget,
+                        "forged helper owner")
+                    : extension).ToArray();
+            var instructions = plan.Instructions.Select(instruction =>
+            {
+                if (instruction.SourceVirtualAddress.Value != helper.Value + 8 * sizeof(uint))
+                {
+                    return instruction;
+                }
+
+                var references = instruction.References.Select(reference =>
+                    reference.Kind == SemanticReferenceKind.ControlFlowTarget
+                        ? reference with { Target = forgedTarget }
+                        : reference).ToArray();
+                return new SemanticInstruction(
+                    instruction.SourceVirtualAddress,
+                    instruction.SourceFileOffset,
+                    instruction.Encoding,
+                    instruction.Mnemonic,
+                    instruction.SourceRange,
+                    instruction.Operands,
+                    instruction.RegisterEffects,
+                    instruction.FlagEffects,
+                    instruction.ControlFlow,
+                    forgedTarget,
+                    instruction.PcRelativeExpression,
+                    instruction.LiteralReference,
+                    instruction.Relocations,
+                    references,
+                    instruction.OpaquePreservation);
+            }).ToArray();
+            return new SemanticRewritePlan(
+                plan.AddressMap,
+                instructions,
+                plan.Fixups,
+                extensions,
+                plan.Diagnostics);
+        });
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var decodedImage = ProtectedImageCodec.Decode(
+            tamperedArtifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(decodedImage.IsSuccess, Describe(decodedImage.Diagnostics));
+        var snapshotOperation = Assert.Single(
+            decodedImage.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(decodedSnapshot.IsSuccess, Describe(decodedSnapshot.Diagnostics));
+        var dispatchDiagnostics = new DiagnosticBag();
+        Assert.False(GenericRehydrationEngine.ValidateRetainedBlrOwnerDispatch(
+            ElfParser.Parse(scenario.Source).File!,
+            decodedSnapshot.Snapshot!,
+            dispatchDiagnostics));
+        Assert.Contains(dispatchDiagnostics, diagnostic =>
+            diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -590,13 +692,13 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         throw new InvalidOperationException("The requested snapshot bytes were not found in the Protected Image artifact.");
     }
 
-    private static Scenario CreateScenario(byte[]? sourceOverride = null)
+    private static Scenario CreateScenario(byte[]? sourceOverride = null, string functionName = "urp_entry")
     {
         var source = sourceOverride ?? ReadClosedEntryFixture();
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
         var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
-            symbol.IsDynamic && symbol.Name == "urp_entry");
+            symbol.IsDynamic && symbol.Name == functionName);
         var request = new FunctionProtectionOptions(
             new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, function.TableIndex) },
             new[] { ProtectionPass.ControlFlowFlattening });
