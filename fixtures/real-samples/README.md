@@ -720,12 +720,13 @@ invalidate X19–X29 across Go or unknown-ABI calls; and enforce ARM64 Go pclnta
 quantum 4 plus aligned text, entries, and ranges. The HostContext production
 inventory scans every file-backed word in each `PF_X PT_LOAD`, independent of
 section flags. It rejects in-image direct transfers into the selected extent,
-entry fallthrough, selected self-recursion, unbounded computed transfers,
-unproven X30 exits/returns, lifecycle callbacks into the selected extent,
-unmodeled IRELATIVE/IFUNC resolvers, and exception/unwind metadata that may
-install an in-image landing pad. Rehydration rederives both the closed-entry
-inventory and the HostContext X0 callback/guard proof from source before Native
-Image publication. Exact symbol/FDE and relocation evidence alone still does
+entry fallthrough, additional exported dynamic aliases at the selected entry,
+selected self-recursion, unbounded computed transfers, unproven X30
+exits/returns, lifecycle callbacks into the selected extent, unmodeled
+IRELATIVE/IFUNC resolvers, and exception/unwind metadata that may install an
+in-image landing pad. Rehydration rederives both the closed-entry inventory and
+the HostContext X0 callback/guard proof from source before Native Image
+publication. Exact symbol/FDE and relocation evidence alone still does
 not establish inventory for these six locked ELFs, so they fail closed; Git's
 slot `0x3a13f0` also fails the separate RELRO requirement. These are unresolved
 blockers, not impossibility findings or validated positives.

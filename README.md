@@ -803,9 +803,10 @@ on this docs-only head confirms documentation only, not new evidence.
 
 The source-bound inventory scans every file-backed word in every `PF_X`
 `PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
-transfers into the selected extent, entry fallthrough, unbounded computed
-transfers, unsafe X30 return routes, loader lifecycle/resolver entries, and
-unwind metadata that can introduce landing-pad routes. Rehydration rederives
+transfers into the selected extent, entry fallthrough, additional exported
+dynamic aliases at the selected entry, unbounded computed transfers, unsafe
+X30 return routes, loader lifecycle/resolver entries, and unwind metadata that
+can introduce landing-pad routes. Rehydration rederives
 the closed-entry inventory and HostContext X0 callback/guard proof from the
 source ELF before Native Image publication. Direct and relocated data pointers
 are checked; in-image vtable/PLT computed transfers fail closed unless they

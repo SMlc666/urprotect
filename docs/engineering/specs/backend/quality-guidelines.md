@@ -238,12 +238,15 @@ tests plus the relevant malformed-input path:
   in those segments must be aligned and decode; a segment with an omitted
   memory tail, overlapping executable extent, or undecodable instruction fails
   closed. Direct transfers and preceding-instruction fallthrough into the
-  selected extent are rejected; nonselected computed transfers and selected
-  non-call computed transfers fail closed, and selected BLR self-recursion is
-  rejected because its callee-entry state is not merged into the original
-  function-entry seed. The exact X30 return provenance is followed across
-  decoded direct flow and modeled call continuations; unknown, clobbered, or
-  selected-interior return routes are not treated as ordinary exits.
+  selected extent are rejected. A second defined non-local dynamic symbol at
+  the exact selected entry, including a same-address alias, is rejected; only
+  the selected dynamic-symbol row supplies the HostContext ABI seed. Nonselected
+  computed transfers and selected non-call computed transfers fail closed, and
+  selected BLR self-recursion is rejected because its callee-entry state is not
+  merged into the original function-entry seed. The exact X30 return provenance
+  is followed across decoded direct flow and modeled call continuations;
+  unknown, clobbered, or selected-interior return routes are not treated as
+  ordinary exits.
 - The inventory includes ELF entry, function-symbol entries, and loader
   `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots. Lifecycle arrays must
   be bounded, file-backed, loader-stable (writable arrays require exact
