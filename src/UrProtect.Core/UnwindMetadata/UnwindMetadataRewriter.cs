@@ -601,17 +601,55 @@ public static class UnwindMetadataRewriter
             return true;
         }
 
-        if (!transform.AddressMap.TryMapSourceAddress(
-                new VirtualAddress(sourceAddress),
-                out var mapped))
+        var address = new VirtualAddress(sourceAddress);
+        outputAddress = default;
+        if (transform.AddressMap.TryMapSourceAddress(address, out var mapped))
         {
-            outputAddress = default;
+            outputAddress = mapped.Value;
+            return true;
+        }
+
+        // A terminal BL can form an entire four-byte block. The general map
+        // correctly reports two owners. CFI needs one location, so require
+        // exact agreement in both address domains at the final FDE word.
+        var source = transform.SourceRange;
+        var output = transform.OutputRange;
+        if (source.Size < sizeof(uint) || output.Size < sizeof(uint)
+            || sourceAddress < source.VirtualAddress.Value
+            || sourceAddress - source.VirtualAddress.Value != source.Size - sizeof(uint)
+            || !transform.AddressMap.TryGet(SemanticEntityId.Instruction(address), out var instruction)
+            || instruction.SourceAddress != address || instruction.SourceRange.Size != sizeof(uint)
+            || instruction.SourceFileOffset.Value < source.FileOffset.Value
+            || instruction.SourceFileOffset.Value - source.FileOffset.Value != source.Size - sizeof(uint)
+            || instruction.OutputRange.Size != sizeof(uint)
+            || instruction.OutputAddress.Value < output.VirtualAddress.Value
+            || instruction.OutputFileOffset.Value < output.FileOffset.Value)
+        {
             return false;
         }
 
-        outputAddress = mapped.Value;
+        var delta = instruction.OutputAddress.Value - output.VirtualAddress.Value;
+        if (delta > output.Size - sizeof(uint) || delta % sizeof(uint) != 0
+            || delta != instruction.OutputFileOffset.Value - output.FileOffset.Value)
+        {
+            return false;
+        }
+
+        var peers = transform.AddressMap.Entries.Where(entry =>
+            entry.Identity != instruction.Identity && entry.SourceRange.Size <= sizeof(uint)
+            && sourceAddress >= entry.SourceAddress.Value
+            && sourceAddress - entry.SourceAddress.Value < entry.SourceRange.Size).Take(2).ToArray();
+        if (peers.Length != 1 || peers[0].Identity.Kind != SemanticEntityKind.BasicBlock
+            || peers[0].SourceRange != instruction.SourceRange
+            || peers[0].OutputRange != instruction.OutputRange)
+        {
+            return false;
+        }
+
+        outputAddress = instruction.OutputAddress.Value;
         return true;
     }
+
     private static bool TryEncodeAdvanceLocation(
         ReadOnlySpan<byte> raw,
         ulong byteDelta,

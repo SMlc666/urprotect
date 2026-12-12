@@ -9,6 +9,63 @@ namespace UrProtect.Core.Tests.UnwindMetadata;
 
 public sealed class UnwindMetadataRewriterTests
 {
+    [Theory]
+    [InlineData("agree", true)]
+    [InlineData("different-va", false)]
+    [InlineData("different-file", false)]
+    [InlineData("different-kind", false)]
+    [InlineData("third-owner", false)]
+    [InlineData("outside", false)]
+    public void FinalWordCfiRequiresOneCoincidentInstructionAndBlock(string mutation, bool valid)
+    {
+        var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
+        // Advance 28 bytes to the last word of the 32-byte FDE, then two NOPs.
+        var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
+        cfi.Clear();
+        cfi[0] = 0x5c;
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
+        var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 40);
+        var word = new SemanticSourceRange(new FileOffset(0x41c), new VirtualAddress(0x141c), 4);
+        var mapped = new SemanticSourceRange(new FileOffset(0x524), new VirtualAddress(0x1824), 4);
+        if (mutation == "outside")
+        {
+            mapped = new SemanticSourceRange(new FileOffset(0x528), new VirtualAddress(0x1828), 4);
+        }
+
+        var entries = new List<AddressMapEntry>
+        {
+            new(SemanticEntityId.Function("owner"), source, output),
+            new(SemanticEntityId.Instruction(word.VirtualAddress), word, mapped),
+            new(mutation == "different-kind" ? SemanticEntityId.Literal("other") : SemanticEntityId.BasicBlock("last"),
+                word, mutation switch
+                {
+                    "different-va" => mapped with { VirtualAddress = new VirtualAddress(0x1820) },
+                    "different-file" => mapped with { FileOffset = new FileOffset(0x520) },
+                    _ => mapped,
+                }),
+        };
+        if (mutation == "third-owner")
+        {
+            entries.Add(new AddressMapEntry(SemanticEntityId.Literal("extra"), word, mapped));
+        }
+
+        var map = Assert.IsType<AddressMap>(AddressMap.Create(entries).Map);
+        Assert.False(map.TryMapSourceAddress(word.VirtualAddress, out _));
+        var result = CoreUnwind.UnwindMetadataRewriter.Rewrite(file, map);
+        if (valid)
+        {
+            Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+            Assert.Equal(0x64, result.EhFrameBytes![0x25]);
+        }
+        else
+        {
+            Assert.False(result.IsSuccess);
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.UnwindAddressMapMissing);
+            Assert.Empty(result.Edits);
+        }
+    }
+
     [Fact]
     public void IdentityMapProducesNoMetadataEditsAndPreservesAllRecords()
     {
