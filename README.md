@@ -894,17 +894,24 @@ The proof requires a versioned libc symbol, exclusive relocation slot and
 exact PLT instructions. Rehydration checks the source call, retained map and
 fixup, and final branch target. No selector or function extent changed.
 
-The latest hosted PR-tier CI record is director-verified
-[#49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738):
+The preceding hosted PR-tier success was director-verified
+[#49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738)
+at `e1572f2cc31fcb46c5b751c852ec6dbf67091aff`: 18 successful checks, 0
+failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
+passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
+gate checked 100 projects and all layers.
+
+The latest hosted observation is run
+[#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557):
 PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
-`e1572f2cc31fcb46c5b751c852ec6dbf67091aff`, completed with `success`.
-`gh pr checks 62` reported 18 successful, 0 failing, and 24 skipped checks;
-`managed-tests` passed 1236/1236. `protection-and-tls` passed, including the
-60-row transformed TLS runtime matrix (10 accepted, 15 profile-inapplicable,
-35 open, and 0 outer environment-unavailable rows). `real-sample-matrix`
-reported `PASS real-sample evidence gate: tier=pr; checked 100 projects and
-all layers`. This hosted observation verifies `e1572f2`; it predates and does
-not verify subsequent round 7 local commits.
+`b02df2805f17982e6907d8560e6a4569b1fee260`, conclusion `failure`.
+`managed-tests` passed 1248/1249; the sole failure was
+`RepeatedRelativeOwnerLookupsEnumerateRelocationTablesOnce` (17 enumerations,
+expected 1). `build-and-test` failed its architecture boundary because
+`Aarch64IndirectCallProofAnalyzer` depended on `SemanticPlanning`.
+`protection-and-tls` passed, and `real-sample-matrix` checked 100 projects and
+all layers. Local follow-up commits fix both failures; this hosted run does
+not verify them.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified
