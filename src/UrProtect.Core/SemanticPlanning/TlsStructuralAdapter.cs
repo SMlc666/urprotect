@@ -109,6 +109,7 @@ public static class TlsStructuralAdapter
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
                 out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
             || file.LoadMap.Segments.Count(segment => segment.ContainsVirtualAddress(fact.Relocation.Offset, sizeof(ulong))
                 && segment.ContainsFileOffset(fileOffset.Value, sizeof(ulong))
                 && (segment.Flags & ElfConstants.PfW) != 0) != 1)
@@ -180,7 +181,10 @@ public static class TlsStructuralAdapter
         }
 
         var fact = facts[0];
-        if (fact.WriteSize != sizeof(ulong)
+        if (!fact.IsDynamic
+            || fact.Relocation.IsPlt
+            || fact.WriteSize != sizeof(ulong)
+            || fact.Relocation.Offset % sizeof(ulong) != 0
             || fact.Symbol is not null
             || fact.Relocation.SymbolIndex != 0
             || fact.Relocation.Addend != 0
@@ -189,6 +193,7 @@ public static class TlsStructuralAdapter
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
                 out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
             || file.LoadMap.Segments.Count(segment =>
                 segment.ContainsVirtualAddress(fact.Relocation.Offset, sizeof(ulong))
                 && segment.ContainsFileOffset(fileOffset.Value, sizeof(ulong))
@@ -232,13 +237,21 @@ public static class TlsStructuralAdapter
         var diagnostics = new DiagnosticBag();
         var dynamicFacts = file.TlsMetadata.Dynamic.Relocations;
         var moduleFacts = dynamicFacts
-            .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
-                && string.Equals(fact.Symbol?.Name, symbol.Name, StringComparison.Ordinal)
+            .Where(fact => fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                && fact.Symbol is not null
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == 0)
             .ToArray();
         var dtpRelFacts = dynamicFacts
-            .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpRel64
-                && string.Equals(fact.Symbol?.Name, symbol.Name, StringComparison.Ordinal)
+            .Where(fact => fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Relocation.Type == ElfConstants.RArm64TlsDtpRel64
+                && fact.Symbol is not null
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == addend)
             .ToArray();
         if (moduleFacts.Length != 1 || dtpRelFacts.Length != 1)
@@ -305,10 +318,15 @@ public static class TlsStructuralAdapter
         out FileOffset fileOffset)
     {
         fileOffset = default;
-        if (!file.LoadMap.TryVirtualAddressToFileOffset(
+        if (!fact.IsDynamic
+            || fact.Relocation.IsPlt
+            || fact.WriteSize != sizeof(ulong)
+            || fact.Relocation.Offset % sizeof(ulong) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
                 out fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
             || !HasExclusiveRelocationWriteRange(file, fact.Relocation, sizeof(ulong)))
         {
             return false;
@@ -555,14 +573,14 @@ public static class TlsStructuralAdapter
             return false;
         }
 
-        return HasExclusiveRelocationOwnership(
+        return ElfParserUtilities.HasExclusiveRelocationOwnership(
                 file,
                 approved,
-                slotRange,
+                new ElfAddressRange(slotRange.Start, slotRange.Size),
                 new[]
                 {
-                    stubRange,
-                    new ProtectedAddressRange(pltGot, PltGotHeaderSize),
+                    new ElfAddressRange(stubRange.Start, stubRange.Size),
+                    new ElfAddressRange(pltGot, PltGotHeaderSize),
                 });
     }
 
@@ -617,12 +635,34 @@ public static class TlsStructuralAdapter
             return false;
         }
 
-        return HasExclusiveRelocationOwnership(
+        return ElfParserUtilities.HasExclusiveRelocationOwnership(
             file,
             approved: null,
-            new ProtectedAddressRange(address, writeSize),
-            Array.Empty<ProtectedAddressRange>(),
+            new ElfAddressRange(address, writeSize),
+            Array.Empty<ElfAddressRange>(),
             requireZeroAddend: false);
+    }
+
+    internal static bool HasNoRelocationWriteOverlap(
+        ElfFile file,
+        ulong address,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation> boundedDynamicRelocations,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(boundedDynamicRelocations);
+        return writeSize != 0
+            && ElfParserUtilities.HasExclusiveRelocationOwnership(
+                file,
+                approved: null,
+                new ElfAddressRange(address, writeSize),
+                Array.Empty<ElfAddressRange>(),
+                requireZeroAddend: false,
+                knownDynamicRelocations: boundedDynamicRelocations,
+                actualDynamicNonPltCount: dynamicNonPltCount,
+                actualDynamicPltCount: dynamicPltCount);
     }
 
     /// <summary>
@@ -635,26 +675,59 @@ public static class TlsStructuralAdapter
     internal static bool HasExclusiveTlsGotOwnership(
         ElfFile file,
         TlsRelocationFacts fact,
-        ulong writeSize)
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation>? boundedDynamicRelocations = null,
+        ulong? dynamicNonPltCount = null,
+        ulong? dynamicPltCount = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(fact);
-        if (writeSize == 0
+        if (writeSize != sizeof(ulong)
             || fact.WriteSize != writeSize
+            || fact.Relocation.IsPlt
+            || fact.Relocation.Offset % sizeof(ulong) != 0
             || !TryGetRelocationWriteSize(file, fact.Relocation, out var relocationWriteSize)
-            || relocationWriteSize != writeSize)
+            || relocationWriteSize != writeSize
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(fact.Relocation.Offset),
+                writeSize,
+                out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0)
         {
             return false;
         }
 
-        return fact.IsDynamic
-            ? HasExclusiveRelocationWriteRange(file, fact.Relocation, writeSize)
-            : HasExclusiveRelocationOwnership(
-                file,
-                approved: null,
-                new ProtectedAddressRange(fact.Relocation.Offset, writeSize),
-                Array.Empty<ProtectedAddressRange>(),
-                requireZeroAddend: false);
+        if (fact.IsDynamic)
+        {
+            return boundedDynamicRelocations is null
+                ? HasExclusiveRelocationWriteRange(file, fact.Relocation, writeSize)
+                : dynamicNonPltCount is { } nonPltCount
+                    && dynamicPltCount is { } pltCount
+                    && HasExclusiveRelocationWriteRange(
+                        file,
+                        fact.Relocation,
+                        writeSize,
+                        boundedDynamicRelocations,
+                        nonPltCount,
+                        pltCount);
+        }
+
+        if (boundedDynamicRelocations is null)
+        {
+            return HasNoRelocationWriteOverlap(file, fact.Relocation.Offset, writeSize);
+        }
+
+        var actualNonPltCount = dynamicNonPltCount
+            ?? (ulong)boundedDynamicRelocations.Count(relocation => !relocation.IsPlt);
+        var actualPltCount = dynamicPltCount
+            ?? (ulong)boundedDynamicRelocations.Count(relocation => relocation.IsPlt);
+        return HasNoRelocationWriteOverlap(
+            file,
+            fact.Relocation.Offset,
+            writeSize,
+            boundedDynamicRelocations,
+            actualNonPltCount,
+            actualPltCount);
     }
 
     /// <summary>Returns the bounded loader-effective width of one RELA write.</summary>
@@ -675,7 +748,10 @@ public static class TlsStructuralAdapter
         ulong pltAddress,
         ulong resolverGotAddress,
         ulong pltGotAddress,
-        RelaRelocation approved)
+        RelaRelocation approved,
+        IReadOnlyList<RelaRelocation>? boundedDynamicRelocations = null,
+        ulong? dynamicNonPltCount = null,
+        ulong? dynamicPltCount = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         var descriptor = approved.Offset;
@@ -693,124 +769,25 @@ public static class TlsStructuralAdapter
                 pltRange,
                 resolverGotRange,
                 pltGotRange)
-            && HasExclusiveRelocationOwnership(
+            && (!IsTlsDescResolverGotAtPltGotGOT2(resolverGotAddress, pltGotAddress)
+                || !ElfParserUtilities.HasLazyPltJumpSlotWithoutBindNow(
+                    file,
+                    boundedDynamicRelocations,
+                    dynamicNonPltCount,
+                    dynamicPltCount))
+            && ElfParserUtilities.HasExclusiveRelocationOwnership(
                 file,
                 approved,
-                new ProtectedAddressRange(descriptor, 2 * sizeof(ulong)),
-                new[] { pltRange, resolverGotRange, pltGotRange });
-    }
-
-    private static bool HasExclusiveRelocationOwnership(
-        ElfFile file,
-        RelaRelocation? approved,
-        ProtectedAddressRange approvedRange,
-        IReadOnlyList<ProtectedAddressRange> forbiddenRanges,
-        bool requireZeroAddend = true)
-    {
-        if ((approved is { } approvedRelocation
-                && requireZeroAddend
-                && approvedRelocation.Addend != 0)
-            || approvedRange.Size == 0
-            || (approved is { } owner && approvedRange.Start != owner.Offset)
-            || approvedRange.Size > ulong.MaxValue - approvedRange.Start)
-        {
-            return false;
-        }
-
-        var effectiveForbiddenRanges = new List<ProtectedAddressRange>(forbiddenRanges.Count + 1);
-        foreach (var forbidden in forbiddenRanges)
-        {
-            if (forbidden.Size == 0
-                || forbidden.Size > ulong.MaxValue - forbidden.Start
-                || RangesOverlap(approvedRange.Start, approvedRange.Size, forbidden.Start, forbidden.Size))
-            {
-                return false;
-            }
-
-            effectiveForbiddenRanges.Add(forbidden);
-        }
-
-        var pltGotEntries = file.DynamicEntries
-            .Where(entry => entry.Tag == ElfConstants.DtPltGot)
-            .ToArray();
-        if (pltGotEntries.Length > 1)
-        {
-            return false;
-        }
-
-        if (pltGotEntries.Length == 1)
-        {
-            var pltGotAddress = pltGotEntries[0].Value;
-            if (pltGotAddress % sizeof(ulong) != 0
-                || !IsWritableFileBackedRange(file, pltGotAddress, PltGotHeaderSize))
-            {
-                return false;
-            }
-
-            var pltGotHeader = new ProtectedAddressRange(pltGotAddress, PltGotHeaderSize);
-            if (RangesOverlap(
-                approvedRange.Start,
-                approvedRange.Size,
-                pltGotHeader.Start,
-                pltGotHeader.Size))
-            {
-                return false;
-            }
-
-            effectiveForbiddenRanges.Add(pltGotHeader);
-        }
-
-        if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(file)
-            || !ElfParserUtilities.TryGetRelrRelocationSlots(file, out var relativeSlots)
-            || relativeSlots.Any(address =>
-                RangesOverlap(address, sizeof(ulong), approvedRange.Start, approvedRange.Size)
-                || OverlapsAnyForbidden(address, sizeof(ulong))))
-        {
-            return false;
-        }
-
-        var writers = 0;
-        foreach (var relocation in file.RelaRelocations)
-        {
-            if (relocation.Kind == Aarch64RelocationKind.None)
-            {
-                continue;
-            }
-
-            if (!TryGetRelocationWriteSize(file, relocation, out var size))
-            {
-                return false;
-            }
-
-            if (approved is { } approvedOwner
-                && relocation == approvedOwner
-                && size != approvedRange.Size)
-            {
-                return false;
-            }
-
-            if (OverlapsAnyForbidden(relocation.Offset, size)
-                || (RangesOverlap(relocation.Offset, size, approvedRange.Start, approvedRange.Size)
-                    && (approved is null || relocation != approved.Value || ++writers > 1)))
-            {
-                return false;
-            }
-        }
-
-        return approved is null ? writers == 0 : writers == 1;
-
-        bool OverlapsAnyForbidden(ulong address, ulong size)
-        {
-            foreach (var forbidden in effectiveForbiddenRanges)
-            {
-                if (RangesOverlap(address, size, forbidden.Start, forbidden.Size))
+                new ElfAddressRange(descriptor, 2 * sizeof(ulong)),
+                new[]
                 {
-                    return true;
-                }
-            }
-
-            return false;
-        }
+                    new ElfAddressRange(pltRange.Start, pltRange.Size),
+                    new ElfAddressRange(resolverGotRange.Start, resolverGotRange.Size),
+                    new ElfAddressRange(pltGotRange.Start, pltGotRange.Size),
+                },
+                knownDynamicRelocations: boundedDynamicRelocations,
+                actualDynamicNonPltCount: dynamicNonPltCount,
+                actualDynamicPltCount: dynamicPltCount);
     }
 
     internal static bool AreTlsDescriptorRangesDisjoint(TlsDescriptorOwnerBinding owner)
@@ -965,7 +942,7 @@ public static class TlsStructuralAdapter
             .Where(fact => fact.IsDynamic
                 && fact.Relocation.IsPlt
                 && fact.Symbol is not null
-                && string.Equals(fact.Symbol.Name, symbol.Name, StringComparison.Ordinal)
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == addend)
             .ToArray();
         var allOwners = file.TlsMetadata.Dynamic.Relocations

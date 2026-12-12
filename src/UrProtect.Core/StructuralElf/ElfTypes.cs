@@ -86,6 +86,7 @@ public static class ElfConstants
     public const ulong DtRelCount = 0x6FFFFFFA;
     public const ulong DtRelaCount = 0x6FFFFFF9;
     public const ulong DtJmpRel = 23;
+    public const ulong DtBindNow = 24;
     public const ulong DtInitArray = 25;
     public const ulong DtFiniArray = 26;
     public const ulong DtInitArraySz = 27;
@@ -96,6 +97,8 @@ public static class ElfConstants
     public const ulong DtFlags = 30;
     public const ulong DtFlags1 = 0x6FFFFFFB;
     public const ulong DfTextRel = 0x00000004;
+    public const ulong DfBindNow = 0x00000008;
+    public const ulong Df1Now = 0x00000001;
     public const ulong Df1Pie = 0x08000000;
     public const ulong DtGnuHash = 0x6FFFFEF5;
     public const ulong DtConfig = 0x6FFFFEFA;

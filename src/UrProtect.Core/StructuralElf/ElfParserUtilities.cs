@@ -5,6 +5,8 @@ using UrProtect.Core.Diagnostics;
 
 namespace UrProtect.Core.StructuralElf;
 
+internal readonly record struct ElfAddressRange(ulong Start, ulong Size);
+
 internal static class ElfParserUtilities
 {
     internal static bool TryFindDefinedLoaderVisibleDynamicSymbol(
@@ -565,9 +567,55 @@ internal static class ElfParserUtilities
         ulong? actualDynamicPltCount = null)
     {
         ArgumentNullException.ThrowIfNull(file);
-        if (writeSize == 0 || writeSize > ulong.MaxValue - approved.Offset)
+        return HasExclusiveRelocationOwnership(
+            file,
+            approved,
+            new ElfAddressRange(approved.Offset, writeSize),
+            Array.Empty<ElfAddressRange>(),
+            requireZeroAddend: false,
+            knownDynamicRelocations,
+            actualDynamicNonPltCount,
+            actualDynamicPltCount);
+    }
+
+    /// <summary>
+    /// Proves one approved dynamic writer, or proves a range has no loader
+    /// writer, using the same width, metadata, RELR, PLTGOT, and forbidden-range
+    /// rules. Callers with a bounded index pass its ordered snapshot and counts.
+    /// </summary>
+    internal static bool HasExclusiveRelocationOwnership(
+        ElfFile file,
+        RelaRelocation? approved,
+        ElfAddressRange approvedRange,
+        IReadOnlyList<ElfAddressRange> forbiddenRanges,
+        bool requireZeroAddend = true,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(forbiddenRanges);
+        if ((approved is { } approvedRelocation
+                && requireZeroAddend
+                && approvedRelocation.Addend != 0)
+            || approvedRange.Size == 0
+            || (approved is { } owner && approvedRange.Start != owner.Offset)
+            || approvedRange.Size > ulong.MaxValue - approvedRange.Start)
         {
             return false;
+        }
+
+        var effectiveForbiddenRanges = new List<ElfAddressRange>(forbiddenRanges.Count + 1);
+        foreach (var forbidden in forbiddenRanges)
+        {
+            if (forbidden.Size == 0
+                || forbidden.Size > ulong.MaxValue - forbidden.Start
+                || RangesOverlap(approvedRange.Start, approvedRange.Size, forbidden.Start, forbidden.Size))
+            {
+                return false;
+            }
+
+            effectiveForbiddenRanges.Add(forbidden);
         }
 
         var pltGotEntries = file.DynamicEntries
@@ -578,17 +626,26 @@ internal static class ElfParserUtilities
             return false;
         }
 
-        ulong pltGotAddress = 0;
-        var hasPltGotHeader = pltGotEntries.Length == 1;
-        if (hasPltGotHeader)
+        if (pltGotEntries.Length == 1)
         {
-            pltGotAddress = pltGotEntries[0].Value;
+            var pltGotAddress = pltGotEntries[0].Value;
             if (pltGotAddress % sizeof(ulong) != 0
-                || !IsWritableFileBackedRange(file, pltGotAddress, 3 * sizeof(ulong))
-                || RangesOverlap(approved.Offset, writeSize, pltGotAddress, 3 * sizeof(ulong)))
+                || !IsWritableFileBackedRange(file, pltGotAddress, 3 * sizeof(ulong)))
             {
                 return false;
             }
+
+            var pltGotHeader = new ElfAddressRange(pltGotAddress, 3 * sizeof(ulong));
+            if (RangesOverlap(
+                approvedRange.Start,
+                approvedRange.Size,
+                pltGotHeader.Start,
+                pltGotHeader.Size))
+            {
+                return false;
+            }
+
+            effectiveForbiddenRanges.Add(pltGotHeader);
         }
 
         if (HasUnsupportedDynamicRelocationMetadata(
@@ -598,9 +655,8 @@ internal static class ElfParserUtilities
                 knownDynamicRelocations)
             || !TryGetRelrRelocationSlots(file, out var relativeSlots)
             || relativeSlots.Any(address =>
-                RangesOverlap(address, sizeof(ulong), approved.Offset, writeSize)
-                || (hasPltGotHeader
-                    && RangesOverlap(address, sizeof(ulong), pltGotAddress, 3 * sizeof(ulong)))))
+                RangesOverlap(address, sizeof(ulong), approvedRange.Start, approvedRange.Size)
+                || OverlapsAnyForbidden(address, sizeof(ulong))))
         {
             return false;
         }
@@ -613,31 +669,106 @@ internal static class ElfParserUtilities
                 continue;
             }
 
-            if (!TryGetRelocationWriteSize(file, relocation, out var candidateSize))
+            if (!TryGetRelocationWriteSize(file, relocation, out var size))
             {
                 return false;
             }
 
-            if (hasPltGotHeader
-                && RangesOverlap(relocation.Offset, candidateSize, pltGotAddress, 3 * sizeof(ulong)))
+            if (OverlapsAnyForbidden(relocation.Offset, size))
             {
                 return false;
             }
 
-            if (!RangesOverlap(relocation.Offset, candidateSize, approved.Offset, writeSize))
+            if (!RangesOverlap(relocation.Offset, size, approvedRange.Start, approvedRange.Size))
             {
                 continue;
             }
 
-            if (relocation != approved
-                || candidateSize != writeSize
+            if (approved is not { } approvedOwner
+                || relocation != approvedOwner
+                || size != approvedRange.Size
                 || ++writers > 1)
             {
                 return false;
             }
         }
 
-        return writers == 1;
+        return approved is null ? writers == 0 : writers == 1;
+
+        bool OverlapsAnyForbidden(ulong address, ulong size)
+        {
+            foreach (var forbidden in effectiveForbiddenRanges)
+            {
+                if (RangesOverlap(address, size, forbidden.Start, forbidden.Size))
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Returns true when a GOT[2] resolver alias could also be initialized by a
+    /// lazy PLT JUMP_SLOT. Duplicate or malformed binding metadata fails closed.
+    /// </summary>
+    internal static bool HasLazyPltJumpSlotWithoutBindNow(
+        ElfFile file,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (HasUnsupportedDynamicRelocationMetadata(
+                file,
+                actualDynamicNonPltCount,
+                actualDynamicPltCount,
+                knownDynamicRelocations)
+            || !TryReadOptionalUniqueDynamicValue(file.DynamicEntries, ElfConstants.DtBindNow, out var hasBindNowTag, out _)
+            || !TryReadOptionalUniqueDynamicValue(file.DynamicEntries, ElfConstants.DtFlags, out _, out var flags)
+            || !TryReadOptionalUniqueDynamicValue(file.DynamicEntries, ElfConstants.DtFlags1, out _, out var flags1))
+        {
+            return true;
+        }
+
+        var eagerBinding = hasBindNowTag
+            || (flags & ElfConstants.DfBindNow) != 0
+            || (flags1 & ElfConstants.Df1Now) != 0;
+        if (eagerBinding)
+        {
+            return false;
+        }
+
+        return (knownDynamicRelocations ?? file.RelaRelocations).Any(relocation =>
+            relocation.IsPlt && relocation.Type == ElfConstants.RArm64JumpSlot);
+    }
+
+    private static bool TryReadOptionalUniqueDynamicValue(
+        IReadOnlyList<DynamicEntry> entries,
+        ulong tag,
+        out bool isPresent,
+        out ulong value)
+    {
+        isPresent = false;
+        value = default;
+        foreach (var entry in entries)
+        {
+            if (entry.Tag != tag)
+            {
+                continue;
+            }
+
+            if (isPresent)
+            {
+                return false;
+            }
+
+            isPresent = true;
+            value = entry.Value;
+        }
+
+        return true;
     }
 
     /// <summary>Returns the bounded loader-effective width of one AArch64 RELA write.</summary>

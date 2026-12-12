@@ -157,6 +157,50 @@ public sealed class BoundedRelocationOffsetIndexTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RepeatedHostContextRawPointerReadsReuseTheBoundedDynamicSnapshot()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var dynamicRows = new CountingReadOnlyList<RelaRelocation>(file.RelaRelocations);
+        var instrumented = new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            dynamicRows,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            instrumented.RelaRelocations,
+            instrumented.SectionRelocations,
+            out var index));
+        Assert.Equal(1, dynamicRows.Enumerations);
+
+        for (var lookup = 0; lookup < 8; lookup++)
+        {
+            Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+                instrumented,
+                index!,
+                slot,
+                out _));
+        }
+
+        Assert.Equal(1, dynamicRows.Enumerations);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void NoOpRelocationDoesNotClaimAHostContextPointerRange()
     {
         const ulong slot = 0x2D0;
@@ -170,7 +214,10 @@ public sealed class BoundedRelocationOffsetIndexTests
 
         Assert.True(index!.TryGetUniqueForRange(parsed.File!, slot, sizeof(ulong), out var owner));
         Assert.Null(owner);
-        Assert.True(index.TryResolve(parsed.File!, slot, rawTarget: 0x1234, out var target));
+        Assert.False(index.HasAnyInRange(parsed.File!, slot, sizeof(ulong)));
+        // The synthetic one-row index does not match the fixture's dynamic
+        // table metadata, so full resolution remains fail-closed.
+        Assert.False(index.TryResolve(parsed.File!, slot, rawTarget: 0x1234, out var target));
         Assert.Equal(0x1234UL, target);
     }
 
@@ -295,6 +342,23 @@ public sealed class BoundedRelocationOffsetIndexTests
         public int Enumerations { get; private set; }
 
         public IEnumerator<ElfSectionRelocation> GetEnumerator()
+        {
+            Enumerations++;
+            return rows.GetEnumerator();
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
+    private sealed class CountingReadOnlyList<T>(IReadOnlyList<T> rows) : IReadOnlyList<T>
+    {
+        public int Enumerations { get; private set; }
+
+        public int Count => rows.Count;
+
+        public T this[int index] => rows[index];
+
+        public IEnumerator<T> GetEnumerator()
         {
             Enumerations++;
             return rows.GetEnumerator();

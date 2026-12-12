@@ -249,7 +249,7 @@ internal static class HostContextClosedEntryInventory
                         && directTarget >= selectedFunction.Value
                         && directTarget - selectedFunction.Value < selectedFunction.Size;
                     if (instruction.DirectTarget is not { } target
-                        || HasRelocationAt(relocationIndex, address)
+                        || HasRelocationAt(file, relocationIndex, address)
                         || (!isSelectedInstruction
                             && targetIsInSelectedExtent)
                         || (isSelectedInstruction
@@ -587,7 +587,8 @@ internal static class HostContextClosedEntryInventory
         if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(
                 file,
                 relocations.DynamicNonPltCount,
-                relocations.DynamicPltCount)
+                relocations.DynamicPltCount,
+                relocations.DynamicRelocations)
             || file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
                 || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0))
         {
@@ -595,8 +596,8 @@ internal static class HostContextClosedEntryInventory
         }
 
         if (relocations.Rows.Any(row => row.IsDynamic
-                && IsExecutableLoadAddress(file, row.Relocation.Offset))
-            || relrRelocationSlots.Any(address => IsExecutableLoadAddress(file, address)))
+                && HasDynamicWriteIntoExecutableLoad(file, row.Relocation))
+            || relrRelocationSlots.Any(address => IsExecutableLoadRange(file, address, sizeof(ulong))))
         {
             return true;
         }
@@ -609,10 +610,32 @@ internal static class HostContextClosedEntryInventory
     internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots) =>
         ElfParserUtilities.TryGetRelrRelocationSlots(file, out slots);
 
-    private static bool IsExecutableLoadAddress(ElfFile file, ulong address) =>
-        file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
+    private static bool HasDynamicWriteIntoExecutableLoad(ElfFile file, RelaRelocation relocation)
+    {
+        if (!ElfParserUtilities.TryGetRelocationWriteSize(file, relocation, out var writeSize))
+        {
+            return true;
+        }
+
+        return writeSize != 0 && IsExecutableLoadRange(file, relocation.Offset, writeSize);
+    }
+
+    private static bool IsExecutableLoadRange(ElfFile file, ulong address, ulong size)
+    {
+        if (size == 0)
+        {
+            return false;
+        }
+
+        if (size > ulong.MaxValue - address)
+        {
+            return true;
+        }
+
+        return file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
             && (header.Flags & ElfConstants.PfX) != 0
-            && ContainsPoint(header.VirtualAddress, header.MemorySize, address));
+            && RangesOverlap(address, size, header.VirtualAddress, header.MemorySize));
+    }
 
     private static bool HasLoaderLifecycleEntryIntoRange(
         ElfFile file,
@@ -1003,11 +1026,19 @@ internal static class HostContextClosedEntryInventory
         && point >= rangeStart
         && point - rangeStart < rangeSize;
 
-    private static bool HasRelocationAt(BoundedRelocationOffsetIndex relocations, ulong address) =>
-        relocations.HasAny(address);
+    private static bool HasRelocationAt(
+        ElfFile file,
+        BoundedRelocationOffsetIndex relocations,
+        ulong address) =>
+        relocations.HasAnyInRange(file, address, sizeof(uint));
 
     private static bool ContainsRange(ulong outerStart, ulong outerSize, ulong innerStart, ulong innerSize) =>
         innerStart >= outerStart
         && innerStart - outerStart <= outerSize
         && innerSize <= outerSize - (innerStart - outerStart);
+
+    private static bool RangesOverlap(ulong leftStart, ulong leftSize, ulong rightStart, ulong rightSize) =>
+        leftSize > ulong.MaxValue - leftStart
+        || rightSize > ulong.MaxValue - rightStart
+        || leftStart < rightStart + rightSize && rightStart < leftStart + leftSize;
 }

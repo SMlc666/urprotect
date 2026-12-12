@@ -1272,7 +1272,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
         if (indexed is null)
         {
-            if (!TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong)))
+            if (!TlsStructuralAdapter.HasNoRelocationWriteOverlap(
+                    file,
+                    slotAddress,
+                    sizeof(ulong),
+                    relocations.DynamicRelocations,
+                    relocations.DynamicNonPltCount,
+                    relocations.DynamicPltCount))
             {
                 return false;
             }
@@ -1285,8 +1291,20 @@ internal static class HostContextLinkRegisterRouteInventory
         if (relocation.Type == ElfConstants.RArm64Relative && relocation.Addend >= 0)
         {
             if (indexed.IsDynamic
-                    ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
-                    : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong)))
+                    ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                        file,
+                        relocation,
+                        sizeof(ulong),
+                        relocations.DynamicRelocations,
+                        relocations.DynamicNonPltCount,
+                        relocations.DynamicPltCount)
+                    : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(
+                        file,
+                        slotAddress,
+                        sizeof(ulong),
+                        relocations.DynamicRelocations,
+                        relocations.DynamicNonPltCount,
+                        relocations.DynamicPltCount))
             {
                 return false;
             }
@@ -1297,7 +1315,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var sectionOwner = indexed.SectionSymbol;
         if (!indexed.IsDynamic
-            && TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong))
+            && TlsStructuralAdapter.HasNoRelocationWriteOverlap(
+                file,
+                slotAddress,
+                sizeof(ulong),
+                relocations.DynamicRelocations,
+                relocations.DynamicNonPltCount,
+                relocations.DynamicPltCount)
             && sectionOwner is { SectionIndex: not 0 }
             && sectionOwner.Value <= ulong.MaxValue - checked((ulong)Math.Max(0, relocation.Addend)))
         {

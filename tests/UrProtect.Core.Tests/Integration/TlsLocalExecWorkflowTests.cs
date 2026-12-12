@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using System.Security.Cryptography;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
@@ -451,6 +452,8 @@ public sealed class TlsLocalExecWorkflowTests
     [InlineData("resolver-got-overlaps-plt-got-header-word1", false)]
     [InlineData("resolver-got-is-pltgot-got2", true)]
     [InlineData("resolver-got-is-pltgot-got2-bind-now", true)]
+    [InlineData("resolver-got-is-pltgot-got2-bind-now-dt-bind-now", true)]
+    [InlineData("resolver-got-is-pltgot-got2-bind-now-df-bind-now", true)]
     [InlineData("resolver-got-is-pltgot-got2-lazy-jump-slot", false)]
     [Trait("Category", "TlsDesc")]
     public void TlsDescResolverCannotOverlapDescriptorOrGotSlots(string mutation, bool accepted)
@@ -538,6 +541,40 @@ public sealed class TlsLocalExecWorkflowTests
                 or DiagnosticCode.TlsBindingUnresolved
                 or DiagnosticCode.TlsMetadataMalformed);
         }
+    }
+
+    [Fact]
+    [Trait("Category", "TlsDesc")]
+    public void TlsDescMaterializerRevalidatesOutputAgainstLazyGot2Writer()
+    {
+        var sourceBytes = MutateTlsDescOverlapSource("resolver-got-is-pltgot-got2").Bytes;
+        var sourceParsed = ElfParser.Parse(sourceBytes);
+        Assert.True(sourceParsed.IsSuccess, string.Join(Environment.NewLine, sourceParsed.Diagnostics));
+        var sourceFile = sourceParsed.File!;
+        var sourceModule = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(sourceFile).Value);
+        var staticFact = Assert.Single(sourceFile.TlsMetadata.StaticRelocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDescAdrPage21);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(staticFact.Symbol));
+        var owner = Assert.IsType<TlsDescriptorOwnerBinding>(TlsStructuralAdapter.ProjectDescriptorOwner(
+            sourceFile,
+            sourceModule,
+            symbol,
+            staticFact.Relocation.Addend).Value);
+
+        var outputBytes = MutateTlsDescOverlapSource("resolver-got-is-pltgot-got2-lazy-jump-slot").Bytes;
+        var outputParsed = ElfParser.Parse(outputBytes);
+        Assert.True(outputParsed.IsSuccess, string.Join(Environment.NewLine, outputParsed.Diagnostics));
+        var validateOutput = typeof(ElfLayoutMaterializer).GetMethod(
+            "ValidateTlsDescriptorOwnerPreserved",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(validateOutput);
+        var diagnostics = new DiagnosticBag();
+        var preserved = Assert.IsType<bool>(validateOutput!.Invoke(
+            null,
+            new object[] { sourceFile, outputParsed.File!, outputBytes, owner, diagnostics }));
+
+        Assert.False(preserved);
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
     }
 
     [Theory]
@@ -1154,14 +1191,17 @@ public sealed class TlsLocalExecWorkflowTests
             initialExecModule,
             initialExecSymbol,
             initialExecFact.Relocation.Addend).IsSuccess);
-        var initialExecMutated = WithPltGotAddress(
-            initialExecFile,
-            initialExecFact.Relocation.Offset - (2 * sizeof(ulong)));
-        Assert.False(TlsStructuralAdapter.ProjectGotEntry(
-            initialExecMutated,
-            initialExecModule,
-            initialExecSymbol,
-            initialExecFact.Relocation.Addend).IsSuccess);
+        foreach (var gotWord in new ulong[] { 0, 1, 2 })
+        {
+            var initialExecMutated = WithPltGotAddress(
+                initialExecFile,
+                initialExecFact.Relocation.Offset - (gotWord * sizeof(ulong)));
+            Assert.False(TlsStructuralAdapter.ProjectGotEntry(
+                initialExecMutated,
+                initialExecModule,
+                initialExecSymbol,
+                initialExecFact.Relocation.Addend).IsSuccess);
+        }
         Assert.False(TlsStructuralAdapter.ProjectGotEntry(
             WithRelocationAt(initialExecFile, initialExecFact.Relocation.Offset),
             initialExecModule,
@@ -1173,10 +1213,13 @@ public sealed class TlsLocalExecWorkflowTests
             TlsStructuralAdapter.CreateImageModule(localDynamicFile).Value);
         var localDynamicFact = Assert.Single(localDynamicFile.TlsMetadata.Dynamic.Relocations, fact =>
             fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
-        var localDynamicMutated = WithPltGotAddress(
-            localDynamicFile,
-            localDynamicFact.Relocation.Offset - (2 * sizeof(ulong)));
-        Assert.False(TlsStructuralAdapter.ProjectModuleOwner(localDynamicMutated, localDynamicModule).IsSuccess);
+        foreach (var gotWord in new ulong[] { 0, 1, 2 })
+        {
+            var localDynamicMutated = WithPltGotAddress(
+                localDynamicFile,
+                localDynamicFact.Relocation.Offset - (gotWord * sizeof(ulong)));
+            Assert.False(TlsStructuralAdapter.ProjectModuleOwner(localDynamicMutated, localDynamicModule).IsSuccess);
+        }
         Assert.False(TlsStructuralAdapter.ProjectModuleOwner(
             WithRelocationAt(localDynamicFile, localDynamicFact.Relocation.Offset),
             localDynamicModule).IsSuccess);
@@ -1190,19 +1233,365 @@ public sealed class TlsLocalExecWorkflowTests
             TlsStructuralAdapter.ProjectSymbol(generalDynamicDtpRelFact.Symbol));
         var generalDynamicModuleFact = Assert.Single(generalDynamicFile.TlsMetadata.Dynamic.Relocations, fact =>
             fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
-        var generalDynamicMutated = WithPltGotAddress(
-            generalDynamicFile,
-            generalDynamicModuleFact.Relocation.Offset - (2 * sizeof(ulong)));
-        Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
-            generalDynamicMutated,
-            generalDynamicModule,
-            generalDynamicSymbol,
-            generalDynamicDtpRelFact.Relocation.Addend).IsSuccess);
+        foreach (var gotWord in new ulong[] { 0, 1, 2 })
+        {
+            var generalDynamicMutated = WithPltGotAddress(
+                generalDynamicFile,
+                generalDynamicModuleFact.Relocation.Offset - (gotWord * sizeof(ulong)));
+            Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+                generalDynamicMutated,
+                generalDynamicModule,
+                generalDynamicSymbol,
+                generalDynamicDtpRelFact.Relocation.Addend).IsSuccess);
+        }
         Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
             WithRelocationAt(generalDynamicFile, generalDynamicModuleFact.Relocation.Offset),
             generalDynamicModule,
             generalDynamicSymbol,
             generalDynamicDtpRelFact.Relocation.Addend).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("unaligned-virtual")]
+    [InlineData("unaligned-file-offset")]
+    [InlineData("plt-owner")]
+    [InlineData("non-dynamic-fact")]
+    [Trait("Category", "TlsLocalDynamic")]
+    public void LocalDynamicModuleOwnerRejectsMisalignedOrPltOwners(string mutation)
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsLocalDynamicFunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var fact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+        var mutated = mutation switch
+        {
+            "unaligned-virtual" => WithTlsOwnershipMutation(
+                file,
+                tlsFact => tlsFact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                    ? tlsFact with { Relocation = tlsFact.Relocation with { Offset = tlsFact.Relocation.Offset - 4 } }
+                    : tlsFact,
+                relocation => relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                    ? relocation with { Offset = relocation.Offset - 4 }
+                    : relocation),
+            "unaligned-file-offset" => WithBiasedLoadMap(file, 4),
+            "plt-owner" => MoveTlsOwnersIntoPlt(file, ElfConstants.RArm64TlsDtpMod64),
+            "non-dynamic-fact" => WithTlsOwnershipMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                    ? tlsFact with { IsDynamic = false }
+                    : tlsFact),
+            _ => throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null),
+        };
+
+        Assert.True(fact.WriteSize == sizeof(ulong));
+        Assert.False(TlsStructuralAdapter.ProjectModuleOwner(mutated, module).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("unaligned-virtual")]
+    [InlineData("unaligned-file-offset")]
+    [InlineData("plt-owner")]
+    [InlineData("module-symbol-identity")]
+    [InlineData("module-write-size")]
+    [InlineData("dtprel-write-size")]
+    [Trait("Category", "TlsGeneralDynamic")]
+    public void GeneralDynamicOwnersRejectMisalignedPltOrMismatchedOwners(string mutation)
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsGeneralDynamicFunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var moduleFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+        var dtpRelFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpRel64);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(dtpRelFact.Symbol));
+        var mutated = mutation switch
+        {
+            "unaligned-virtual" => WithTlsOwnershipMutation(
+                file,
+                tlsFact => tlsFact.Relocation.Type is ElfConstants.RArm64TlsDtpMod64 or ElfConstants.RArm64TlsDtpRel64
+                    ? tlsFact with { Relocation = tlsFact.Relocation with { Offset = tlsFact.Relocation.Offset - 4 } }
+                    : tlsFact,
+                relocation => relocation.Type is ElfConstants.RArm64TlsDtpMod64 or ElfConstants.RArm64TlsDtpRel64
+                    ? relocation with { Offset = relocation.Offset - 4 }
+                    : relocation),
+            "unaligned-file-offset" => WithBiasedLoadMap(file, 4),
+            "plt-owner" => MoveTlsOwnersIntoPlt(
+                file,
+                ElfConstants.RArm64TlsDtpMod64,
+                ElfConstants.RArm64TlsDtpRel64),
+            "module-symbol-identity" => WithTlsOwnershipMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64 && tlsFact.Symbol is { } relocationSymbol
+                    ? tlsFact with { Symbol = relocationSymbol with { Binding = checked((byte)(relocationSymbol.Binding + 1)) } }
+                    : tlsFact),
+            "module-write-size" => WithTlsOwnershipMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                    ? tlsFact with { WriteSize = sizeof(uint) }
+                    : tlsFact),
+            "dtprel-write-size" => WithTlsOwnershipMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsDtpRel64
+                    ? tlsFact with { WriteSize = sizeof(uint) }
+                    : tlsFact),
+            _ => throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null),
+        };
+
+        Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+            mutated,
+            module,
+            symbol,
+            dtpRelFact.Relocation.Addend).IsSuccess);
+        Assert.NotEqual(moduleFact.Relocation.Offset, dtpRelFact.Relocation.Offset);
+    }
+
+    [Fact]
+    [Trait("Category", "TlsInitialExec")]
+    public void InitialExecGotOwnerRejectsMisalignedFileOffset()
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsInitialExecAdrLd64FunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations.Concat(file.TlsMetadata.Dynamic.Relocations), item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsTprel64);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+        var mutated = WithBiasedLoadMap(file, 4);
+
+        Assert.False(TlsStructuralAdapter.ProjectGotEntry(
+            mutated,
+            module,
+            symbol,
+            fact.Relocation.Addend).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("unaligned-virtual")]
+    [InlineData("plt-owner")]
+    [InlineData("symbol-identity")]
+    [InlineData("write-size")]
+    [Trait("Category", "TlsInitialExec")]
+    public void InitialExecGotOwnerRejectsMisalignedPltOrMismatchedOwners(string mutation)
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsInitialExecAdrLd64FunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations.Concat(file.TlsMetadata.Dynamic.Relocations), item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsTprel64);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+        var mutated = mutation switch
+        {
+            "unaligned-virtual" => WithTlsOwnershipFactsMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsTprel64
+                    ? tlsFact with { Relocation = tlsFact.Relocation with { Offset = tlsFact.Relocation.Offset - 4 } }
+                    : tlsFact),
+            "plt-owner" => WithTlsOwnershipFactsMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsTprel64
+                    ? tlsFact with { Relocation = tlsFact.Relocation with { IsPlt = true } }
+                    : tlsFact),
+            "symbol-identity" => WithTlsOwnershipFactsMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsTprel64 && tlsFact.Symbol is { } ownerSymbol
+                    ? tlsFact with { Symbol = ownerSymbol with { Binding = checked((byte)(ownerSymbol.Binding + 1)) } }
+                    : tlsFact),
+            "write-size" => WithTlsOwnershipFactsMutation(file, tlsFact =>
+                tlsFact.Relocation.Type == ElfConstants.RArm64TlsTprel64
+                    ? tlsFact with { WriteSize = sizeof(uint) }
+                    : tlsFact),
+            _ => throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null),
+        };
+
+        Assert.False(TlsStructuralAdapter.ProjectGotEntry(
+            mutated,
+            module,
+            symbol,
+            fact.Relocation.Addend).IsSuccess);
+    }
+
+    [Fact]
+    [Trait("Category", "TlsInitialExec")]
+    public void InitialExecGotOwnerRejectsRelrWriter()
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsInitialExecAdrLd64FunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations.Concat(file.TlsMetadata.Dynamic.Relocations), item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsTprel64);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+
+        Assert.False(TlsStructuralAdapter.ProjectGotEntry(
+            WithRelrWriter(file, fact.Relocation.Offset),
+            module,
+            symbol,
+            fact.Relocation.Addend).IsSuccess);
+    }
+
+    [Fact]
+    [Trait("Category", "TlsLocalDynamic")]
+    public void LocalDynamicModuleOwnerRejectsRelrWriter()
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsLocalDynamicFunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var fact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+
+        Assert.False(TlsStructuralAdapter.ProjectModuleOwner(
+            WithRelrWriter(file, fact.Relocation.Offset),
+            module).IsSuccess);
+    }
+
+    [Fact]
+    [Trait("Category", "TlsGeneralDynamic")]
+    public void GeneralDynamicOwnersRejectRelrWriter()
+    {
+        var file = ParseTlsOwnerFixture(ElfFixture.TlsGeneralDynamicFunctionPie());
+        var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+        var moduleFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+        var dtpRelFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDtpRel64);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(dtpRelFact.Symbol));
+
+        Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+            WithRelrWriter(file, moduleFact.Relocation.Offset),
+            module,
+            symbol,
+            dtpRelFact.Relocation.Addend).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("initial-exec")]
+    [InlineData("local-dynamic")]
+    [InlineData("general-dynamic")]
+    [Trait("Category", "TlsOwnership")]
+    public void TlsGotOwnerRoutesRejectSpanningCopyWriter(string route)
+    {
+        switch (route)
+        {
+            case "initial-exec":
+            {
+                var file = ParseTlsOwnerFixture(ElfFixture.TlsInitialExecAdrLd64FunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+                var fact = Assert.Single(file.TlsMetadata.StaticRelocations.Concat(file.TlsMetadata.Dynamic.Relocations), item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsTprel64);
+                var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+                Assert.False(TlsStructuralAdapter.ProjectGotEntry(
+                    WithSpanningCopyWriter(file, fact.Relocation.Offset),
+                    module,
+                    symbol,
+                    fact.Relocation.Addend).IsSuccess);
+                break;
+            }
+            case "local-dynamic":
+            {
+                var file = ParseTlsOwnerFixture(ElfFixture.TlsLocalDynamicFunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+                var fact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+                Assert.False(TlsStructuralAdapter.ProjectModuleOwner(
+                    WithSpanningCopyWriter(file, fact.Relocation.Offset),
+                    module).IsSuccess);
+                break;
+            }
+            case "general-dynamic":
+            {
+                var file = ParseTlsOwnerFixture(ElfFixture.TlsGeneralDynamicFunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(file).Value);
+                var moduleFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+                var dtpRelFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsDtpRel64);
+                var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(dtpRelFact.Symbol));
+                Assert.False(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+                    WithSpanningCopyWriter(file, moduleFact.Relocation.Offset),
+                    module,
+                    symbol,
+                    dtpRelFact.Relocation.Addend).IsSuccess);
+                break;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(route), route, null);
+        }
+    }
+
+    [Theory]
+    [InlineData("initial-exec")]
+    [InlineData("local-dynamic")]
+    [InlineData("general-dynamic")]
+    [Trait("Category", "TlsLayout")]
+    public void TlsGotOwnerMaterializersRejectOutputWriter(string route)
+    {
+        var diagnostics = new DiagnosticBag();
+        ElfFile sourceFile;
+        ElfFile outputFile;
+        byte[] output;
+        object[] arguments;
+        string methodName;
+        switch (route)
+        {
+            case "initial-exec":
+            {
+                sourceFile = ParseTlsOwnerFixture(ElfFixture.TlsInitialExecAdrLd64FunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(sourceFile).Value);
+                var fact = Assert.Single(sourceFile.TlsMetadata.StaticRelocations.Concat(sourceFile.TlsMetadata.Dynamic.Relocations), item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsTprel64);
+                var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+                var binding = Assert.IsType<TlsGotEntryBinding>(TlsStructuralAdapter.ProjectGotEntry(
+                    sourceFile,
+                    module,
+                    symbol,
+                    fact.Relocation.Addend).Value);
+                outputFile = WithValidPltWriter(sourceFile, binding.SourceRange.VirtualAddress.Value);
+                output = outputFile.Bytes.ToArray();
+                methodName = "ValidateInitialExecGotEntryPreserved";
+                arguments = new object[] { sourceFile, outputFile, output, binding, diagnostics };
+                break;
+            }
+            case "local-dynamic":
+            {
+                sourceFile = ParseTlsOwnerFixture(ElfFixture.TlsLocalDynamicFunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(sourceFile).Value);
+                var binding = Assert.IsType<TlsModuleOwnerBinding>(TlsStructuralAdapter.ProjectModuleOwner(
+                    sourceFile,
+                    module).Value);
+                outputFile = WithValidPltWriter(sourceFile, binding.SourceRange.VirtualAddress.Value);
+                output = outputFile.Bytes.ToArray();
+                methodName = "ValidateLocalDynamicModuleOwnerPreserved";
+                arguments = new object[] { sourceFile, outputFile, output, binding, diagnostics };
+                break;
+            }
+            case "general-dynamic":
+            {
+                sourceFile = ParseTlsOwnerFixture(ElfFixture.TlsGeneralDynamicFunctionPie());
+                var module = Assert.IsType<TlsModuleIdentity>(TlsStructuralAdapter.CreateImageModule(sourceFile).Value);
+                var moduleFact = Assert.Single(sourceFile.TlsMetadata.Dynamic.Relocations, item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsDtpMod64);
+                var dtpRelFact = Assert.Single(sourceFile.TlsMetadata.Dynamic.Relocations, item =>
+                    item.Relocation.Type == ElfConstants.RArm64TlsDtpRel64);
+                var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(dtpRelFact.Symbol));
+                var binding = Assert.IsType<TlsStructuralAdapter.TlsGeneralDynamicOwnerBinding>(TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+                    sourceFile,
+                    module,
+                    symbol,
+                    dtpRelFact.Relocation.Addend).Value);
+                outputFile = WithValidPltWriter(sourceFile, binding.ModuleOwner.SourceRange.VirtualAddress.Value);
+                output = outputFile.Bytes.ToArray();
+                methodName = "ValidateDynamicOwnerPreserved";
+                arguments = new object[]
+                {
+                    sourceFile,
+                    outputFile,
+                    output,
+                    binding.ModuleOwner.SourceRange,
+                    binding.ModuleOwner.Relocation,
+                    symbol,
+                    diagnostics,
+                };
+                break;
+            }
+            default:
+                throw new ArgumentOutOfRangeException(nameof(route), route, null);
+        }
+
+        var validateOutput = typeof(ElfLayoutMaterializer).GetMethod(
+            methodName,
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(validateOutput);
+        var preserved = Assert.IsType<bool>(validateOutput!.Invoke(null, arguments));
+
+        Assert.False(preserved);
+        Assert.Contains(diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
     }
 
     [Fact]
@@ -2919,24 +3308,34 @@ public sealed class TlsLocalExecWorkflowTests
                 break;
             case "resolver-got-is-pltgot-got2-bind-now":
                 resolverGotAddress = 0x1040UL;
+                AddLazyJumpSlot();
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(
+                    dynamicTableOffset + (11 * ElfConstants.DynamicEntrySize64) + sizeof(ulong)),
+                    ElfConstants.Df1Pie | 1UL);
+                break;
+            case "resolver-got-is-pltgot-got2-bind-now-dt-bind-now":
+                resolverGotAddress = 0x1040UL;
+                AddLazyJumpSlot();
+                BinaryPrimitives.WriteUInt64LittleEndian(
+                    bytes.AsSpan(dynamicTableOffset + (11 * ElfConstants.DynamicEntrySize64)),
+                    24UL);
                 BinaryPrimitives.WriteUInt64LittleEndian(
                     bytes.AsSpan(dynamicTableOffset + (11 * ElfConstants.DynamicEntrySize64) + sizeof(ulong)),
-                    ElfConstants.Df1Pie | 1UL);
+                    0);
+                break;
+            case "resolver-got-is-pltgot-got2-bind-now-df-bind-now":
+                resolverGotAddress = 0x1040UL;
+                AddLazyJumpSlot();
+                BinaryPrimitives.WriteUInt64LittleEndian(
+                    bytes.AsSpan(dynamicTableOffset + (11 * ElfConstants.DynamicEntrySize64)),
+                    ElfConstants.DtFlags);
+                BinaryPrimitives.WriteUInt64LittleEndian(
+                    bytes.AsSpan(dynamicTableOffset + (11 * ElfConstants.DynamicEntrySize64) + sizeof(ulong)),
+                    8);
                 break;
             case "resolver-got-is-pltgot-got2-lazy-jump-slot":
                 resolverGotAddress = 0x1040UL;
-                BinaryPrimitives.WriteUInt64LittleEndian(
-                    bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64),
-                    resolverGotAddress);
-                BinaryPrimitives.WriteUInt64LittleEndian(
-                    bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64 + sizeof(ulong)),
-                    (1UL << 32) | ElfConstants.RArm64JumpSlot);
-                BinaryPrimitives.WriteInt64LittleEndian(
-                    bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64 + (2 * sizeof(ulong))),
-                    0);
-                BinaryPrimitives.WriteUInt64LittleEndian(
-                    bytes.AsSpan(dynamicTableOffset + (6 * ElfConstants.DynamicEntrySize64) + sizeof(ulong)),
-                    2 * ElfConstants.RelaEntrySize64);
+                AddLazyJumpSlot();
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
@@ -2968,6 +3367,22 @@ public sealed class TlsLocalExecWorkflowTests
         }
 
         return (bytes, descriptorAddress, resolverGotAddress, pltGotAddress);
+
+        void AddLazyJumpSlot()
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64),
+                resolverGotAddress + sizeof(ulong));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64 + sizeof(ulong)),
+                (1UL << 32) | ElfConstants.RArm64JumpSlot);
+            BinaryPrimitives.WriteInt64LittleEndian(
+                bytes.AsSpan(pltRelocationOffset + ElfConstants.RelaEntrySize64 + (2 * sizeof(ulong))),
+                0);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicTableOffset + (6 * ElfConstants.DynamicEntrySize64) + sizeof(ulong)),
+                2 * ElfConstants.RelaEntrySize64);
+        }
     }
 
     private static byte[] MutateTlsDescWriterSource(string mutation)
@@ -3432,6 +3847,298 @@ public sealed class TlsLocalExecWorkflowTests
             file.TlsMetadata);
     }
 
+    private static ElfFile WithRelrWriter(ElfFile file, ulong ownerAddress)
+    {
+        Assert.Empty(file.RelrWords);
+        Assert.DoesNotContain(file.DynamicEntries, entry => entry.Tag is
+            ElfConstants.DtRelr or ElfConstants.DtRelrSz or ElfConstants.DtRelrEnt);
+        var table = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfW) != 0
+                && header.FileSize >= sizeof(ulong))
+            .Select(header =>
+            {
+                var fileOffset = header.Offset + header.FileSize - sizeof(ulong);
+                var address = header.VirtualAddress + header.FileSize - sizeof(ulong);
+                return (Address: address, FileOffset: fileOffset);
+            })
+            .First(candidate => candidate.Address % sizeof(ulong) == 0
+                && candidate.FileOffset % sizeof(ulong) == 0
+                && file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(candidate.Address),
+                    sizeof(ulong),
+                    out var mappedOffset)
+                && mappedOffset.Value == candidate.FileOffset);
+        Assert.True(table.FileOffset <= int.MaxValue);
+
+        var bytes = file.Bytes.ToArray();
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(checked((int)table.FileOffset), sizeof(ulong)),
+            ownerAddress);
+        var entries = file.DynamicEntries.ToList();
+        var terminatorIndex = entries.FindIndex(entry => entry.IsTerminator);
+        Assert.True(terminatorIndex >= 0);
+        entries.InsertRange(terminatorIndex, new[]
+        {
+            new DynamicEntry(ElfConstants.DtRelr, table.Address),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)),
+        });
+        return new ElfFile(
+            bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            entries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            new[] { new RelrWord(ownerAddress, table.Address) },
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+    }
+
+    private static ElfFile WithSpanningCopyWriter(ElfFile file, ulong ownerAddress)
+    {
+        var existingRows = file.RelaRelocations.Where(relocation => !relocation.IsPlt).ToArray();
+        var tableSize = checked((ulong)(existingRows.Length + 1) * ElfConstants.RelaEntrySize64);
+        var table = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfW) != 0
+                && header.FileSize >= tableSize)
+            .Select(header =>
+            {
+                var end = header.VirtualAddress + header.FileSize;
+                var start = (end - tableSize) & ~(ulong)(sizeof(ulong) - 1);
+                return (Address: start, Size: tableSize);
+            })
+            .First(candidate => file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(candidate.Address),
+                candidate.Size,
+                out _));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(table.Address),
+            table.Size,
+            out var tableFileOffset));
+        Assert.True(tableFileOffset.Value <= int.MaxValue);
+
+        var rows = existingRows
+            .Select((relocation, index) => relocation with
+            {
+                SourceAddress = table.Address + ((ulong)index * ElfConstants.RelaEntrySize64),
+            })
+            .ToList();
+        var copySymbolIndex = checked((uint)file.DynamicSymbols.Count);
+        var copyRelocation = new RelaRelocation(
+            ownerAddress - 4,
+            ((ulong)copySymbolIndex << 32) | ElfConstants.RArm64Copy,
+            0,
+            table.Address + ((ulong)rows.Count * ElfConstants.RelaEntrySize64),
+            IsPlt: false);
+        rows.Add(copyRelocation);
+        var replacementBySource = existingRows
+            .Select((relocation, index) => (relocation, replacement: rows[index]))
+            .ToDictionary(row => row.relocation, row => row.replacement);
+        var allRows = file.RelaRelocations
+            .Select(relocation => replacementBySource.TryGetValue(relocation, out var replacement)
+                ? replacement
+                : relocation)
+            .Append(copyRelocation)
+            .ToArray();
+
+        var bytes = file.Bytes.ToArray();
+        for (var index = 0; index < rows.Count; index++)
+        {
+            var offset = checked((int)(tableFileOffset.Value
+                + ((ulong)index * ElfConstants.RelaEntrySize64)));
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), rows[index].Offset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + sizeof(ulong)), rows[index].Info);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + (2 * sizeof(ulong))), unchecked((ulong)rows[index].Addend));
+        }
+
+        var dynamicSymbols = file.DynamicSymbols.Append(new DynamicSymbol(
+            0,
+            (byte)((1 << 4) | ElfConstants.SttObject),
+            0,
+            1,
+            ownerAddress - 4,
+            2 * sizeof(ulong))).ToArray();
+        var entries = file.DynamicEntries.ToList();
+        SetDynamicTag(entries, ElfConstants.DtRela, table.Address);
+        SetDynamicTag(entries, ElfConstants.DtRelaSz, table.Size);
+        SetDynamicTag(entries, ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64);
+        var updatedTlsDynamic = file.TlsMetadata.Dynamic with
+        {
+            Relocations = file.TlsMetadata.Dynamic.Relocations
+                .Select(fact => replacementBySource.TryGetValue(fact.Relocation, out var replacement)
+                    ? fact with { Relocation = replacement }
+                    : fact)
+                .ToArray(),
+        };
+        var tlsMetadata = file.TlsMetadata with { Dynamic = updatedTlsDynamic };
+        return new ElfFile(
+            bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            entries,
+            allRows,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            dynamicSymbols,
+            file.FunctionSymbols,
+            tlsMetadata);
+    }
+
+    private static ElfFile WithValidPltWriter(ElfFile file, ulong ownerAddress)
+    {
+        var existingPltRows = file.RelaRelocations.Where(relocation => relocation.IsPlt).ToArray();
+        var tableSize = checked((ulong)(existingPltRows.Length + 1) * ElfConstants.RelaEntrySize64);
+        var table = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfW) != 0
+                && header.FileSize >= tableSize)
+            .Select(header =>
+            {
+                var end = header.VirtualAddress + header.FileSize;
+                var start = (end - tableSize) & ~(ulong)(sizeof(ulong) - 1);
+                return (Address: start, Size: tableSize);
+            })
+            .First(candidate => file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(candidate.Address),
+                candidate.Size,
+                out _));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(table.Address),
+            table.Size,
+            out var tableFileOffset));
+        Assert.True(tableFileOffset.Value <= int.MaxValue);
+
+        var pltRows = existingPltRows
+            .Select((relocation, index) => relocation with
+            {
+                SourceAddress = table.Address + ((ulong)index * ElfConstants.RelaEntrySize64),
+            })
+            .ToList();
+        var writer = new RelaRelocation(
+            ownerAddress,
+            ElfConstants.RArm64JumpSlot,
+            0,
+            table.Address + ((ulong)pltRows.Count * ElfConstants.RelaEntrySize64),
+            IsPlt: true);
+        pltRows.Add(writer);
+        var replacementBySource = existingPltRows
+            .Select((relocation, index) => (relocation, replacement: pltRows[index]))
+            .ToDictionary(row => row.relocation, row => row.replacement);
+        var allRows = file.RelaRelocations
+            .Select(relocation => replacementBySource.TryGetValue(relocation, out var replacement)
+                ? replacement
+                : relocation)
+            .Append(writer)
+            .ToArray();
+
+        var bytes = file.Bytes.ToArray();
+        for (var index = 0; index < pltRows.Count; index++)
+        {
+            var offset = checked((int)(tableFileOffset.Value
+                + ((ulong)index * ElfConstants.RelaEntrySize64)));
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), pltRows[index].Offset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + sizeof(ulong)), pltRows[index].Info);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + (2 * sizeof(ulong))), unchecked((ulong)pltRows[index].Addend));
+        }
+
+        var entries = file.DynamicEntries.ToList();
+        SetDynamicTag(entries, ElfConstants.DtJmpRel, table.Address);
+        SetDynamicTag(entries, ElfConstants.DtPltRelSz, table.Size);
+        SetDynamicTag(entries, ElfConstants.DtPltRel, ElfConstants.DtRela);
+        var updatedTlsDynamic = file.TlsMetadata.Dynamic with
+        {
+            Relocations = file.TlsMetadata.Dynamic.Relocations
+                .Select(fact => replacementBySource.TryGetValue(fact.Relocation, out var replacement)
+                    ? fact with { Relocation = replacement }
+                    : fact)
+                .ToArray(),
+        };
+        var tlsMetadata = file.TlsMetadata with { Dynamic = updatedTlsDynamic };
+        return new ElfFile(
+            bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            entries,
+            allRows,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            tlsMetadata);
+    }
+
+    private static void SetDynamicTag(List<DynamicEntry> entries, ulong tag, ulong value)
+    {
+        var indices = entries.Select((entry, index) => (entry, index))
+            .Where(row => row.entry.Tag == tag)
+            .Select(row => row.index)
+            .ToArray();
+        Assert.True(indices.Length <= 1);
+        if (indices.Length == 1)
+        {
+            entries[indices[0]] = new DynamicEntry(tag, value);
+            return;
+        }
+
+        var terminatorIndex = entries.FindIndex(entry => entry.IsTerminator);
+        Assert.True(terminatorIndex >= 0);
+        entries.Insert(terminatorIndex, new DynamicEntry(tag, value));
+    }
+
+    private static ElfFile WithTlsOwnershipFactsMutation(
+        ElfFile file,
+        Func<TlsRelocationFacts, TlsRelocationFacts> mutateFact)
+    {
+        var updatedDynamic = file.TlsMetadata.Dynamic with
+        {
+            Relocations = file.TlsMetadata.Dynamic.Relocations.Select(mutateFact).ToArray(),
+        };
+        var tlsMetadata = file.TlsMetadata with
+        {
+            Dynamic = updatedDynamic,
+            StaticRelocations = file.TlsMetadata.StaticRelocations.Select(mutateFact).ToArray(),
+        };
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            tlsMetadata);
+    }
+
     private static ElfFile WithRelocationAt(ElfFile file, ulong offset)
     {
         var competingWriter = new RelaRelocation(
@@ -3457,6 +4164,120 @@ public sealed class TlsLocalExecWorkflowTests
             file.DynamicSymbols,
             file.FunctionSymbols,
             file.TlsMetadata);
+    }
+
+    private static ElfFile WithTlsOwnershipMutation(
+        ElfFile file,
+        Func<TlsRelocationFacts, TlsRelocationFacts> mutateFact,
+        Func<RelaRelocation, RelaRelocation>? mutateRelocation = null,
+        IReadOnlyList<DynamicEntry>? dynamicEntries = null,
+        IReadOnlyList<ProgramHeader>? programHeaders = null)
+    {
+        mutateRelocation ??= relocation => relocation;
+        programHeaders ??= file.ProgramHeaders;
+        var tlsDynamic = file.TlsMetadata.Dynamic with
+        {
+            Relocations = file.TlsMetadata.Dynamic.Relocations.Select(mutateFact).ToArray(),
+        };
+        var tlsMetadata = file.TlsMetadata with { Dynamic = tlsDynamic };
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            programHeaders,
+            file.SectionHeaders,
+            ReferenceEquals(programHeaders, file.ProgramHeaders) ? file.LoadMap : LoadMap.Create(programHeaders),
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            dynamicEntries ?? file.DynamicEntries,
+            file.RelaRelocations.Select(mutateRelocation).ToArray(),
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            tlsMetadata);
+    }
+
+    private static ElfFile WithBiasedLoadMap(ElfFile file, ulong fileOffsetBias)
+    {
+        var programHeaders = file.ProgramHeaders
+            .Select(header => header.Type == ElfConstants.PtLoad
+                ? header with { Offset = checked(header.Offset + fileOffsetBias) }
+                : header)
+            .ToArray();
+        return WithTlsOwnershipMutation(
+            file,
+            fact => fact,
+            programHeaders: programHeaders);
+    }
+
+    private static ElfFile MoveTlsOwnersIntoPlt(ElfFile file, params uint[] ownerTypes)
+    {
+        var ownerTypeSet = ownerTypes.ToHashSet();
+        var pltEntryCount = file.RelaRelocations.Count(relocation => relocation.IsPlt);
+        var pltAddress = 0x480UL;
+        var movedCount = 0;
+        var replacements = new Dictionary<RelaRelocation, RelaRelocation>();
+        foreach (var relocation in file.RelaRelocations)
+        {
+            if (!relocation.IsPlt && ownerTypeSet.Contains(relocation.Type))
+            {
+                replacements.Add(relocation, relocation with
+                {
+                    IsPlt = true,
+                    SourceAddress = checked(pltAddress + ((ulong)(pltEntryCount + movedCount++) * ElfConstants.RelaEntrySize64)),
+                });
+            }
+        }
+
+        if (movedCount == 0)
+        {
+            throw new InvalidOperationException("The TLS fixture has no requested dynamic owners to move.");
+        }
+
+        var dynamicEntries = file.DynamicEntries.Select(entry => entry.Tag switch
+        {
+            ElfConstants.DtRelaSz => new DynamicEntry(
+                entry.Tag,
+                checked(entry.Value - ((ulong)movedCount * ElfConstants.RelaEntrySize64))),
+            ElfConstants.DtJmpRel => new DynamicEntry(entry.Tag, pltAddress),
+            ElfConstants.DtPltRelSz => new DynamicEntry(
+                entry.Tag,
+                checked(entry.Value + ((ulong)movedCount * ElfConstants.RelaEntrySize64))),
+            _ => entry,
+        }).ToArray();
+        var dynamicRelocations = file.RelaRelocations
+            .Select(relocation => replacements.TryGetValue(relocation, out var replacement)
+                ? replacement
+                : relocation)
+            .ToArray();
+        var tlsDynamicRelocations = file.TlsMetadata.Dynamic.Relocations
+            .Select(fact => replacements.TryGetValue(fact.Relocation, out var replacement)
+                ? fact with { Relocation = replacement }
+                : fact)
+            .ToArray();
+        var tlsMetadata = file.TlsMetadata with
+        {
+            Dynamic = file.TlsMetadata.Dynamic with { Relocations = tlsDynamicRelocations },
+        };
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            dynamicEntries,
+            dynamicRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            tlsMetadata);
     }
 
     private static string RegionIdentity(uint regionId) => $"region:{regionId:D10}";
