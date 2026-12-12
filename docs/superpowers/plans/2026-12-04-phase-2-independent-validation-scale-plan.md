@@ -1237,11 +1237,35 @@ historical evidence, and support-promotion boundaries unchanged.
       positive controls passed 2/2, versioned object-import workflow and
       revalidation controls passed, and the eight-row version-ownership matrix
       passed.
-- [ ] Run the focused parser, PLT/TLSDESC, object-import, and relative-owner
+- [x] Run the focused parser, PLT/TLSDESC, object-import, and relative-owner
       suites; then replay all five locked rows (`gawk`, `graphviz`, `irssi`,
       `tig`, `lua`) against the policy-locked archive/member digests and record
-      actual local outcomes without changing support classifications.
+      actual local outcomes without changing support classifications. The
+      focused direct-invocation matrices passed 96/96 cases; Release CLI and
+      test-project builds completed with zero warnings or errors.
+
+**Round 6 local verification (2026-12-13):** Each Debian archive and selected
+ELF member matched the SHA-256 values in `protection-policy.json`. Release CLI
+`protect`, `protect-image`, and separate `rehydrate-image` commands used the
+locked symbol-table selectors and control-flow-flattening pass. Candidate and
+rehydrated Native Image hashes match for the four rows that produced artifacts.
+
+| Locked row | Archive SHA-256 / member SHA-256 | `protect` | Protected Image | Separate rehydration |
+|---|---|---|---|---|
+| gawk `dynsym:316` | `38f1cfc73847954dd2a0a94e414472a0d6ea0d1bb0c399d1f6e1948e15ff5880` / `8c1047d2cba2bc915c7c6ae3a1f1bc756c20c8c3d00238759f8353bba6ba2c43` | passed; candidate `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; artifact `7d76394948ca61b029a57414e051e75a0f34d6c478dbd43b63eda28921b9dc57` | passed; Native Image `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz `dynsym:46` | `74f3147ffdf33c58ee70189b350d6f719c387806aff6c6786c7975bb0b6f91d4` / `da7bcc5d49d04c60337091f3cd4a9279b0455c1dfa1af6763caf42c7678c3512` | rejected; three `IndirectTargetUnresolved` object imports at `0x1ffa0`, `0x1ffc8`, and `0x1ffd0`; no candidate | rejected; same diagnostics; no artifact | not run; no artifact |
+| irssi `dynsym:483` | `a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44` / `13b2602f60066a35318d2dc451250f650970c30309ccdce2b0113e5f8d147db5` | passed; candidate `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; artifact `f1dfddb37a7c78f6534c2c6645ab4fcdd60a1b5f1a698ff083d090cbadc427a1` | passed; Native Image `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig `dynsym:197` | `d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530` / `3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321` | passed; candidate `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; artifact `ad713421456b0f283866807d08baaa3bcdfb6614527c863b3c74e0c960779fdc` | passed; Native Image `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua `dynsym:107` | `fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b` / `d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f` | passed; candidate `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; artifact `4d961a0f7d422f6293c488e441b0375da7a99f6b23e6177d8407d95ba0487a73` | passed; Native Image `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` |
+
+The Release `UrProtect.Core.dll` digest used as producer/consumer build binding
+was `0182078839f663fe8831995acdf2c4ea944a693cb9d24f89aeca835066c6b34c`.
+Focused test methods were directly invoked after the filtered VSTest attempt
+timed out while connecting to testhost at 90 seconds. These local managed runs
+did not execute the AArch64 targets; no behavior or support classification is
+claimed or changed.
 
 Run `#48981502183` is a hosted observation at the pre-fix `816e2bd` head and
-does not verify this round 6 work. Record the new local verification and
-checkpoint each finding independently after its regression is green.
+does not verify this round 6 work. Findings 1–4 are checkpointed in commits
+`b8c4cdf`, `022f86b`, `86ef808`, and `1b91286`; the local verification above
+applies to those commits and does not promote support claims.
