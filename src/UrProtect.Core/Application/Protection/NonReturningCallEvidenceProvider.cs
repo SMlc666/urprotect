@@ -166,31 +166,21 @@ internal sealed class NonReturningCallEvidenceProvider
                 return false;
             }
 
-            var callTargetEvidence = string.Empty;
-            var callTargetIsNonReturning = decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
-                && decoded.DirectTarget is { } directCallTarget
-                && TryProveTarget(
-                    directCallTarget,
-                    activeTargets,
-                    depth,
-                    ref examinedFunctions,
-                    out callTargetEvidence);
-            if (callTargetIsNonReturning
-                && decoded.DirectTarget is { } provenCallTarget
-                && !string.IsNullOrWhiteSpace(callTargetEvidence))
-            {
-                terminalProofs[last.Address] = $"BL 0x{last.Address:X} -> 0x{provenCallTarget:X}: {callTargetEvidence}";
-            }
-
             if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall)
             {
-                if (!Aarch64FunctionAnalysis.TryGetCallContinuation(block, analysis.Function, out var continuation))
+                // An interior callee can restore the enclosing function's
+                // saved LR and return past a proven terminal continuation.
+                // This walk has no interprocedural LR/stack state.
+                if (!Aarch64FunctionAnalysis.TryGetCallContinuation(block, analysis.Function, out var continuation)
+                    || decoded.DirectTarget is not { } target
+                    || Aarch64FunctionAnalysis.IsLocalTarget(target, analysis.Function.Value, functionEnd))
                 {
                     return false;
                 }
 
-                if (callTargetIsNonReturning)
+                if (TryProveTarget(target, activeTargets, depth, ref examinedFunctions, out var evidence))
                 {
+                    terminalProofs[last.Address] = $"BL 0x{last.Address:X} -> 0x{target:X}: {evidence}";
                     continue;
                 }
 

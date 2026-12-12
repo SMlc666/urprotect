@@ -24,6 +24,67 @@ public sealed class GenericRehydrationTests
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
     [Theory]
+    [InlineData("terminal", true)]
+    [InlineData("return", false)]
+    [InlineData("local-epilogue", false)]
+    public void RecursiveTerminalProofChecksLocalCalleeAtBothBoundaries(string body, bool accepted)
+    {
+        var source = Cli.CliApplicationTests.StackFailureFixture();
+        // Give register_tm_clones an exact five-word extent. The selected
+        // caller at 0x6a0 has only a final BL to this unselected body.
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(0x10038 + 33 * 24 + 16), 20);
+        Write(0x6a0, 0x97ffffd8);
+        Write(0x600, 0xa9bf7bfd); // save incoming LR
+        Write(0x604, 0xd503201f);
+        Write(0x608, 0x97ffffe6); // BL __stack_chk_fail@plt
+        Write(0x60c, 0xa8c17bfd); // restore incoming LR
+        Write(0x610, 0xd65f03c0);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, 9) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var hash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var baseline = EmitCaller();
+        Assert.True(baseline.IsSuccess, string.Join(Environment.NewLine, baseline.Diagnostics));
+        var image = ProtectedImageCodec.Decode(baseline.ArtifactBytes!, Sha256(source), hash).Image!;
+
+        if (body == "local-epilogue")
+        {
+            Write(0x604, 0x94000002); // BL 0x60c, bypassing the terminal continuation
+        }
+        else if (body == "return")
+        {
+            Write(0x608, 0xd503201f);
+        }
+
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(source).File);
+        var helper = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x600 && symbol.Size == 20);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(file, helper);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        Assert.Equal(Aarch64ControlFlowKind.Return, analysis.Instructions[^1].Decode.Instruction!.ControlFlow);
+        var producer = EmitCaller();
+        var rebound = ProtectedImageCodec.Encode(image with { SourceSha256 = Sha256(source) });
+        Assert.True(rebound.IsSuccess);
+        var consumer = GenericRehydrationEngine.Rehydrate(source, rebound.ArtifactBytes!, Options(source, hash));
+        Assert.Equal((accepted, accepted), (producer.IsSuccess, consumer.IsSuccess));
+        if (!accepted)
+        {
+            Assert.Null(producer.ArtifactBytes);
+            Assert.Null(consumer.NativeImage);
+            Assert.Contains(producer.Diagnostics, d => d.Code == DiagnosticCode.ProtectionUnsupportedInstruction
+                && d.Message.Contains("non-returning call", StringComparison.Ordinal));
+            Assert.Contains(consumer.Diagnostics, d => d.Code == DiagnosticCode.SemanticPlanMalformed
+                && d.Message.Contains("non-returning owner", StringComparison.Ordinal));
+        }
+
+        void Write(int offset, uint instruction) =>
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(offset), instruction);
+
+        ProtectedImageEmissionResult EmitCaller() => new ProtectedImageProducer().Emit(source, request,
+            new ProtectedImageProducerOptions(UnitId, ProtectedImageProfile.OuterExecveat, ProducerId,
+                ProducerBuild, ConsumerId, Sha256(source), hash));
+    }
+
+    [Theory]
     [InlineData("valid", true)]
     [InlineData("wrong-call-source", false)]
     [InlineData("wrong-continuation-source", false)]
