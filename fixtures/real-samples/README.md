@@ -875,3 +875,30 @@ quality gate succeeded); this confirms `f163cef`. The **14 positives / 20
 rejections** still belong to run #48424666886 at `a424d30`. This docs-only
 commit is the PR head; CI on it confirms documentation only, not a new evidence
 run. Nightly and release remain open.
+
+### Elimination Slice 9 — locked terminal BL replay
+
+Both archive and source SHA-256 values matched the glibc policy for all five
+members. Release CLI replay used the existing `control-flow-flattening` pass
+and exact dynamic symbol indices. Each final BL reaches a PLT stub owned by
+`__stack_chk_fail@GLIBC_2.17` from `libc.so.6`.
+
+| Project | Selector | BL offset | Local outcome |
+|---|---|---|---|
+| gawk | `dynsym:316` error | +0xcc | Native candidate rehydrated |
+| graphviz | `dynsym:46` main | +0x2e0 | Semantic plan rejected, no artifact |
+| irssi | `dynsym:483` main | +0x554 | Native candidate rehydrated |
+| tig | `dynsym:197` warn | +0xec | Native candidate rehydrated |
+| lua | `dynsym:107` lua_pushfstring@@LUA_5.4 | +0xcc | Native candidate rehydrated |
+
+Graphviz's `dot_builtins` imports `Agdirected` at `0x1ffa0`, `GvExitOnUsage`
+at `0x1ffc8` and `MemTest` at `0x1ffd0` through `R_AARCH64_GLOB_DAT`.
+Each lacks the required non-global version and unique provider binding.
+`IndirectTargetUnresolved` remains open for those object owners.
+
+Native behavior is pending for all four candidates. Current hosted PR totals
+remain **14 validated positives / 20 rejections** at
+[run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
+on `986bec0`. The baseline is
+[run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+on `a424d30`. The local results do not change either observation.

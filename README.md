@@ -882,6 +882,22 @@ support claim still requires a controlled positive fixture, nearest-negative
 fixture, stable diagnostic, layer-specific oracle, contract update, and
 retained real-sample evidence.
 
+### Elimination Slice 9 — terminal direct calls
+
+Local replay produced independently rehydrated AArch64 candidates for
+**gawk, irssi, tig and Lua**. All five reviewed selectors now pass the
+terminal BL check. Graphviz still stops at three unversioned object imports.
+The proof requires a versioned libc symbol, exclusive relocation slot and
+exact PLT instructions. Rehydration checks the source call, retained map and
+fixup, and final branch target. No selector or function extent changed.
+
+Native behavior validation remains open. The current hosted PR result is
+**14 validated positives / 20 rejections** from
+[run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
+at `986bec0`. The baseline is
+[run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`. Neither run covers Slice 9.
+
 ## CI Cache Policy
 
 CI caches NuGet packages from the pinned project lock files, while
