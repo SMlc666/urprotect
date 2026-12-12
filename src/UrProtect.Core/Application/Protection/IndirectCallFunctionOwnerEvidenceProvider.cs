@@ -125,7 +125,13 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             || relocation.IsPlt
             || relocation.Addend < 0
             || slotAddress % sizeof(ulong) != 0
-            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                file,
+                relocation,
+                sizeof(ulong),
+                indexedRelocations.DynamicRelocations,
+                indexedRelocations.DynamicNonPltCount,
+                indexedRelocations.DynamicPltCount)
             || !IsExactWritableFileBackedRange(file, slotAddress, sizeof(ulong))
             || !IsLoaderRelroProtectedRange(file, slotAddress, sizeof(ulong)))
         {

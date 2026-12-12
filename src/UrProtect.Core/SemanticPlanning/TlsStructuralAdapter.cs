@@ -577,17 +577,31 @@ public static class TlsStructuralAdapter
         ulong writeSize)
     {
         ArgumentNullException.ThrowIfNull(file);
-        if (writeSize == 0)
-        {
-            return false;
-        }
+        return ElfParserUtilities.HasExclusiveRelocationWriteRange(file, approved, writeSize);
+    }
 
-        return HasExclusiveRelocationOwnership(
+    /// <summary>
+    /// Verifies one exclusive dynamic writer using a previously bounded
+    /// relocation snapshot. The ordered snapshot preserves RELACOUNT prefix
+    /// validation while avoiding repeated enumeration of ElfFile's tables.
+    /// </summary>
+    internal static bool HasExclusiveRelocationWriteRange(
+        ElfFile file,
+        RelaRelocation approved,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation> boundedDynamicRelocations,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(boundedDynamicRelocations);
+        return ElfParserUtilities.HasExclusiveRelocationWriteRange(
             file,
             approved,
-            new ProtectedAddressRange(approved.Offset, writeSize),
-            Array.Empty<ProtectedAddressRange>(),
-            requireZeroAddend: false);
+            writeSize,
+            boundedDynamicRelocations,
+            dynamicNonPltCount,
+            dynamicPltCount);
     }
 
     /// <summary>
@@ -647,24 +661,8 @@ public static class TlsStructuralAdapter
     internal static bool TryGetRelocationWriteSize(
         ElfFile file,
         RelaRelocation relocation,
-        out ulong writeSize)
-    {
-        ArgumentNullException.ThrowIfNull(file);
-        writeSize = 0;
-        if (relocation.Kind == Aarch64RelocationKind.None)
-        {
-            return true;
-        }
-
-        writeSize = relocation.Type switch
-        {
-            ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
-            ElfConstants.RArm64Copy when relocation.SymbolIndex < (uint)file.DynamicSymbols.Count =>
-                file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Size,
-            _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
-        };
-        return writeSize != 0 && writeSize <= ulong.MaxValue - relocation.Offset;
-    }
+        out ulong writeSize) =>
+        ElfParserUtilities.TryGetRelocationWriteSize(file, relocation, out writeSize);
 
     /// <summary>
     /// Verifies that the approved zero-addend <c>R_AARCH64_TLSDESC</c> 16-byte

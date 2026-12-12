@@ -1,6 +1,5 @@
 using System.Security.Cryptography;
 using UrProtect.Core.Diagnostics;
-using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Aarch64Semantics;
@@ -2187,7 +2186,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || gotAddress % sizeof(ulong) != 0
             || relocation.SymbolIndex == 0
             || relocation.SymbolIndex >= (uint)file.DynamicSymbols.Count
-            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
+            || !ElfParserUtilities.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
             || pageAddress is not { } page
             || (page & 0xFFFUL) != 0
             || gotAddress < page

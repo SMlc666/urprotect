@@ -16,11 +16,13 @@ internal sealed class BoundedRelocationOffsetIndex
     private readonly Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity;
     private readonly Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset;
     private readonly HashSet<ulong> ambiguousOffsets;
+    private readonly IReadOnlyList<RelaRelocation> dynamicRelocations;
 
     private BoundedRelocationOffsetIndex(
         Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity,
         Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset,
         HashSet<ulong> ambiguousOffsets,
+        IReadOnlyList<RelaRelocation> dynamicRelocations,
         int rowsExamined,
         ulong dynamicNonPltCount,
         ulong dynamicPltCount)
@@ -28,6 +30,7 @@ internal sealed class BoundedRelocationOffsetIndex
         this.rowsByIdentity = rowsByIdentity;
         this.uniqueIdentityByOffset = uniqueIdentityByOffset;
         this.ambiguousOffsets = ambiguousOffsets;
+        this.dynamicRelocations = dynamicRelocations;
         RowsExamined = rowsExamined;
         DynamicNonPltCount = dynamicNonPltCount;
         DynamicPltCount = dynamicPltCount;
@@ -40,6 +43,13 @@ internal sealed class BoundedRelocationOffsetIndex
     internal ulong DynamicPltCount { get; }
 
     internal IEnumerable<IndexedRelocation> Rows => rowsByIdentity.Values;
+
+    /// <summary>
+    /// Ordered dynamic RELA snapshot captured during the bounded index pass.
+    /// This preserves DT_RELACOUNT prefix order without re-enumerating the
+    /// caller's relocation table for repeated ownership proofs.
+    /// </summary>
+    internal IReadOnlyList<RelaRelocation> DynamicRelocations => dynamicRelocations;
 
     internal static bool TryCreate(
         IEnumerable<RelaRelocation> dynamicRelocations,
@@ -64,11 +74,13 @@ internal sealed class BoundedRelocationOffsetIndex
         var rowsByIdentity = new Dictionary<RelocationIdentity, IndexedRelocation>();
         var uniqueIdentityByOffset = new Dictionary<ulong, RelocationIdentity>();
         var ambiguousOffsets = new HashSet<ulong>();
+        var dynamicRows = new List<RelaRelocation>();
         var rowsExamined = 0;
         var dynamicNonPltCount = 0UL;
         var dynamicPltCount = 0UL;
         foreach (var relocation in dynamicRelocations)
         {
+            dynamicRows.Add(relocation);
             if (relocation.IsPlt)
             {
                 dynamicPltCount++;
@@ -96,6 +108,7 @@ internal sealed class BoundedRelocationOffsetIndex
             rowsByIdentity,
             uniqueIdentityByOffset,
             ambiguousOffsets,
+            dynamicRows.ToArray(),
             rowsExamined,
             dynamicNonPltCount,
             dynamicPltCount);

@@ -509,7 +509,8 @@ internal static class ElfParserUtilities
     internal static bool HasUnsupportedDynamicRelocationMetadata(
         ElfFile file,
         ulong? actualDynamicNonPltCount = null,
-        ulong? actualDynamicPltCount = null)
+        ulong? actualDynamicPltCount = null,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         var dynamicHeaderCount = file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtDynamic);
@@ -542,13 +543,178 @@ internal static class ElfParserUtilities
             }
         }
 
-        return !TryValidateDynamicRelaTables(file, actualDynamicNonPltCount, actualDynamicPltCount);
+        return !TryValidateDynamicRelaTables(
+            file,
+            actualDynamicNonPltCount,
+            actualDynamicPltCount,
+            knownDynamicRelocations);
     }
+
+    /// <summary>
+    /// Proves that one dynamic RELA row is the only loader writer overlapping
+    /// its complete width, with RELR, packed metadata, and the loader-written
+    /// PLTGOT header checked as competing writers. A bounded caller may supply
+    /// its ordered snapshot and row counts to avoid re-enumerating source lists.
+    /// </summary>
+    internal static bool HasExclusiveRelocationWriteRange(
+        ElfFile file,
+        RelaRelocation approved,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (writeSize == 0 || writeSize > ulong.MaxValue - approved.Offset)
+        {
+            return false;
+        }
+
+        var pltGotEntries = file.DynamicEntries
+            .Where(entry => entry.Tag == ElfConstants.DtPltGot)
+            .ToArray();
+        if (pltGotEntries.Length > 1)
+        {
+            return false;
+        }
+
+        ulong pltGotAddress = 0;
+        var hasPltGotHeader = pltGotEntries.Length == 1;
+        if (hasPltGotHeader)
+        {
+            pltGotAddress = pltGotEntries[0].Value;
+            if (pltGotAddress % sizeof(ulong) != 0
+                || !IsWritableFileBackedRange(file, pltGotAddress, 3 * sizeof(ulong))
+                || RangesOverlap(approved.Offset, writeSize, pltGotAddress, 3 * sizeof(ulong)))
+            {
+                return false;
+            }
+        }
+
+        if (HasUnsupportedDynamicRelocationMetadata(
+                file,
+                actualDynamicNonPltCount,
+                actualDynamicPltCount,
+                knownDynamicRelocations)
+            || !TryGetRelrRelocationSlots(file, out var relativeSlots)
+            || relativeSlots.Any(address =>
+                RangesOverlap(address, sizeof(ulong), approved.Offset, writeSize)
+                || (hasPltGotHeader
+                    && RangesOverlap(address, sizeof(ulong), pltGotAddress, 3 * sizeof(ulong)))))
+        {
+            return false;
+        }
+
+        var writers = 0;
+        foreach (var relocation in knownDynamicRelocations ?? file.RelaRelocations)
+        {
+            if (relocation.Kind == Aarch64RelocationKind.None)
+            {
+                continue;
+            }
+
+            if (!TryGetRelocationWriteSize(file, relocation, out var candidateSize))
+            {
+                return false;
+            }
+
+            if (hasPltGotHeader
+                && RangesOverlap(relocation.Offset, candidateSize, pltGotAddress, 3 * sizeof(ulong)))
+            {
+                return false;
+            }
+
+            if (!RangesOverlap(relocation.Offset, candidateSize, approved.Offset, writeSize))
+            {
+                continue;
+            }
+
+            if (relocation != approved
+                || candidateSize != writeSize
+                || ++writers > 1)
+            {
+                return false;
+            }
+        }
+
+        return writers == 1;
+    }
+
+    /// <summary>Returns the bounded loader-effective width of one AArch64 RELA write.</summary>
+    internal static bool TryGetRelocationWriteSize(
+        ElfFile file,
+        RelaRelocation relocation,
+        out ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        writeSize = 0;
+        if (relocation.Kind == Aarch64RelocationKind.None)
+        {
+            return true;
+        }
+
+        if (relocation.Type == ElfConstants.RArm64TlsDesc)
+        {
+            writeSize = 2UL * sizeof(ulong);
+        }
+        else if (relocation.Type == ElfConstants.RArm64Copy
+            && relocation.SymbolIndex < (uint)file.DynamicSymbols.Count)
+        {
+            writeSize = file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Size;
+        }
+        else
+        {
+            writeSize = relocation.Kind switch
+            {
+                Aarch64RelocationKind.Absolute64
+                    or Aarch64RelocationKind.Prel64
+                    or Aarch64RelocationKind.Relative
+                    or Aarch64RelocationKind.GlobalData
+                    or Aarch64RelocationKind.JumpSlot
+                    or Aarch64RelocationKind.ThreadLocal
+                    or Aarch64RelocationKind.IRelative => sizeof(ulong),
+                Aarch64RelocationKind.Absolute32
+                    or Aarch64RelocationKind.Prel32
+                    or Aarch64RelocationKind.Call26
+                    or Aarch64RelocationKind.Jump26
+                    or Aarch64RelocationKind.ConditionalBranch19
+                    or Aarch64RelocationKind.TestBranch14
+                    or Aarch64RelocationKind.AdrPrelLo21
+                    or Aarch64RelocationKind.AdrPrelPgHi21
+                    or Aarch64RelocationKind.Literal19
+                    or Aarch64RelocationKind.AddAbsLo12
+                    or Aarch64RelocationKind.LoadStore => sizeof(uint),
+                _ => 0,
+            };
+        }
+
+        return writeSize != 0 && writeSize <= ulong.MaxValue - relocation.Offset;
+    }
+
+    private static bool IsWritableFileBackedRange(ElfFile file, ulong address, ulong size)
+    {
+        if (size == 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var fileOffset))
+        {
+            return false;
+        }
+
+        return file.LoadMap.Segments.Count(segment =>
+            segment.ContainsVirtualAddress(address, size)
+            && segment.ContainsFileOffset(fileOffset.Value, size)
+            && (segment.Flags & ElfConstants.PfW) != 0) == 1;
+    }
+
+    private static bool RangesOverlap(ulong leftStart, ulong leftSize, ulong rightStart, ulong rightSize) =>
+        leftSize > ulong.MaxValue - leftStart
+        || rightSize > ulong.MaxValue - rightStart
+        || leftStart < rightStart + rightSize && rightStart < leftStart + leftSize;
 
     internal static bool TryValidateDynamicRelaTables(
         ElfFile file,
         ulong? actualDynamicNonPltCount = null,
-        ulong? actualDynamicPltCount = null)
+        ulong? actualDynamicPltCount = null,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         if (!TryReadDynamicRelocationTableMetadata(file.DynamicEntries, RelaTableSpec, out var rela)
@@ -575,7 +741,7 @@ internal static class ElfParserUtilities
         {
             actualNonPlt = 0UL;
             actualPlt = 0UL;
-            foreach (var relocation in file.RelaRelocations)
+            foreach (var relocation in knownDynamicRelocations ?? file.RelaRelocations)
             {
                 if (relocation.IsPlt)
                 {
@@ -616,7 +782,7 @@ internal static class ElfParserUtilities
             // consulting r_info. The ownership scan may treat those rows as
             // ordinary RELATIVE writers only after proving each type.
             ulong prefixIndex = 0;
-            foreach (var relocation in file.RelaRelocations)
+            foreach (var relocation in knownDynamicRelocations ?? file.RelaRelocations)
             {
                 if (relocation.IsPlt || prefixIndex >= relativeCount)
                 {

@@ -83,6 +83,9 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var relocation = Assert.Single(file.RelaRelocations);
         var dynamicRelocations = new CountingReadOnlyList<RelaRelocation>(file.RelaRelocations);
         var sectionRelocations = new CountingReadOnlyList<ElfSectionRelocation>(file.SectionRelocations);
+        var dynamicEntries = file.DynamicEntries.ToList();
+        Assert.True(dynamicEntries.Count > 0 && dynamicEntries[^1].IsTerminator);
+        dynamicEntries.Insert(dynamicEntries.Count - 1, new DynamicEntry(ElfConstants.DtRelaCount, 1));
         var instrumented = new ElfFile(
             file.Bytes,
             file.Header,
@@ -92,7 +95,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             file.Notes,
             file.DynamicMetadata,
             file.SymbolVersions,
-            file.DynamicEntries,
+            dynamicEntries,
             dynamicRelocations,
             sectionRelocations,
             file.RelrWords,
