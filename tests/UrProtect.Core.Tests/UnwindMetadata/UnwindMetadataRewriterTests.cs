@@ -14,11 +14,14 @@ public sealed class UnwindMetadataRewriterTests
     [InlineData("zero-operand", false)]
     [InlineData("interior-nop", false)]
     [InlineData("too-wide", false)]
+    [InlineData("outside-output", false)]
+    [InlineData("output-end", false)]
+    [InlineData("outside-source", false)]
     public void CompactCfiAdvanceCanSpendOnlyDecodedTrailingPadding(string mutation, bool valid)
     {
         var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
         var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
-        cfi[0] = 0x5c;
+        cfi[0] = mutation == "outside-source" ? (byte)0x64 : (byte)0x5c;
         cfi[1] = mutation switch
         {
             "zero-operand" => 0x81, // DW_CFA_offset r1, 0 (operand is not padding)
@@ -28,9 +31,19 @@ public sealed class UnwindMetadataRewriterTests
         cfi[2] = mutation == "interior-nop" ? (byte)0xc1 : (byte)0;
         var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
         var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
-        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 512);
-        var word = new SemanticSourceRange(new FileOffset(0x41c), new VirtualAddress(0x141c), 4);
-        var delta = mutation == "too-wide" ? 256UL : 96UL;
+        var outputSize = mutation is "outside-output" or "output-end" ? 64UL : 512UL;
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), outputSize);
+        var wordOffset = mutation == "outside-source" ? 0x24UL : 0x1cUL;
+        var word = new SemanticSourceRange(
+            new FileOffset(0x400 + wordOffset),
+            new VirtualAddress(0x1400 + wordOffset),
+            4);
+        var delta = mutation switch
+        {
+            "too-wide" => 256UL,
+            "output-end" => 64UL,
+            _ => 96UL,
+        };
         var mapped = new SemanticSourceRange(new FileOffset(0x500 + delta), new VirtualAddress(0x1800 + delta), 4);
         var map = Assert.IsType<AddressMap>(AddressMap.Create(new[]
         {
@@ -56,6 +69,113 @@ public sealed class UnwindMetadataRewriterTests
         var instructions = Assert.Single(reparsed.Model!.Fdes).Instructions;
         Assert.Equal(96UL, instructions[0].Operand);
         Assert.Equal(CoreUnwind.UnwindInstructionKind.Restore, instructions[1].Kind);
+    }
+
+    [Theory]
+    [InlineData(16UL, true)]
+    [InlineData(80UL, false)]
+    public void MultipleCompactCfiWideningsExhaustTrailingPadding(ulong secondDelta, bool valid)
+    {
+        var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
+        var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
+        cfi[0] = 0x44; // DW_CFA_advance_loc 4 -> 0x1404
+        cfi[1] = 0x44; // DW_CFA_advance_loc 4 -> 0x1408
+        cfi[2] = 0x00; // sole trailing DW_CFA_nop
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
+        var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 512);
+        var first = new SemanticSourceRange(new FileOffset(0x404), new VirtualAddress(0x1404), 4);
+        var firstMapped = new SemanticSourceRange(new FileOffset(0x500 + 80), new VirtualAddress(0x1800 + 80), 4);
+        var second = new SemanticSourceRange(new FileOffset(0x408), new VirtualAddress(0x1408), 4);
+        var secondMapped = new SemanticSourceRange(
+            new FileOffset(0x500 + 80 + secondDelta),
+            new VirtualAddress(0x1800 + 80 + secondDelta),
+            4);
+        var map = Assert.IsType<AddressMap>(AddressMap.Create(new[]
+        {
+            new AddressMapEntry(SemanticEntityId.Function("owner"), source, output),
+            new AddressMapEntry(SemanticEntityId.Instruction(first.VirtualAddress), first, firstMapped),
+            new AddressMapEntry(SemanticEntityId.Instruction(second.VirtualAddress), second, secondMapped),
+        }).Map);
+
+        var result = CoreUnwind.UnwindMetadataRewriter.Rewrite(file, map);
+
+        Assert.Equal(valid, result.IsSuccess);
+        if (!valid)
+        {
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.UnwindAddressMapMissing);
+            Assert.Empty(result.Edits);
+            return;
+        }
+
+        Assert.True(result.EhFrameBytes!.AsSpan(0x25, 3).SequenceEqual(new byte[] { 0x02, 80, 0x50 }));
+        foreach (var edit in result.Edits)
+        {
+            edit.Bytes.CopyTo(bytes, checked((int)edit.Offset.Value));
+        }
+
+        var reparsed = CoreUnwind.UnwindMetadataParser.Parse(ElfParser.Parse(bytes).File!);
+        Assert.True(reparsed.IsSuccess);
+        var instructions = Assert.Single(reparsed.Model!.Fdes).Instructions;
+        Assert.Equal(80UL, instructions[0].Operand);
+        Assert.Equal(16UL, instructions[1].Operand);
+    }
+
+    [Theory]
+    [InlineData(28UL, true)]
+    [InlineData(96UL, false)]
+    public void NonEmptyCfiEffectsCannotSpendTrailingPadding(ulong delta, bool valid)
+    {
+        var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
+        var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
+        cfi[0] = 0x5c; // DW_CFA_advance_loc 28 -> 0x141c
+        cfi[1] = 0xc1; // DW_CFA_restore r1
+        cfi[2] = 0x00; // trailing DW_CFA_nop
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
+        var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 512);
+        var word = new SemanticSourceRange(new FileOffset(0x41c), new VirtualAddress(0x141c), 4);
+        var mapped = new SemanticSourceRange(new FileOffset(0x500 + delta), new VirtualAddress(0x1800 + delta), 4);
+        var map = Assert.IsType<AddressMap>(AddressMap.Create(new[]
+        {
+            new AddressMapEntry(SemanticEntityId.Function("owner"), source, output),
+            new AddressMapEntry(SemanticEntityId.Instruction(word.VirtualAddress), word, mapped),
+        }).Map);
+        var effect = new SemanticCfiEffectExtension(SemanticEntityId.Instruction(word.VirtualAddress), word, "nop");
+
+        var result = CoreUnwind.UnwindMetadataRewriter.Rewrite(file, map, new[] { effect });
+
+        Assert.Equal(valid, result.IsSuccess);
+        if (!valid)
+        {
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.UnwindAddressMapMissing);
+            Assert.Empty(result.Edits);
+            return;
+        }
+
+        Assert.True(result.EhFrameBytes!.AsSpan(0x25, 3).SequenceEqual(new byte[] { 0x5c, 0x00, 0x00 }));
+    }
+
+    [Fact]
+    public void ExactEndCfiTransitionStillMapsToOutputEnd()
+    {
+        var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
+        var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
+        cfi[0] = 0x60; // DW_CFA_advance_loc 32 -> 0x1420 (exact source end)
+        cfi[1] = 0x00;
+        cfi[2] = 0x00;
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
+        var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 96);
+        var map = Assert.IsType<AddressMap>(AddressMap.Create(new[]
+        {
+            new AddressMapEntry(SemanticEntityId.Function("owner"), source, output),
+        }).Map);
+
+        var result = CoreUnwind.UnwindMetadataRewriter.Rewrite(file, map);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.True(result.EhFrameBytes!.AsSpan(0x25, 3).SequenceEqual(new byte[] { 0x02, 96, 0x00 }));
     }
 
     [Theory]

@@ -543,8 +543,19 @@ public static class UnwindMetadataRewriter
 
             if (instruction.Kind == UnwindInstructionKind.AdvanceLocation)
             {
-                var sourceDelta = checked(instruction.Operand * (ulong)transform.CodeAlignmentFactor);
-                var sourceNext = checked(sourceCurrent + sourceDelta);
+                if (transform.CodeAlignmentFactor <= 0
+                    || (instruction.Operand != 0
+                        && (ulong)transform.CodeAlignmentFactor > ulong.MaxValue / instruction.Operand)
+                    || instruction.Operand * (ulong)transform.CodeAlignmentFactor > ulong.MaxValue - sourceCurrent)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.UnwindAddressMapMissing,
+                        "A CFI location transition has no representable output address mapping.",
+                        instruction.FileOffset);
+                    return null;
+                }
+
+                var sourceNext = sourceCurrent + (instruction.Operand * (ulong)transform.CodeAlignmentFactor);
                 if (!TryMapCfiLocation(transform, sourceNext, out var outputNext)
                     || outputNext < outputCurrent
                     || !TryEncodeAdvanceLocation(
@@ -598,23 +609,35 @@ public static class UnwindMetadataRewriter
         ulong sourceAddress,
         out ulong outputAddress)
     {
-        if (transform.SourceRange.Size <= ulong.MaxValue - transform.SourceRange.VirtualAddress.Value
-            && sourceAddress == transform.SourceRange.VirtualAddress.Value + transform.SourceRange.Size)
+        var source = transform.SourceRange;
+        var output = transform.OutputRange;
+        if (source.Size <= ulong.MaxValue - source.VirtualAddress.Value
+            && sourceAddress == source.VirtualAddress.Value + source.Size)
         {
-            if (transform.OutputRange.Size > ulong.MaxValue - transform.OutputRange.VirtualAddress.Value)
+            if (output.Size > ulong.MaxValue - output.VirtualAddress.Value)
             {
                 outputAddress = default;
                 return false;
             }
 
-            outputAddress = transform.OutputRange.VirtualAddress.Value + transform.OutputRange.Size;
+            outputAddress = output.VirtualAddress.Value + output.Size;
             return true;
         }
 
-        var address = new VirtualAddress(sourceAddress);
         outputAddress = default;
+        if (!ContainsAddress(source, sourceAddress))
+        {
+            return false;
+        }
+
+        var address = new VirtualAddress(sourceAddress);
         if (transform.AddressMap.TryMapSourceAddress(address, out var mapped))
         {
+            if (!ContainsAddress(output, mapped.Value))
+            {
+                return false;
+            }
+
             outputAddress = mapped.Value;
             return true;
         }
@@ -622,10 +645,7 @@ public static class UnwindMetadataRewriter
         // A terminal BL can form an entire four-byte block. The general map
         // correctly reports two owners. CFI needs one location, so require
         // exact agreement in both address domains at the final FDE word.
-        var source = transform.SourceRange;
-        var output = transform.OutputRange;
         if (source.Size < sizeof(uint) || output.Size < sizeof(uint)
-            || sourceAddress < source.VirtualAddress.Value
             || sourceAddress - source.VirtualAddress.Value != source.Size - sizeof(uint)
             || !transform.AddressMap.TryGet(SemanticEntityId.Instruction(address), out var instruction)
             || instruction.SourceAddress != address || instruction.SourceRange.Size != sizeof(uint)
@@ -656,8 +676,17 @@ public static class UnwindMetadataRewriter
             return false;
         }
 
+        if (!ContainsAddress(output, instruction.OutputAddress.Value))
+        {
+            return false;
+        }
+
         outputAddress = instruction.OutputAddress.Value;
         return true;
+
+        static bool ContainsAddress(SemanticSourceRange range, ulong candidate) =>
+            candidate >= range.VirtualAddress.Value
+            && candidate - range.VirtualAddress.Value < range.Size;
     }
 
     private static bool TryEncodeAdvanceLocation(
