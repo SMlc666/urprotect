@@ -502,6 +502,12 @@ public static class UnwindMetadataRewriter
         var effects = transform.Effects;
         var result = new List<byte>();
         var pending = effects.ToList();
+        // Only decoded trailing DW_CFA_nop instructions are expendable.
+        // CFI effects can own those boundaries, so never move them.
+        var padding = effects.Length == 0
+            ? fde.Instructions.Reverse().TakeWhile(item => item.Kind == UnwindInstructionKind.Nop).Count()
+            : 0;
+        var consumedPadding = 0;
         var sourceCurrent = fde.InitialLocation;
         var outputCurrent = transform.OutputRange.VirtualAddress.Value;
 
@@ -540,11 +546,14 @@ public static class UnwindMetadataRewriter
                 var sourceDelta = checked(instruction.Operand * (ulong)transform.CodeAlignmentFactor);
                 var sourceNext = checked(sourceCurrent + sourceDelta);
                 if (!TryMapCfiLocation(transform, sourceNext, out var outputNext)
+                    || outputNext < outputCurrent
                     || !TryEncodeAdvanceLocation(
                         instruction.RawBytes.Span,
                         outputNext - outputCurrent,
                         transform.CodeAlignmentFactor,
-                        result))
+                        result,
+                        padding,
+                        ref consumedPadding))
                 {
                     diagnostics.Error(
                         DiagnosticCode.UnwindAddressMapMissing,
@@ -580,6 +589,7 @@ public static class UnwindMetadataRewriter
             return null;
         }
 
+        result.RemoveRange(result.Count - consumedPadding, consumedPadding);
         return result.ToArray();
     }
 
@@ -654,7 +664,9 @@ public static class UnwindMetadataRewriter
         ReadOnlySpan<byte> raw,
         ulong byteDelta,
         long codeAlignmentFactor,
-        List<byte> destination)
+        List<byte> destination,
+        int padding,
+        ref int consumedPadding)
     {
         if (codeAlignmentFactor <= 0
             || byteDelta % checked((ulong)codeAlignmentFactor) != 0)
@@ -666,6 +678,16 @@ public static class UnwindMetadataRewriter
         if (raw.Length == 1 && units <= 63)
         {
             destination.Add((byte)(0x40U + units));
+            return true;
+        }
+
+        if (raw.Length == 1 && units <= byte.MaxValue && consumedPadding < padding)
+        {
+            // Widen the compact opcode to DW_CFA_advance_loc1 in place
+            // within the same FDE, retaining every following rule in order.
+            destination.Add(0x02);
+            destination.Add((byte)units);
+            consumedPadding++;
             return true;
         }
 

@@ -10,6 +10,55 @@ namespace UrProtect.Core.Tests.UnwindMetadata;
 public sealed class UnwindMetadataRewriterTests
 {
     [Theory]
+    [InlineData("padding", true)]
+    [InlineData("zero-operand", false)]
+    [InlineData("interior-nop", false)]
+    [InlineData("too-wide", false)]
+    public void CompactCfiAdvanceCanSpendOnlyDecodedTrailingPadding(string mutation, bool valid)
+    {
+        var bytes = UnwindMetadataParserTests.UnwindFixture.GccShapedElf();
+        var cfi = bytes.AsSpan(UnwindMetadataParserTests.UnwindFixture.EhFrameOffset + 0x25, 3);
+        cfi[0] = 0x5c;
+        cfi[1] = mutation switch
+        {
+            "zero-operand" => 0x81, // DW_CFA_offset r1, 0 (operand is not padding)
+            "interior-nop" => 0,
+            _ => 0xc1, // DW_CFA_restore r1
+        };
+        cfi[2] = mutation == "interior-nop" ? (byte)0xc1 : (byte)0;
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(bytes).File);
+        var source = new SemanticSourceRange(new FileOffset(0x400), new VirtualAddress(0x1400), 32);
+        var output = new SemanticSourceRange(new FileOffset(0x500), new VirtualAddress(0x1800), 512);
+        var word = new SemanticSourceRange(new FileOffset(0x41c), new VirtualAddress(0x141c), 4);
+        var delta = mutation == "too-wide" ? 256UL : 96UL;
+        var mapped = new SemanticSourceRange(new FileOffset(0x500 + delta), new VirtualAddress(0x1800 + delta), 4);
+        var map = Assert.IsType<AddressMap>(AddressMap.Create(new[]
+        {
+            new AddressMapEntry(SemanticEntityId.Function("owner"), source, output),
+            new AddressMapEntry(SemanticEntityId.Instruction(word.VirtualAddress), word, mapped),
+        }).Map);
+        var result = CoreUnwind.UnwindMetadataRewriter.Rewrite(file, map);
+        Assert.Equal(valid, result.IsSuccess);
+        if (!valid)
+        {
+            Assert.Empty(result.Edits);
+            return;
+        }
+
+        Assert.True(result.EhFrameBytes!.AsSpan(0x25, 3).SequenceEqual(new byte[] { 0x02, 96, 0xc1 }));
+        foreach (var edit in result.Edits)
+        {
+            edit.Bytes.CopyTo(bytes, checked((int)edit.Offset.Value));
+        }
+
+        var reparsed = CoreUnwind.UnwindMetadataParser.Parse(ElfParser.Parse(bytes).File!);
+        Assert.True(reparsed.IsSuccess);
+        var instructions = Assert.Single(reparsed.Model!.Fdes).Instructions;
+        Assert.Equal(96UL, instructions[0].Operand);
+        Assert.Equal(CoreUnwind.UnwindInstructionKind.Restore, instructions[1].Kind);
+    }
+
+    [Theory]
     [InlineData("agree", true)]
     [InlineData("different-va", false)]
     [InlineData("different-file", false)]
