@@ -50,7 +50,9 @@ public sealed class DirectCallRouteTests
     {
         var words = Decode(0x94000002, Nop, 0xd63f0040, Return);
         var edges = Aarch64IndirectCallProofAnalyzer.BuildSuccessors(words, Index(words), 0, 16);
-        Assert.Equal(new[] { 1, 2 }, edges[0].Select(edge => edge.TargetIndex).Order());
+        Assert.Collection(edges[0].OrderBy(edge => edge.TargetIndex),
+            edge => Assert.Equal(1, edge.TargetIndex),
+            edge => Assert.Equal(2, edge.TargetIndex));
     }
 
     private static Dictionary<ulong, int> Index(Aarch64FunctionInstruction[] words) =>
