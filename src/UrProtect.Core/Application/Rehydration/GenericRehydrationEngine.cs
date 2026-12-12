@@ -590,6 +590,32 @@ public static class GenericRehydrationEngine
                 }
             }
 
+            if (binding.AccessModel == TlsAccessModel.TlsDesc)
+            {
+                if (binding.DescriptorOwner is null || binding.Symbol is null)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSDESC binding has no exact descriptor owner or symbol.",
+                        binding.SourceRange.FileOffset.Value);
+                    valid = false;
+                }
+                else if (!TryValidateTlsDescriptorOwnerAgainstSource(
+                    source,
+                    sourceModule.Value,
+                    binding.Symbol,
+                    binding.Addend,
+                    binding.DescriptorOwner,
+                    diagnostics))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSDESC binding does not match an exclusive source-preserved descriptor and resolver owner.",
+                        binding.DescriptorOwner.DescriptorRange.FileOffset.Value);
+                    valid = false;
+                }
+            }
+
             if (binding.Module != sourceModule.Value)
             {
                 diagnostics.Error(
@@ -1878,12 +1904,12 @@ public static class GenericRehydrationEngine
             return false;
         }
 
-        var descriptor = TlsStructuralAdapter.ProjectDescriptorOwner(source, module.Value, symbol, binding.Addend);
-        if (!descriptor.IsSuccess || descriptor.Value is not { } expected
-            || (expected with { Relocation = owner.Relocation }) != owner
-            || (expected.Relocation with { Target = owner.Relocation.Target }) != owner.Relocation
-            || !owner.Relocation.Target.IsRuntimeResolved
-            || expected.Relocation.Target.RuntimeBinding != owner.Relocation.Target.RuntimeBinding)
+        if (!TryValidateTlsDescriptorOwnerAgainstSource(
+                source,
+                module.Value,
+                symbol,
+                binding.Addend,
+                owner))
         {
             return false;
         }
@@ -1923,7 +1949,28 @@ public static class GenericRehydrationEngine
         }
 
         return Aarch64TlsInstructionSemantics.IsSupportedTlsDescSequence(
-            instructions, binding.RelocationSites, expected);
+            instructions, binding.RelocationSites, owner);
+    }
+
+    private static bool TryValidateTlsDescriptorOwnerAgainstSource(
+        ElfFile source,
+        TlsModuleIdentity module,
+        TlsSymbolIdentity symbol,
+        long addend,
+        TlsDescriptorOwnerBinding owner,
+        DiagnosticBag? diagnostics = null)
+    {
+        var descriptor = TlsStructuralAdapter.ProjectDescriptorOwner(source, module, symbol, addend);
+        diagnostics?.AddRange(descriptor.Diagnostics);
+        return descriptor.IsSuccess
+            && descriptor.Value is { } expected
+            && (expected with { Relocation = owner.Relocation }) == owner
+            && (expected.Relocation with { Target = owner.Relocation.Target }) == owner.Relocation
+            && owner.Relocation.Target.IsRuntimeResolved
+            && string.Equals(
+                expected.Relocation.Target.RuntimeBinding,
+                owner.Relocation.Target.RuntimeBinding,
+                StringComparison.Ordinal);
     }
 
     private static bool TryFindSemanticRangeOwner(

@@ -469,15 +469,11 @@ public static class Aarch64TlsInstructionSemantics
         ArgumentNullException.ThrowIfNull(descriptorOwner);
         if (instructions.Count < 8
             || relocationSites.Count != 4
-            || descriptorOwner.DescriptorRange.Size != 2 * sizeof(ulong)
-            || descriptorOwner.ResolverPltRange.Size != 6 * sizeof(uint)
-            || descriptorOwner.ResolverGotRange.Size != sizeof(ulong)
             || descriptorOwner.Relocation.RelocationType != ElfConstants.RArm64TlsDesc
             || descriptorOwner.Relocation.Kind != Aarch64RelocationKind.ThreadLocal
             || descriptorOwner.Relocation.Addend != 0
             || descriptorOwner.Addend != 0
-            || descriptorOwner.DescriptorRange.VirtualAddress.Value % sizeof(ulong) != 0
-            || descriptorOwner.DescriptorRange.FileOffset.Value % sizeof(ulong) != 0)
+            || !TlsStructuralAdapter.AreTlsDescriptorRangesDisjoint(descriptorOwner))
         {
             return false;
         }

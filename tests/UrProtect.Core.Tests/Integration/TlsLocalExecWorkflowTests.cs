@@ -431,6 +431,225 @@ public sealed class TlsLocalExecWorkflowTests
             (forgeIdentity ? DiagnosticCode.IndirectTargetUnresolved : DiagnosticCode.TlsBindingUnresolved));
     }
 
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("gnu-style-ordinary", true)]
+    [InlineData("descriptor-adjacent-wx", true)]
+    [InlineData("gnu-style-descriptor-overlaps-stub-start", false)]
+    [InlineData("descriptor-overlaps-stub-start", false)]
+    [InlineData("descriptor-overlaps-stub-mid", false)]
+    [InlineData("descriptor-overlaps-stub-tail", false)]
+    [InlineData("descriptor-second-word-overlaps-stub", false)]
+    [InlineData("descriptor-second-word-overlaps-resolver-got", false)]
+    [InlineData("descriptor-overlaps-plt-got", false)]
+    [InlineData("descriptor-second-word-overlaps-plt-got", false)]
+    [InlineData("resolver-got-overlaps-stub", false)]
+    [InlineData("plt-got-overlaps-stub", false)]
+    [InlineData("resolver-got-overlaps-plt-got", false)]
+    [Trait("Category", "TlsDesc")]
+    public void TlsDescResolverCannotOverlapDescriptorOrGotSlots(string mutation, bool accepted)
+    {
+        var (bytes, descriptorAddress, resolverGotAddress, pltGotAddress) = MutateTlsDescOverlapSource(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactTlsDescResolverStub(file, 0x1640UL, resolverGotAddress, pltGotAddress));
+        var module = TlsStructuralAdapter.CreateImageModule(file);
+        Assert.True(module.IsSuccess, string.Join(Environment.NewLine, module.Diagnostics));
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDescAdrPage21);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+
+        var projected = TlsStructuralAdapter.ProjectDescriptorOwner(
+            file,
+            module.Value!,
+            symbol,
+            fact.Relocation.Addend);
+        Assert.Equal(accepted, projected.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(projected.Diagnostics, diagnostic =>
+                diagnostic.Code is DiagnosticCode.TlsMetadataMalformed or DiagnosticCode.TlsBindingUnresolved);
+        }
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tlsdesc_entry") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(planning.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.ProtectionUnsupportedInstruction);
+        }
+
+        var (exactSnapshot, snapshotResult, artifactResult, rehydrationOptions) = BuildTlsDescRehydrationInputs(
+            bytes,
+            file,
+            module.Value!,
+            symbol,
+            descriptorAddress,
+            resolverGotAddress,
+            pltGotAddress);
+        Assert.Equal(accepted, GenericRehydrationEngine.IsValidatedTlsDescCall(
+            file,
+            exactSnapshot,
+            new VirtualAddress(0x160C)));
+
+        if (accepted)
+        {
+            var emission = CreateEmission(
+                bytes,
+                "tls.desc.overlap-control",
+                "tls.desc.overlap-control.producer",
+                new[] { ProtectionPass.ControlFlowFlattening },
+                "tlsdesc_entry");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                emission.Source,
+                emission.Emission.ArtifactBytes!,
+                emission.RehydrationOptions);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.IndirectTargetUnresolved
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+        else if (!snapshotResult.IsSuccess)
+        {
+            Assert.Contains(snapshotResult.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+        else if (artifactResult.IsSuccess && artifactResult.ArtifactBytes is not null)
+        {
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                artifactResult.ArtifactBytes,
+                rehydrationOptions);
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+    }
+
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("gnu-style-ordinary", true)]
+    [InlineData("unrelated-rela", true)]
+    [InlineData("unrelated-relr", true)]
+    [InlineData("stub-rela-start", false)]
+    [InlineData("stub-rela-last-word", false)]
+    [InlineData("gnu-style-stub-rela-last-word", false)]
+    [InlineData("stub-rela-partial-before", false)]
+    [InlineData("stub-rela-partial-end", false)]
+    [InlineData("resolver-got-rela", false)]
+    [InlineData("resolver-got-rela-partial", false)]
+    [InlineData("plt-got-rela", false)]
+    [InlineData("plt-got-rela-partial", false)]
+    [InlineData("descriptor-rela-first-word", false)]
+    [InlineData("descriptor-rela-second-word", false)]
+    [InlineData("descriptor-rela-tls-second-word", false)]
+    [InlineData("descriptor-rela-partial-end", false)]
+    [InlineData("stub-relr-start", false)]
+    [InlineData("stub-relr-tail", false)]
+    [InlineData("resolver-got-relr", false)]
+    [InlineData("plt-got-relr", false)]
+    [InlineData("descriptor-relr-first-word", false)]
+    [InlineData("descriptor-relr-second-word", false)]
+    [InlineData("android-packed", false)]
+    [InlineData("android-relr-stub", false)]
+    [InlineData("android-relr-empty", false)]
+    [InlineData("nonzero-addend", false)]
+    [Trait("Category", "TlsDesc")]
+    public void TlsDescRejectsCompetingWritersAndNonZeroAddend(string mutation, bool accepted)
+    {
+        var bytes = MutateTlsDescWriterSource(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactTlsDescResolverStub(file, 0x1640UL, 0x1020UL, 0x1030UL));
+        var module = TlsStructuralAdapter.CreateImageModule(file);
+        Assert.True(module.IsSuccess, string.Join(Environment.NewLine, module.Diagnostics));
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDescAdrPage21);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+
+        var projected = TlsStructuralAdapter.ProjectDescriptorOwner(
+            file,
+            module.Value!,
+            symbol,
+            fact.Relocation.Addend);
+        Assert.Equal(accepted, projected.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(projected.Diagnostics, diagnostic =>
+                diagnostic.Code is DiagnosticCode.TlsMetadataMalformed or DiagnosticCode.TlsBindingUnresolved);
+        }
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tlsdesc_entry") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(planning.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.ProtectionUnsupportedInstruction);
+        }
+
+        var (exactSnapshot, snapshotResult, artifactResult, rehydrationOptions) = BuildTlsDescRehydrationInputs(
+            bytes,
+            file,
+            module.Value!,
+            symbol,
+            0x1000UL,
+            0x1020UL,
+            0x1030UL);
+        Assert.Equal(accepted, GenericRehydrationEngine.IsValidatedTlsDescCall(
+            file,
+            exactSnapshot,
+            new VirtualAddress(0x160C)));
+
+        if (accepted)
+        {
+            var emission = CreateEmission(
+                bytes,
+                "tls.desc.writer-control",
+                "tls.desc.writer-control.producer",
+                new[] { ProtectionPass.ControlFlowFlattening },
+                "tlsdesc_entry");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                emission.Source,
+                emission.Emission.ArtifactBytes!,
+                emission.RehydrationOptions);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.IndirectTargetUnresolved
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+        else if (!snapshotResult.IsSuccess)
+        {
+            Assert.Contains(snapshotResult.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+        else if (artifactResult.IsSuccess && artifactResult.ArtifactBytes is not null)
+        {
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                artifactResult.ArtifactBytes,
+                rehydrationOptions);
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+    }
+
     [Fact]
     [Trait("Category", "TlsGeneralDynamic")]
     public void SelectedGeneralDynamicFunctionCarriesTypedOwnersThroughSnapshotAndRejectsMissingDtpRelOwner()
@@ -2311,6 +2530,483 @@ public sealed class TlsLocalExecWorkflowTests
                 bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
                 totalSize);
         }
+    }
+
+    private static (byte[] Bytes, ulong DescriptorAddress, ulong ResolverGotAddress, ulong PltGotAddress) MutateTlsDescOverlapSource(
+        string mutation)
+    {
+        var bytes = ElfFixture.TlsDescriptorFunctionPie();
+        // Second PT_LOAD (offset 0x600, vaddr 0x1600, size 0x80) covers both the resolver stub and adjacent addresses.
+        var secondLoadFlagsOffset = ElfFixture.SecondProgramHeaderOffset + ElfProgramHeaderOffsets.Flags;
+        const int dynamicTableOffset = 0x200;
+        const int pltRelocationOffset = 0x318;
+        const int tlsDescGotDynamicValueOffset = dynamicTableOffset + (9 * ElfConstants.DynamicEntrySize64) + 8;
+        const int pltGotDynamicValueOffset = dynamicTableOffset + (10 * ElfConstants.DynamicEntrySize64) + 8;
+
+        var descriptorAddress = 0x1000UL;
+        var resolverGotAddress = 0x1020UL;
+        var pltGotAddress = 0x1030UL;
+        var gnuStyle = false;
+        var useWxLoad = false;
+
+        switch (mutation)
+        {
+            case "ordinary":
+                break;
+            case "gnu-style-ordinary":
+                gnuStyle = true;
+                break;
+            case "descriptor-adjacent-wx":
+                useWxLoad = true;
+                descriptorAddress = 0x1660UL;
+                break;
+            case "gnu-style-descriptor-overlaps-stub-start":
+                gnuStyle = true;
+                useWxLoad = true;
+                descriptorAddress = 0x1640UL;
+                break;
+            case "descriptor-overlaps-stub-start":
+                useWxLoad = true;
+                descriptorAddress = 0x1640UL;
+                break;
+            case "descriptor-overlaps-stub-mid":
+                useWxLoad = true;
+                descriptorAddress = 0x1648UL;
+                break;
+            case "descriptor-overlaps-stub-tail":
+                useWxLoad = true;
+                descriptorAddress = 0x1650UL;
+                break;
+            case "descriptor-second-word-overlaps-stub":
+                useWxLoad = true;
+                descriptorAddress = 0x1638UL;
+                break;
+            case "descriptor-second-word-overlaps-resolver-got":
+                descriptorAddress = 0x1018UL;
+                break;
+            case "descriptor-overlaps-plt-got":
+                descriptorAddress = 0x1030UL;
+                break;
+            case "descriptor-second-word-overlaps-plt-got":
+                descriptorAddress = 0x1028UL;
+                break;
+            case "resolver-got-overlaps-stub":
+                useWxLoad = true;
+                resolverGotAddress = 0x1640UL;
+                break;
+            case "plt-got-overlaps-stub":
+                useWxLoad = true;
+                pltGotAddress = 0x1648UL;
+                break;
+            case "resolver-got-overlaps-plt-got":
+                pltGotAddress = resolverGotAddress;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        if (useWxLoad)
+        {
+            bytes[secondLoadFlagsOffset] |= (byte)ElfConstants.PfW;
+        }
+
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(pltRelocationOffset), descriptorAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(tlsDescGotDynamicValueOffset), resolverGotAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(pltGotDynamicValueOffset), pltGotAddress);
+
+        var descriptorLow12 = checked((uint)(descriptorAddress & 0xFFFUL));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x604), 0xF9400001u | ((descriptorLow12 / 8u) << 10));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x608), 0x91000000u | (descriptorLow12 << 10));
+
+        if (gnuStyle)
+        {
+            WriteGnuStyleTlsDescStub(bytes, resolverGotAddress);
+        }
+        else
+        {
+            var resolverGotLow12 = checked((uint)(resolverGotAddress & 0xFFFUL));
+            var pltGotLow12 = checked((uint)(pltGotAddress & 0xFFFUL));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x64C), 0xF9400042u | ((resolverGotLow12 / 8u) << 10));
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x650), 0x91000063u | (pltGotLow12 << 10));
+        }
+
+        return (bytes, descriptorAddress, resolverGotAddress, pltGotAddress);
+    }
+
+    private static byte[] MutateTlsDescWriterSource(string mutation)
+    {
+        var bytes = ElfFixture.TlsDescriptorFunctionPie();
+        const int dynamicTableOffset = 0x200;
+        const int pltRelocationOffset = 0x318;
+        const int relaTableOffset = 0x1080;
+        const int extraTableOffset = 0x10C0;
+        const int relocatedDynamicOffset = 0x1100;
+        const int dynamicPhdrOffset = ElfFixture.DynamicProgramHeaderOffset;
+
+        switch (mutation)
+        {
+            case "ordinary":
+                return bytes;
+            case "gnu-style-ordinary":
+                WriteGnuStyleTlsDescStub(bytes, 0x1020UL);
+                return bytes;
+            case "unrelated-rela":
+                AddCompetingRela(0x1040, ElfConstants.RArm64Relative);
+                return bytes;
+            case "unrelated-relr":
+                AddRelrSlot(0x1040);
+                return bytes;
+            case "stub-rela-start":
+                AddCompetingRela(0x1640, ElfConstants.RArm64Relative);
+                return bytes;
+            case "stub-rela-last-word":
+                AddCompetingRela(0x1654, ElfConstants.RArm64Abs32);
+                return bytes;
+            case "gnu-style-stub-rela-last-word":
+                WriteGnuStyleTlsDescStub(bytes, 0x1020UL);
+                AddCompetingRela(0x1654, ElfConstants.RArm64Abs32);
+                return bytes;
+            case "stub-rela-partial-before":
+                AddCompetingRela(0x163C, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "stub-rela-partial-end":
+                AddCompetingRela(0x1654, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "resolver-got-rela":
+                AddCompetingRela(0x1020, ElfConstants.RArm64Relative);
+                return bytes;
+            case "resolver-got-rela-partial":
+                AddCompetingRela(0x1024, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "plt-got-rela":
+                AddCompetingRela(0x1030, ElfConstants.RArm64Relative);
+                return bytes;
+            case "plt-got-rela-partial":
+                AddCompetingRela(0x102C, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "descriptor-rela-first-word":
+                AddCompetingRela(0x1000, ElfConstants.RArm64Relative);
+                return bytes;
+            case "descriptor-rela-second-word":
+                AddCompetingRela(0x1008, ElfConstants.RArm64Relative);
+                return bytes;
+            case "descriptor-rela-tls-second-word":
+                AddCompetingRela(0x1008, (1UL << 32) | ElfConstants.RArm64TlsTprel64);
+                return bytes;
+            case "descriptor-rela-partial-end":
+                AddCompetingRela(0x100C, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "stub-relr-start":
+                AddRelrSlot(0x1640);
+                return bytes;
+            case "stub-relr-tail":
+                AddRelrSlot(0x1650);
+                return bytes;
+            case "resolver-got-relr":
+                AddRelrSlot(0x1020);
+                return bytes;
+            case "plt-got-relr":
+                AddRelrSlot(0x1030);
+                return bytes;
+            case "descriptor-relr-first-word":
+                AddRelrSlot(0x1000);
+                return bytes;
+            case "descriptor-relr-second-word":
+                AddRelrSlot(0x1008);
+                return bytes;
+            case "android-packed":
+                AddAndroidPackedRelocations();
+                return bytes;
+            case "android-relr-stub":
+                AddAndroidRelrDynamicEntries(0x1640, sizeof(ulong));
+                return bytes;
+            case "android-relr-empty":
+                AddAndroidRelrDynamicEntries(0x1040, 0);
+                return bytes;
+            case "nonzero-addend":
+                BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(pltRelocationOffset + 16), 8);
+                return bytes;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        void AddCompetingRela(ulong targetOffset, ulong relocationInfo)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(relaTableOffset), targetOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(relaTableOffset + 8), relocationInfo);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(relaTableOffset + 16), 0);
+            AppendDynamicEntries(
+                (ElfConstants.DtRela, relaTableOffset),
+                (ElfConstants.DtRelaSz, ElfConstants.RelaEntrySize64),
+                (ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64));
+        }
+
+        void AddRelrSlot(ulong slotAddress)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(extraTableOffset), slotAddress);
+            AppendDynamicEntries(
+                (ElfConstants.DtRelr, extraTableOffset),
+                (ElfConstants.DtRelrSz, sizeof(ulong)),
+                (ElfConstants.DtRelrEnt, sizeof(ulong)));
+        }
+
+        void AddAndroidPackedRelocations()
+        {
+            "APS2\0\0\0\0"u8.CopyTo(bytes.AsSpan(extraTableOffset));
+            AppendDynamicEntries(
+                (ElfConstants.DtAndroidRel, extraTableOffset),
+                (ElfConstants.DtAndroidRelsz, sizeof(ulong)));
+        }
+
+        void AddAndroidRelrDynamicEntries(ulong slotAddress, ulong tableSize)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(extraTableOffset), slotAddress);
+            AppendDynamicEntries(
+                (ElfConstants.DtAndroidRelr, extraTableOffset),
+                (ElfConstants.DtAndroidRelrsz, tableSize),
+                (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+        }
+
+        void AppendDynamicEntries(params (ulong Tag, ulong Value)[] added)
+        {
+            const int existingCountBeforeNull = 12;
+            bytes.AsSpan(dynamicTableOffset, existingCountBeforeNull * ElfConstants.DynamicEntrySize64)
+                .CopyTo(bytes.AsSpan(relocatedDynamicOffset));
+            for (var index = 0; index < added.Length; index++)
+            {
+                var entryOffset = relocatedDynamicOffset
+                    + ((existingCountBeforeNull + index) * ElfConstants.DynamicEntrySize64);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), added[index].Tag);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + 8), added[index].Value);
+            }
+
+            var nullOffset = relocatedDynamicOffset
+                + ((existingCountBeforeNull + added.Length) * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+
+            var totalSize = checked((ulong)((existingCountBeforeNull + added.Length + 1) * ElfConstants.DynamicEntrySize64));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileSize),
+                totalSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                totalSize);
+        }
+    }
+
+    private static void WriteGnuStyleTlsDescStub(byte[] bytes, ulong resolverGotAddress)
+    {
+        var low12 = checked((uint)(resolverGotAddress & 0xFFFUL));
+        var stubWords = new uint[]
+        {
+            0xA9BF7BF0u, // STP x16, x30, [sp, #-16]!
+            0x90000010u, // ADRP x16, page 0x1000.
+            0xF9400211u | ((low12 / 8u) << 10), // LDR x17, [x16, #lo12(resolverGot)].
+            0x91000210u | (low12 << 10), // ADD x16, x16, #lo12(resolverGot).
+            0xD61F0220u, // BR x17.
+            0xD503201Fu, // NOP.
+        };
+        for (var index = 0; index < stubWords.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                bytes.AsSpan(0x640 + (index * sizeof(uint))),
+                stubWords[index]);
+        }
+    }
+
+    private static (
+        SemanticPlanSnapshot ExactSnapshot,
+        SemanticPlanSnapshotResult SnapshotResult,
+        ProtectedImageCodecResult ArtifactResult,
+        RehydrationOptions Options) BuildTlsDescRehydrationInputs(
+        byte[] bytes,
+        ElfFile file,
+        TlsModuleIdentity module,
+        TlsSymbolIdentity symbol,
+        ulong descriptorAddress,
+        ulong resolverGotAddress,
+        ulong pltGotAddress)
+    {
+        var baselineSetup = CreateEmission(
+            ElfFixture.TlsDescriptorFunctionPie(),
+            "tls.desc.rehydrate-owner",
+            "tls.desc.rehydrate-owner.producer",
+            new[] { ProtectionPass.ControlFlowFlattening },
+            "tlsdesc_entry");
+        var baselineImage = ProtectedImageCodec.Decode(
+            baselineSetup.Emission.ArtifactBytes!,
+            baselineSetup.SourceHash,
+            baselineSetup.RequestHash).Image!;
+        var baselineSnapshot = SemanticPlanSnapshotCodec.Decode(
+            baselineImage.Operations.OfType<ProtectedImageSemanticPlanSnapshot>().Single().CanonicalBytes).Snapshot!;
+        var baselineBinding = baselineSnapshot.Extensions
+            .OfType<SemanticTlsBindingExtension>()
+            .Single()
+            .Binding;
+
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(descriptorAddress),
+            2 * sizeof(ulong),
+            out var descriptorFileOffset));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(0x1640UL),
+            6 * sizeof(uint),
+            out var resolverPltFileOffset));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(resolverGotAddress),
+            sizeof(ulong),
+            out var resolverGotFileOffset));
+
+        var descriptorFact = Assert.Single(file.TlsMetadata.Dynamic.Relocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDesc);
+        var updatedOwner = new TlsDescriptorOwnerBinding(
+            SemanticEntityId.RelocationSite($"tls-descriptor:{descriptorAddress:X}"),
+            new SemanticSourceRange(descriptorFileOffset, new VirtualAddress(descriptorAddress), 2 * sizeof(ulong)),
+            RelocationBinding.FromRelocation(
+                descriptorFact.Relocation,
+                SemanticTarget.RuntimeResolved($"tls-descriptor:{module.Identity}:{symbol.Name}"),
+                symbol.Name),
+            symbol,
+            baselineBinding.Addend,
+            new VirtualAddress(0x1640UL),
+            new VirtualAddress(resolverGotAddress),
+            new VirtualAddress(pltGotAddress),
+            new SemanticSourceRange(resolverPltFileOffset, new VirtualAddress(0x1640UL), 6 * sizeof(uint)),
+            new SemanticSourceRange(resolverGotFileOffset, new VirtualAddress(resolverGotAddress), sizeof(ulong)));
+
+        var sourceStaticRelocations = file.TlsMetadata.StaticRelocations
+            .Select(item => item.Relocation)
+            .ToArray();
+        var decoder = new AsmStoneAdapter();
+        var projectedByAddress = new Dictionary<ulong, SemanticInstruction>();
+        for (var index = 0; index < 8; index++)
+        {
+            var address = 0x1600UL + ((ulong)index * sizeof(uint));
+            var offset = 0x600UL + ((ulong)index * sizeof(uint));
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(checked((int)offset), sizeof(uint)));
+            var projected = Aarch64SemanticInstructionProjector.Project(
+                new Aarch64FunctionInstruction(offset, address, word, decoder.Decode(word, address)),
+                sourceStaticRelocations);
+            Assert.True(projected.IsSuccess && projected.Instruction is not null, string.Join(Environment.NewLine, projected.Diagnostics));
+            projectedByAddress[address] = projected.Instruction!;
+        }
+
+        var updatedInstructions = baselineSnapshot.Instructions
+            .Select(instruction => projectedByAddress.TryGetValue(instruction.SourceVirtualAddress.Value, out var replacement)
+                ? replacement
+                : instruction)
+            .ToArray();
+        var updatedRecords = baselineBinding.InstructionSequence.Instructions
+            .Select(record => record with
+            {
+                Encoding = projectedByAddress.TryGetValue(record.SourceRange.VirtualAddress.Value, out var replacement)
+                    ? replacement.Encoding
+                    : record.Encoding,
+            })
+            .ToArray();
+        var symbolTarget = SemanticTarget.RuntimeResolved($"tls-symbol:{module.Identity}:{symbol.Name}");
+        var updatedSites = baselineBinding.RelocationSites
+            .Select(site => new TlsRelocationSite(
+                site.Family,
+                site.SourceRange,
+                site.Binding with { Target = symbolTarget },
+                site.PairOrdinal,
+                site.IsGotOrDescriptorOwned))
+            .ToArray();
+        var updatedBinding = new TlsBinding(
+            baselineBinding.AccessModel,
+            baselineBinding.RelocationFamily,
+            baselineBinding.SourceIdentity,
+            baselineBinding.SourceRange,
+            baselineBinding.InstructionSequence with { Instructions = updatedRecords },
+            module,
+            symbol,
+            baselineBinding.Addend,
+            updatedSites,
+            baselineBinding.AccessSize,
+            baselineBinding.AddressExpression with { Module = module },
+            baselineBinding.ProfileRequirements,
+            baselineBinding.RuntimeRequirements,
+            descriptorOwner: updatedOwner);
+        var updatedFixups = baselineSnapshot.Plan.Fixups
+            .Select(fixup => fixup.Relocation is null
+                ? fixup
+                : SemanticFixup.FromRelocation(
+                    fixup.SourceAddress,
+                    fixup.SourceFileOffset,
+                    projectedByAddress.TryGetValue(fixup.SourceAddress.Value, out var replacement)
+                        ? replacement.Encoding
+                        : fixup.OriginalEncoding,
+                    fixup.Relocation with { Target = symbolTarget },
+                    fixup.SourceRange))
+            .ToArray();
+        var updatedExtensions = baselineSnapshot.Extensions
+            .Select(extension => extension is SemanticTlsBindingExtension
+                ? new SemanticTlsBindingExtension(updatedBinding)
+                : extension)
+            .ToArray();
+        var updatedPlan = new SemanticRewritePlan(
+            baselineSnapshot.AddressMap,
+            updatedInstructions,
+            updatedFixups,
+            updatedExtensions,
+            baselineSnapshot.Diagnostics);
+        var exactSnapshot = new SemanticPlanSnapshot(
+            updatedPlan,
+            baselineSnapshot.Fixups,
+            Array.Empty<byte>(),
+            new string('0', 64));
+
+        var snapshotResult = SemanticPlanSnapshotCodec.Create(updatedPlan);
+        var mutatedHash = Sha256(bytes);
+        ProtectedImageCodecResult artifactResult;
+        if (snapshotResult.IsSuccess && snapshotResult.Snapshot is not null)
+        {
+            var updatedOperations = baselineImage.Operations
+                .Select(operation =>
+                {
+                    if (operation is ProtectedImageSemanticPlanSnapshot)
+                    {
+                        return (ProtectedImageOperation)new ProtectedImageSemanticPlanSnapshot(snapshotResult.Snapshot);
+                    }
+
+                    if (operation is ProtectedImageEmitRegion region)
+                    {
+                        var codeBytes = region.CodeBytes.ToArray();
+                        // ControlFlowFlattening emits the two entry words first (8 bytes), followed by block 0 (0x1600..0x160C).
+                        bytes.AsSpan(0x604, 2 * sizeof(uint)).CopyTo(codeBytes.AsSpan(8 + sizeof(uint)));
+                        return region with { CodeBytes = codeBytes };
+                    }
+
+                    return operation;
+                })
+                .ToArray();
+            artifactResult = ProtectedImageCodec.Encode(baselineImage with
+            {
+                SourceSha256 = mutatedHash,
+                Operations = updatedOperations,
+            });
+        }
+        else
+        {
+            artifactResult = ProtectedImageCodec.Encode(baselineImage with { SourceSha256 = mutatedHash });
+        }
+
+        return (
+            exactSnapshot,
+            snapshotResult,
+            artifactResult,
+            baselineSetup.RehydrationOptions with { ExpectedSourceSha256 = mutatedHash });
     }
 
     private static (byte[] Source, FunctionProtectionOptions Request, ProtectedImageEmissionResult Emission, string SourceHash, string RequestHash, RehydrationOptions RehydrationOptions) CreateEmission(
