@@ -2,6 +2,8 @@ using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text.Json;
 using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.Application.Protection;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Cli.Commands;
 using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.StructuralElf;
@@ -487,6 +489,7 @@ public sealed class CliApplicationTests
 
         var parsed = ElfParser.Parse(input);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Equal(accepted, ProvesStackFailure(parsed.File!));
         var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
             function.IsDynamic && function.Name == "selected_unknown");
         var result = RunProtect(input, selected);
@@ -497,6 +500,29 @@ public sealed class CliApplicationTests
             Assert.Contains("ProtectionUnsupportedInstruction", result.Stdout, StringComparison.Ordinal);
         }
     }
+
+    [Theory]
+    [InlineData(0x5a0u, false)]
+    [InlineData(0x5a8u, false)]
+    [InlineData(0x5b0u, true)]
+    public void TerminalImportCannotOverwriteItsOwnStub(uint slot, bool accepted)
+    {
+        var bytes = StackFailureFixture();
+        bytes[0x44] |= 2; // First PT_LOAD now permits both the slot write and stub execution.
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(0x518), slot);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x5a0), 0x90000010); // ADRP X16, page 0
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x5a4), 0xf9400211 | ((slot / 8) << 10));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x5a8), 0x91000210 | (slot << 10));
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactAarch64PltStub(file, 0x5a0, slot));
+        Assert.Equal(accepted, ProvesStackFailure(file));
+    }
+
+    private static bool ProvesStackFailure(ElfFile file) =>
+        new NonReturningCallEvidenceProvider(file, new AsmStoneAdapter(), new UnwindFdeOwnerEvidenceProvider(file))
+            .TryResolveCall(0x6a0, 0x5a0, out _);
 
     internal static byte[] StackFailureFixture()
     {

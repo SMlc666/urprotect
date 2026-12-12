@@ -332,7 +332,7 @@ internal sealed class NonReturningCallEvidenceProvider
             .ToArray();
         // Count competing writers even when their symbol or addend is not approved.
         if (owners.Length != 1
-            || !HasExclusiveImportBinding(targetAddress, owners[0].Relocation.Offset))
+            || !HasExclusiveImportBinding(targetAddress, owners[0].Relocation))
         {
             return false;
         }
@@ -342,11 +342,13 @@ internal sealed class NonReturningCallEvidenceProvider
         return true;
     }
 
-    private bool HasExclusiveImportBinding(ulong stub, ulong slot)
+    private bool HasExclusiveImportBinding(ulong stub, RelaRelocation approved)
     {
-        if (slot % sizeof(ulong) != 0 || file.AndroidPackedRelocations.Count != 0
+        var slot = approved.Offset;
+        if (slot % sizeof(ulong) != 0 || OverlapsStub(slot, sizeof(ulong))
+            || file.AndroidPackedRelocations.Count != 0
             || !HostContextClosedEntryInventory.TryGetRelrRelocationSlots(file, out var relativeSlots)
-            || relativeSlots.Any(address => OverlapsBinding(address, sizeof(ulong))))
+            || relativeSlots.Any(address => OverlapsStub(address, sizeof(ulong)) || OverlapsSlot(address, sizeof(ulong))))
         {
             return false;
         }
@@ -371,7 +373,8 @@ internal sealed class NonReturningCallEvidenceProvider
                 return false;
             }
 
-            if (OverlapsBinding(relocation.Offset, size) && ++writers > 1)
+            if (OverlapsStub(relocation.Offset, size)
+                || (OverlapsSlot(relocation.Offset, size) && (relocation != approved || ++writers > 1)))
             {
                 return false;
             }
@@ -379,9 +382,11 @@ internal sealed class NonReturningCallEvidenceProvider
 
         return writers == 1;
 
-        bool OverlapsBinding(ulong address, ulong size) =>
-            (address < slot ? slot - address < size : address - slot < sizeof(ulong))
-            || (address < stub ? stub - address < size : address - stub < 4 * sizeof(uint));
+        bool OverlapsSlot(ulong address, ulong size) =>
+            address < slot ? slot - address < size : address - slot < sizeof(ulong);
+
+        bool OverlapsStub(ulong address, ulong size) =>
+            address < stub ? stub - address < size : address - stub < 4 * sizeof(uint);
     }
 
     private bool TryGetApprovedImport(
