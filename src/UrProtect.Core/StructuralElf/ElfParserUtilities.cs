@@ -71,6 +71,11 @@ internal static class ElfParserUtilities
         ulong tag,
         out ulong value)
     {
+        if (IsDynamicSymbolMetadataTag(tag))
+        {
+            return TryGetUniqueDynamicValue(entries, tag, out value);
+        }
+
         for (var index = 0; index < entries.Count; index++)
         {
             var entry = entries[index];
@@ -84,6 +89,94 @@ internal static class ElfParserUtilities
         value = default;
         return false;
     }
+
+    internal static bool TryGetUniqueDynamicValue(
+        IReadOnlyList<DynamicEntry> entries,
+        ulong tag,
+        out ulong value)
+    {
+        value = default;
+        var found = false;
+        foreach (var entry in entries)
+        {
+            if (entry.Tag != tag)
+            {
+                continue;
+            }
+
+            if (found)
+            {
+                value = default;
+                return false;
+            }
+
+            value = entry.Value;
+            found = true;
+        }
+
+        return found;
+    }
+
+    internal static bool TryValidateUniqueDynamicSymbolMetadataTags(
+        IReadOnlyList<DynamicEntry> entries,
+        DiagnosticBag diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        var valid = true;
+        foreach (var tag in DynamicSymbolMetadataTags)
+        {
+            var matches = 0;
+            foreach (var entry in entries)
+            {
+                if (entry.Tag != tag)
+                {
+                    continue;
+                }
+
+                matches++;
+                if (matches == 2)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.DynamicTableMalformed,
+                        $"Dynamic symbol, string, hash, or version metadata tag 0x{tag:X} is duplicated.",
+                        entry.Value);
+                    valid = false;
+                    break;
+                }
+            }
+        }
+
+        return valid;
+    }
+
+    private static readonly ulong[] DynamicSymbolMetadataTags =
+    [
+        ElfConstants.DtSymTab,
+        ElfConstants.DtSymEnt,
+        ElfConstants.DtStrTab,
+        ElfConstants.DtStrSz,
+        ElfConstants.DtHash,
+        ElfConstants.DtGnuHash,
+        ElfConstants.DtVersym,
+        ElfConstants.DtVerneed,
+        ElfConstants.DtVerneedNum,
+        ElfConstants.DtVerdef,
+        ElfConstants.DtVerdefNum,
+    ];
+
+    private static bool IsDynamicSymbolMetadataTag(ulong tag) =>
+        tag is ElfConstants.DtSymTab
+            or ElfConstants.DtSymEnt
+            or ElfConstants.DtStrTab
+            or ElfConstants.DtStrSz
+            or ElfConstants.DtHash
+            or ElfConstants.DtGnuHash
+            or ElfConstants.DtVersym
+            or ElfConstants.DtVerneed
+            or ElfConstants.DtVerneedNum
+            or ElfConstants.DtVerdef
+            or ElfConstants.DtVerdefNum;
 
     internal static bool TryReadString(
         ReadOnlyMemory<byte> table,

@@ -1196,3 +1196,41 @@ is observed red before the fix and green after it; malformed counts fail in all
 three planning and rehydration paths without publication; the valid relative
 prefix stays accepted; and the five locked local replays and focused checks are
 recorded with their actual status.
+
+#### PR #62 round 6 — dynamic-tag uniqueness, PLTGOT header ownership, hosted record, sibling owners
+
+**Scope:** Resolve findings 1–4 from `elim9-rereview5-agy-out.txt` against
+`816e2bd` on `feat/bl-no-fallthrough`. Keep public APIs, artifact formats,
+historical evidence, and support-promotion boundaries unchanged.
+
+**Implementation and acceptance:**
+
+- [x] Reject duplicate `DT_SYMTAB`, `DT_SYMENT`, `DT_STRTAB`, `DT_STRSZ`,
+      `DT_HASH`, `DT_GNU_HASH`, `DT_VERSYM`, `DT_VERNEED`, `DT_VERNEEDNUM`,
+      `DT_VERDEF`, and `DT_VERDEFNUM` before any first-match table selection;
+      add one regression per tag and verify the duplicate diagnostic before
+      changing parser or proof code. The 11 cases were red before the parser
+      change and pass after it; bounded version-table and GNU-hash parser
+      controls pass as well.
+- [ ] Treat `DT_PLTGOT` as the complete three-word loader-owned header range
+      `[DT_PLTGOT, DT_PLTGOT + 3 * sizeof(ulong))` in PLT-import and TLSDESC
+      ownership, descriptor projection, and retained-owner disjointness.
+      Regressions cover GOT[1]/GOT[2] aliases and a competing writer at GOT[2].
+- [ ] Update `README.md` and `fixtures/real-samples/README.md` with the hosted
+      PR-tier record attributed to run `#48981502183`, full head SHA
+      `816e2bdccc2279421026656c22cf99ec9ef52089`, PR #62, and branch
+      `feat/bl-no-fallthrough`; preserve the `6dc68f7`, `986bec0`, and
+      `a424d30` historical records and keep hosted observations separate from
+      local replays and support claims.
+- [ ] Route `SemanticGlobDatObjectImportOwnerContract` and
+      `SemanticRelativeRelocationOwnerContract` through the same bounded,
+      width-aware loader-writer ownership check used by TLS/PLT contracts.
+      Regressions cover a writer beginning before an approved 8-byte slot.
+- [ ] Run the focused parser, PLT/TLSDESC, object-import, and relative-owner
+      suites; then replay all five locked rows (`gawk`, `graphviz`, `irssi`,
+      `tig`, `lua`) against the policy-locked archive/member digests and record
+      actual local outcomes without changing support classifications.
+
+Run `#48981502183` is a hosted observation at the pre-fix `816e2bd` head and
+does not verify this round 6 work. Record the new local verification and
+checkpoint each finding independently after its regression is green.

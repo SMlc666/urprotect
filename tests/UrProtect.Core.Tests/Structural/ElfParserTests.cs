@@ -982,6 +982,67 @@ public sealed class ElfParserTests
         Assert.Equal(32, versions.VersionNeedBytes.Length);
     }
 
+    [Theory]
+    [InlineData(ElfConstants.DtSymTab)]
+    [InlineData(ElfConstants.DtSymEnt)]
+    [InlineData(ElfConstants.DtStrTab)]
+    [InlineData(ElfConstants.DtStrSz)]
+    [InlineData(ElfConstants.DtHash)]
+    [InlineData(ElfConstants.DtGnuHash)]
+    [InlineData(ElfConstants.DtVersym)]
+    [InlineData(ElfConstants.DtVerneed)]
+    [InlineData(ElfConstants.DtVerneedNum)]
+    [InlineData(ElfConstants.DtVerdef)]
+    [InlineData(ElfConstants.DtVerdefNum)]
+    public void RejectsDuplicateDynamicSymbolStringHashAndVersionTags(ulong tag)
+    {
+        var source = tag == ElfConstants.DtGnuHash
+            ? ElfFixture.GnuHashWithUnhashedTrailingDynamicFunctionPie()
+            : VersionedPie();
+        var baseline = ElfParser.Parse(source);
+        Assert.True(baseline.IsSuccess, string.Join(Environment.NewLine, baseline.Diagnostics));
+
+        var file = baseline.File!;
+        var existing = file.DynamicEntries.Where(entry => entry.Tag == tag).ToArray();
+        var addedCount = existing.Length == 0 ? 2 : 1;
+        var bytes = source.ToArray();
+        var dynamicHeader = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)),
+            row => row.header.Type == ElfConstants.PtDynamic);
+        var dynamicFileOffset = checked((int)dynamicHeader.header.Offset);
+        var entriesBeforeTerminator = file.DynamicEntries.Count - 1;
+        var duplicateValue = existing.Length == 0 ? 0x190UL : existing[0].Value;
+        for (var index = 0; index < addedCount; index++)
+        {
+            var entryOffset = dynamicFileOffset
+                + ((entriesBeforeTerminator + index) * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), tag);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + sizeof(ulong)), duplicateValue);
+        }
+
+        var nullOffset = dynamicFileOffset
+            + ((entriesBeforeTerminator + addedCount) * ElfConstants.DynamicEntrySize64);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + sizeof(ulong)), 0);
+        var dynamicHeaderOffset = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)dynamicHeader.index * file.Header.ProgramHeaderEntrySize)));
+        var dynamicSize = checked((ulong)((entriesBeforeTerminator + addedCount + 1)
+            * ElfConstants.DynamicEntrySize64));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(dynamicHeaderOffset + ElfProgramHeaderOffsets.FileSize),
+            dynamicSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(dynamicHeaderOffset + ElfProgramHeaderOffsets.MemorySize),
+            dynamicSize);
+
+        var result = ElfParser.Parse(bytes);
+
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.DynamicTableMalformed
+            && diagnostic.Message.Contains("duplicated", StringComparison.Ordinal));
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.File);
+    }
+
     [Fact]
     public void RejectsUnmappedSymbolVersionTable()
     {

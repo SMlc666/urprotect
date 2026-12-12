@@ -165,6 +165,11 @@ public static class ElfParser
             return new ElfParseResult(null, diagnostics.ToArray());
         }
 
+        if (!TryValidateUniqueDynamicSymbolMetadataTags(dynamicEntries, diagnostics))
+        {
+            return new ElfParseResult(null, diagnostics.ToArray());
+        }
+
         if (limits is not null
             && TryGetForbiddenDynamicTag(
                 dynamicEntries,
