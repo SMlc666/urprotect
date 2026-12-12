@@ -2023,6 +2023,296 @@ public sealed class TlsLocalExecWorkflowTests
         Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
     }
 
+    [Theory]
+    [InlineData(0x1640UL, false)]
+    [InlineData(0x1648UL, false)]
+    [InlineData(0x1650UL, true)]
+    [Trait("Category", "TlsLocalDynamic")]
+    public void LocalDynamicResolverCannotOverwriteItsOwnStub(ulong slot, bool accepted)
+    {
+        var bytes = ElfFixture.TlsLocalDynamicFunctionPie();
+        // Second PT_LOAD (offset 0x600, vaddr 0x1600, size 0x80) now permits both the stub execution and slot write.
+        var secondLoadFlagsOffset = ElfConstants.HeaderSize64
+            + ElfConstants.ProgramHeaderSize64
+            + ElfProgramHeaderOffsets.Flags;
+        bytes[secondLoadFlagsOffset] |= (byte)ElfConstants.PfW;
+
+        const int pltRelaOffset = 0x318;
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(pltRelaOffset), slot);
+        var pageOffset = checked((uint)(slot - 0x1000UL));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x640), 0x90000010u); // ADRP x16, page 0x1000
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x644), 0xF9400211u | ((pageOffset / 8u) << 10));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x648), 0x91000210u | (pageOffset << 10));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x64C), 0xD61F0220u); // BR x17
+
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactAarch64PltStub(file, 0x1640, slot));
+
+        var resolverRange = new SemanticSourceRange(
+            new FileOffset(0x608),
+            new VirtualAddress(0x1608),
+            sizeof(uint));
+        var projected = TlsStructuralAdapter.ProjectResolverCall(file, resolverRange);
+        Assert.Equal(accepted, projected.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(projected.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tls_fixture") },
+            new[] { ProtectionPass.RegisterPermutation });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectionUnsupportedInstruction);
+        }
+
+        if (accepted)
+        {
+            var setup = CreateEmission(
+                bytes,
+                "tls.local-dynamic.stub-control",
+                "tls.local-dynamic.stub-control.producer");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                setup.Source,
+                setup.Emission.ArtifactBytes!,
+                setup.RehydrationOptions);
+            Assert.True(rehydration.IsSuccess, string.Join(Environment.NewLine, rehydration.Diagnostics));
+            Assert.NotNull(rehydration.NativeImage);
+        }
+        else
+        {
+            var baselineSetup = CreateEmission(
+                ElfFixture.TlsLocalDynamicFunctionPie(),
+                "tls.local-dynamic.stub-negative",
+                "tls.local-dynamic.stub-negative.producer");
+            var mutatedHash = Sha256(bytes);
+            var originalImage = ProtectedImageCodec.Decode(
+                baselineSetup.Emission.ArtifactBytes!,
+                baselineSetup.SourceHash,
+                baselineSetup.RequestHash).Image!;
+            var mutatedArtifact = ProtectedImageCodec.Encode(originalImage with { SourceSha256 = mutatedHash });
+            Assert.True(mutatedArtifact.IsSuccess, string.Join(Environment.NewLine, mutatedArtifact.Diagnostics));
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                mutatedArtifact.ArtifactBytes!,
+                baselineSetup.RehydrationOptions with { ExpectedSourceSha256 = mutatedHash });
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+    }
+
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("stub-rela-first-half", false)]
+    [InlineData("stub-rela-second-half", false)]
+    [InlineData("stub-rela-partial-before", false)]
+    [InlineData("stub-rela-partial-end", false)]
+    [InlineData("slot-rela-competing", false)]
+    [InlineData("slot-rela-partial", false)]
+    [InlineData("stub-relr", false)]
+    [InlineData("stub-relr-second-half", false)]
+    [InlineData("slot-relr", false)]
+    [InlineData("android-packed", false)]
+    [InlineData("nonzero-addend", false)]
+    [Trait("Category", "TlsLocalDynamic")]
+    public void LocalDynamicResolverRejectsCompetingWritersAndNonZeroAddend(string mutation, bool accepted)
+    {
+        var bytes = MutateLocalDynamicResolverSource(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactAarch64PltStub(file, 0x1640, 0x2A8));
+
+        var resolverRange = new SemanticSourceRange(
+            new FileOffset(0x608),
+            new VirtualAddress(0x1608),
+            sizeof(uint));
+        var projected = TlsStructuralAdapter.ProjectResolverCall(file, resolverRange);
+        Assert.Equal(accepted, projected.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(projected.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tls_fixture") },
+            new[] { ProtectionPass.RegisterPermutation });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectionUnsupportedInstruction);
+        }
+
+        if (accepted)
+        {
+            var setup = CreateEmission(
+                bytes,
+                "tls.local-dynamic.ordinary-control",
+                "tls.local-dynamic.ordinary-control.producer");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                setup.Source,
+                setup.Emission.ArtifactBytes!,
+                setup.RehydrationOptions);
+            Assert.True(rehydration.IsSuccess, string.Join(Environment.NewLine, rehydration.Diagnostics));
+            Assert.NotNull(rehydration.NativeImage);
+        }
+        else
+        {
+            var baselineSetup = CreateEmission(
+                ElfFixture.TlsLocalDynamicFunctionPie(),
+                "tls.local-dynamic.writer-negative",
+                "tls.local-dynamic.writer-negative.producer");
+            var mutatedHash = Sha256(bytes);
+            var originalImage = ProtectedImageCodec.Decode(
+                baselineSetup.Emission.ArtifactBytes!,
+                baselineSetup.SourceHash,
+                baselineSetup.RequestHash).Image!;
+            var mutatedArtifact = ProtectedImageCodec.Encode(originalImage with { SourceSha256 = mutatedHash });
+            Assert.True(mutatedArtifact.IsSuccess, string.Join(Environment.NewLine, mutatedArtifact.Diagnostics));
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                mutatedArtifact.ArtifactBytes!,
+                baselineSetup.RehydrationOptions with { ExpectedSourceSha256 = mutatedHash });
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsBindingUnresolved);
+        }
+    }
+
+    private static byte[] MutateLocalDynamicResolverSource(string mutation)
+    {
+        var bytes = ElfFixture.TlsLocalDynamicFunctionPie();
+        const int dynamicTableOffset = 0x180;
+        const int existingRelaOffset = 0x300;
+        const int expandedRelaOffset = 0x2B0;
+        const int pltRelaOffset = 0x318;
+        const int relocatedDynamicOffset = 0x3E0;
+        const int extraTableOffset = 0x2E0;
+        const int dynamicPhdrOffset = ElfConstants.HeaderSize64 + (2 * ElfConstants.ProgramHeaderSize64);
+
+        switch (mutation)
+        {
+            case "ordinary":
+                return bytes;
+            case "stub-rela-first-half":
+                AddCompetingRela(0x1640, ElfConstants.RArm64Relative);
+                return bytes;
+            case "stub-rela-second-half":
+                AddCompetingRela(0x1648, ElfConstants.RArm64Relative);
+                return bytes;
+            case "stub-rela-partial-before":
+                AddCompetingRela(0x163C, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "stub-rela-partial-end":
+                AddCompetingRela(0x164C, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "slot-rela-competing":
+                AddCompetingRela(0x2A8, ElfConstants.RArm64Relative);
+                return bytes;
+            case "slot-rela-partial":
+                AddCompetingRela(0x2AC, ElfConstants.RArm64Abs64);
+                return bytes;
+            case "stub-relr":
+                AddRelrSlot(0x1640);
+                return bytes;
+            case "stub-relr-second-half":
+                AddRelrSlot(0x1648);
+                return bytes;
+            case "slot-relr":
+                AddRelrSlot(0x2A8);
+                return bytes;
+            case "android-packed":
+                AddAndroidPackedRelocations();
+                return bytes;
+            case "nonzero-addend":
+                BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(pltRelaOffset + 16), 4);
+                return bytes;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        void AddCompetingRela(ulong targetOffset, uint relocationType)
+        {
+            bytes.AsSpan(existingRelaOffset, ElfConstants.RelaEntrySize64)
+                .CopyTo(bytes.AsSpan(expandedRelaOffset));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64),
+                targetOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64 + 8),
+                relocationType);
+            BinaryPrimitives.WriteInt64LittleEndian(
+                bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64 + 16),
+                0);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicTableOffset + (5 * ElfConstants.DynamicEntrySize64) + 8),
+                expandedRelaOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicTableOffset + (6 * ElfConstants.DynamicEntrySize64) + 8),
+                2 * ElfConstants.RelaEntrySize64);
+        }
+
+        void AddRelrSlot(ulong slotAddress)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(extraTableOffset), slotAddress);
+            AppendDynamicEntries(
+                (ElfConstants.DtRelr, extraTableOffset),
+                (ElfConstants.DtRelrSz, sizeof(ulong)),
+                (ElfConstants.DtRelrEnt, sizeof(ulong)));
+        }
+
+        void AddAndroidPackedRelocations()
+        {
+            "APS2\0\0\0\0"u8.CopyTo(bytes.AsSpan(extraTableOffset));
+            AppendDynamicEntries(
+                (ElfConstants.DtAndroidRel, extraTableOffset),
+                (ElfConstants.DtAndroidRelsz, sizeof(ulong)));
+        }
+
+        void AppendDynamicEntries(params (ulong Tag, ulong Value)[] added)
+        {
+            const int existingCountBeforeNull = 12;
+            bytes.AsSpan(dynamicTableOffset, existingCountBeforeNull * ElfConstants.DynamicEntrySize64)
+                .CopyTo(bytes.AsSpan(relocatedDynamicOffset));
+            for (var index = 0; index < added.Length; index++)
+            {
+                var entryOffset = relocatedDynamicOffset
+                    + ((existingCountBeforeNull + index) * ElfConstants.DynamicEntrySize64);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), added[index].Tag);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + 8), added[index].Value);
+            }
+
+            var nullOffset = relocatedDynamicOffset
+                + ((existingCountBeforeNull + added.Length) * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+
+            var totalSize = checked((ulong)((existingCountBeforeNull + added.Length + 1) * ElfConstants.DynamicEntrySize64));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileSize),
+                totalSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                totalSize);
+        }
+    }
+
     private static (byte[] Source, FunctionProtectionOptions Request, ProtectedImageEmissionResult Emission, string SourceHash, string RequestHash, RehydrationOptions RehydrationOptions) CreateEmission(
         byte[]? sourceOverride = null,
         string unitId = "tls.local-exec.fixture",

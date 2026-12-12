@@ -828,6 +828,7 @@ public static class Aarch64TlsInstructionSemantics
             || resolverCall.SourceRange.Size != sizeof(uint)
             || resolverCall.Relocation.RelocationType != ElfConstants.RArm64Call26
             || resolverCall.Relocation.Kind != Aarch64RelocationKind.Call26
+            || resolverCall.Relocation.Addend != 0
             || resolverCall.Relocation.SymbolName != "__tls_get_addr"
             || resolverCall.Relocation.IsPlt)
         {
@@ -952,6 +953,7 @@ public static class Aarch64TlsInstructionSemantics
             || resolverCall.SourceRange.Size != sizeof(uint)
             || resolverCall.Relocation.RelocationType != ElfConstants.RArm64Call26
             || resolverCall.Relocation.Kind != Aarch64RelocationKind.Call26
+            || resolverCall.Relocation.Addend != 0
             || resolverCall.Relocation.SymbolName != "__tls_get_addr"
             || resolverCall.Relocation.IsPlt)
         {

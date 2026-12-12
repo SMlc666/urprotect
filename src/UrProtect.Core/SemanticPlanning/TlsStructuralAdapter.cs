@@ -378,11 +378,12 @@ public static class TlsStructuralAdapter
         var jumpSlot = candidates[0].relocation;
         var writable = IsWritableFileBackedRange(file, jumpSlot.Offset, sizeof(ulong));
         var exactStub = IsExactAarch64PltStub(file, resolverStubAddress, jumpSlot.Offset);
-        if (!writable || !exactStub)
+        var exclusive = HasExclusivePltImportBinding(file, resolverStubAddress, jumpSlot);
+        if (!writable || !exactStub || !exclusive)
         {
             diagnostics.Error(
                 DiagnosticCode.TlsBindingUnresolved,
-                "The dynamic TLS CALL26 target is not an executable AArch64 PLT stub owned by the __tls_get_addr JUMP_SLOT.",
+                "The dynamic TLS CALL26 target is not an executable AArch64 PLT stub exclusively owned by one zero-addend __tls_get_addr JUMP_SLOT.",
                 sourceRange.FileOffset.Value);
             return Failure<TlsResolverCallBinding>(diagnostics);
         }
@@ -524,7 +525,73 @@ public static class TlsStructuralAdapter
                 } memoryBase
                 && memoryBase.Index == index)));
 
-    private static bool IsWritableFileBackedRange(ElfFile file, ulong address, ulong size) =>
+    /// <summary>
+    /// Verifies that the approved zero-addend PLT <c>R_AARCH64_JUMP_SLOT</c>
+    /// relocation and its 16-byte canonical PLT stub are disjoint, free of
+    /// RELR/Android packed relocations, and subject to no competing RELA writer.
+    /// </summary>
+    internal static bool HasExclusivePltImportBinding(
+        ElfFile file,
+        ulong stub,
+        RelaRelocation approved)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var slot = approved.Offset;
+        if (approved.Addend != 0
+            || slot % sizeof(ulong) != 0
+            || OverlapsStub(slot, sizeof(ulong))
+            || file.AndroidPackedRelocations.Count != 0
+            || file.DynamicEntries.Any(entry => entry.Tag is
+                ElfConstants.DtRel
+                or ElfConstants.DtRelSz
+                or ElfConstants.DtRelEnt
+                or ElfConstants.DtAndroidRel
+                or ElfConstants.DtAndroidRelsz
+                or ElfConstants.DtAndroidRela
+                or ElfConstants.DtAndroidRelasz)
+            || !ElfParserUtilities.TryGetRelrRelocationSlots(file, out var relativeSlots)
+            || relativeSlots.Any(address => OverlapsStub(address, sizeof(ulong)) || OverlapsSlot(address, sizeof(ulong))))
+        {
+            return false;
+        }
+
+        var writers = 0;
+        foreach (var relocation in file.RelaRelocations)
+        {
+            var size = relocation.Type switch
+            {
+                ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
+                ElfConstants.RArm64Copy when relocation.SymbolIndex < file.DynamicSymbols.Count =>
+                    file.DynamicSymbols[(int)relocation.SymbolIndex].Size,
+                _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
+            };
+            if (relocation.Kind == Aarch64RelocationKind.None)
+            {
+                continue;
+            }
+
+            if (size == 0 || size > ulong.MaxValue - relocation.Offset)
+            {
+                return false;
+            }
+
+            if (OverlapsStub(relocation.Offset, size)
+                || (OverlapsSlot(relocation.Offset, size) && (relocation != approved || ++writers > 1)))
+            {
+                return false;
+            }
+        }
+
+        return writers == 1;
+
+        bool OverlapsSlot(ulong address, ulong size) =>
+            address < slot ? slot - address < size : address - slot < sizeof(ulong);
+
+        bool OverlapsStub(ulong address, ulong size) =>
+            address < stub ? stub - address < size : address - stub < 4 * sizeof(uint);
+    }
+
+    internal static bool IsWritableFileBackedRange(ElfFile file, ulong address, ulong size) =>
         file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var fileOffset)
         && file.LoadMap.Segments.Count(segment =>
             segment.ContainsVirtualAddress(address, size)

@@ -323,7 +323,7 @@ internal sealed class NonReturningCallEvidenceProvider
                 && TryGetApprovedImport(relocation.SymbolIndex, out _, out _, out _))
             .ToArray();
         var owners = candidates
-            .Where(relocation => IsWritableFileBackedJumpSlot(relocation.Offset)
+            .Where(relocation => TlsStructuralAdapter.IsWritableFileBackedRange(file, relocation.Offset, sizeof(ulong))
                 && TlsStructuralAdapter.IsExactAarch64PltStub(file, targetAddress, relocation.Offset))
             .Select(relocation =>
             {
@@ -333,7 +333,7 @@ internal sealed class NonReturningCallEvidenceProvider
             .ToArray();
         // Count competing writers even when their symbol or addend is not approved.
         if (owners.Length != 1
-            || !HasExclusiveImportBinding(targetAddress, owners[0].Relocation))
+            || !TlsStructuralAdapter.HasExclusivePltImportBinding(file, targetAddress, owners[0].Relocation))
         {
             return false;
         }
@@ -341,53 +341,6 @@ internal sealed class NonReturningCallEvidenceProvider
         var owner = owners[0];
         evidence = $"exact R_AARCH64_JUMP_SLOT PLT ownership for {owner.Name}@{owner.Version} from {owner.Provider} at 0x{targetAddress:X}";
         return true;
-    }
-
-    private bool HasExclusiveImportBinding(ulong stub, RelaRelocation approved)
-    {
-        var slot = approved.Offset;
-        if (slot % sizeof(ulong) != 0 || OverlapsStub(slot, sizeof(ulong))
-            || file.AndroidPackedRelocations.Count != 0
-            || !HostContextClosedEntryInventory.TryGetRelrRelocationSlots(file, out var relativeSlots)
-            || relativeSlots.Any(address => OverlapsStub(address, sizeof(ulong)) || OverlapsSlot(address, sizeof(ulong))))
-        {
-            return false;
-        }
-
-        var writers = 0;
-        foreach (var relocation in file.RelaRelocations)
-        {
-            var size = relocation.Type switch
-            {
-                ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
-                ElfConstants.RArm64Copy when relocation.SymbolIndex < file.DynamicSymbols.Count =>
-                    file.DynamicSymbols[(int)relocation.SymbolIndex].Size,
-                _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
-            };
-            if (relocation.Kind == Aarch64RelocationKind.None)
-            {
-                continue;
-            }
-
-            if (size == 0 || size > ulong.MaxValue - relocation.Offset)
-            {
-                return false;
-            }
-
-            if (OverlapsStub(relocation.Offset, size)
-                || (OverlapsSlot(relocation.Offset, size) && (relocation != approved || ++writers > 1)))
-            {
-                return false;
-            }
-        }
-
-        return writers == 1;
-
-        bool OverlapsSlot(ulong address, ulong size) =>
-            address < slot ? slot - address < size : address - slot < sizeof(ulong);
-
-        bool OverlapsStub(ulong address, ulong size) =>
-            address < stub ? stub - address < size : address - stub < 4 * sizeof(uint);
     }
 
     private bool TryGetApprovedImport(
@@ -491,12 +444,6 @@ internal sealed class NonReturningCallEvidenceProvider
 
         return hash;
     }
-
-    private bool IsWritableFileBackedJumpSlot(ulong address) =>
-        file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(ulong), out _)
-        && file.LoadMap.Segments.Count(segment =>
-            segment.ContainsVirtualAddress(address, sizeof(ulong))
-            && (segment.Flags & ElfConstants.PfW) != 0) == 1;
 
     private static bool IsUniqueExecutableSectionRange(
         ElfFile file,

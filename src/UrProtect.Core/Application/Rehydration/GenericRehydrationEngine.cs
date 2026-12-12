@@ -530,16 +530,33 @@ public static class GenericRehydrationEngine
                 valid = false;
             }
 
-            if (binding.AccessModel is TlsAccessModel.LocalDynamic or TlsAccessModel.GeneralDynamic
-                && (binding.ResolverCall is null
-                    || binding.ModuleOwner is null
-                    || (binding.AccessModel == TlsAccessModel.GeneralDynamic && binding.DtpRelOwner is null)))
+            if (binding.AccessModel is TlsAccessModel.LocalDynamic or TlsAccessModel.GeneralDynamic)
             {
-                diagnostics.Error(
-                    DiagnosticCode.TlsBindingUnresolved,
-                    "The transformed TLSLD binding has no exact resolver-call and module-owner carriers.",
-                    binding.SourceRange.FileOffset.Value);
-                valid = false;
+                if (binding.ResolverCall is null
+                    || binding.ModuleOwner is null
+                    || (binding.AccessModel == TlsAccessModel.GeneralDynamic && binding.DtpRelOwner is null))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSLD binding has no exact resolver-call and module-owner carriers.",
+                        binding.SourceRange.FileOffset.Value);
+                    valid = false;
+                }
+                else
+                {
+                    var resolverProjection = TlsStructuralAdapter.ProjectResolverCall(
+                        source,
+                        binding.ResolverCall.SourceRange);
+                    diagnostics.AddRange(resolverProjection.Diagnostics);
+                    if (!resolverProjection.IsSuccess || resolverProjection.Value != binding.ResolverCall)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed dynamic TLS binding does not match an exclusive source-preserved __tls_get_addr resolver call.",
+                            binding.ResolverCall.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
             }
 
             if (binding.AccessModel == TlsAccessModel.InitialExec)

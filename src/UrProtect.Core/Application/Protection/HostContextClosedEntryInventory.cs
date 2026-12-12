@@ -66,7 +66,6 @@ internal static class HostContextClosedEntryInventory
     private const ulong ShfAlloc = 0x2;
     private const ulong ShfExecInstr = 0x4;
     private const ushort ShnUndefined = 0;
-    private const int MaximumRelrRelocationSlots = 1_048_576;
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
@@ -613,80 +612,8 @@ internal static class HostContextClosedEntryInventory
                 or ElfConstants.ShtAndroidRelr);
     }
 
-    internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
-    {
-        slots = Array.Empty<ulong>();
-        if (file.RelrWords.Count == 0)
-        {
-            return !file.DynamicEntries.Any(entry => entry.Tag is ElfConstants.DtRelr
-                or ElfConstants.DtRelrSz
-                or ElfConstants.DtRelrEnt);
-        }
-
-        var result = new List<ulong>();
-        var seen = new HashSet<ulong>();
-        var cursor = 0UL;
-        var hasCursor = false;
-        foreach (var word in file.RelrWords)
-        {
-            if ((word.Value & 1) == 0)
-            {
-                if (word.Value % sizeof(ulong) != 0
-                    || !AddSlot(word.Value)
-                    || word.Value > ulong.MaxValue - sizeof(ulong))
-                {
-                    return false;
-                }
-
-                cursor = word.Value + sizeof(ulong);
-                hasCursor = true;
-                continue;
-            }
-
-            if (!hasCursor || cursor > ulong.MaxValue - (63 * sizeof(ulong)))
-            {
-                return false;
-            }
-
-            var bitmap = word.Value >> 1;
-            for (var bit = 0; bit < 63; bit++)
-            {
-                if ((bitmap & (1UL << bit)) == 0)
-                {
-                    continue;
-                }
-
-                var address = cursor + checked((ulong)bit * sizeof(ulong));
-                if (!AddSlot(address))
-                {
-                    return false;
-                }
-            }
-
-            cursor += 63 * sizeof(ulong);
-        }
-
-        slots = result.ToArray();
-        return true;
-
-        bool AddSlot(ulong address)
-        {
-            if (result.Count >= MaximumRelrRelocationSlots
-                || !seen.Add(address)
-                || !file.LoadMap.TryVirtualAddressToFileOffset(
-                    new VirtualAddress(address),
-                    sizeof(ulong),
-                    out var fileOffset)
-                || fileOffset.Value > (ulong)file.Bytes.Length
-                || sizeof(ulong) > (ulong)file.Bytes.Length - fileOffset.Value)
-            {
-                return false;
-            }
-
-            result.Add(address);
-            return true;
-        }
-    }
+    internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots) =>
+        ElfParserUtilities.TryGetRelrRelocationSlots(file, out slots);
 
     private static bool IsExecutableLoadAddress(ElfFile file, ulong address) =>
         file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad

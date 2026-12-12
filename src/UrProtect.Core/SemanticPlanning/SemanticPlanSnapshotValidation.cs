@@ -1537,6 +1537,7 @@ public static partial class SemanticPlanSnapshotCodec
             && resolverCall.SourceRange.Size == sizeof(uint)
             && resolverCall.Relocation.Kind == Aarch64RelocationKind.Call26
             && resolverCall.Relocation.RelocationType == ElfConstants.RArm64Call26
+            && resolverCall.Relocation.Addend == 0
             && !resolverCall.Relocation.IsPlt
             && resolverCall.Relocation.RelocationAddress == resolverCall.SourceRange.VirtualAddress
             && resolverCall.Relocation.SymbolName == "__tls_get_addr"
@@ -1587,6 +1588,7 @@ public static partial class SemanticPlanSnapshotCodec
             && resolverCall.SourceRange.Size == sizeof(uint)
             && resolverCall.Relocation.Kind == Aarch64RelocationKind.Call26
             && resolverCall.Relocation.RelocationType == ElfConstants.RArm64Call26
+            && resolverCall.Relocation.Addend == 0
             && !resolverCall.Relocation.IsPlt
             && resolverCall.Relocation.RelocationAddress == resolverCall.SourceRange.VirtualAddress
             && resolverCall.Relocation.SymbolName == "__tls_get_addr"
