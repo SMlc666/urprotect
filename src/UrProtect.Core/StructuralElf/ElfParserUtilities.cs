@@ -281,5 +281,82 @@ internal static class ElfParserUtilities
         }
     }
 
+    internal static uint ComputeElfHash(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        uint hash = 0;
+        foreach (var current in Encoding.UTF8.GetBytes(value))
+        {
+            unchecked
+            {
+                hash = (hash << 4) + current;
+            }
+
+            var high = hash & 0xF0000000U;
+            if (high != 0)
+            {
+                hash ^= high >> 24;
+            }
+
+            hash &= ~high;
+        }
+
+        return hash;
+    }
+
+    internal static bool TryResolveUniqueNeededVersionOwner(
+        ElfFile file,
+        SymbolVersionIndex versionIndex,
+        out VersionNeed? need,
+        out VersionNeedAuxiliary auxiliary,
+        out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        need = null;
+        auxiliary = default;
+        failure = null;
+        if (versionIndex.IsHidden || versionIndex.Index <= 1)
+        {
+            failure = "The dynamic import's DT_VERSYM index is hidden or non-versioned.";
+            return false;
+        }
+
+        if (file.SymbolVersions.DefinedVersions.Any(definition =>
+                new SymbolVersionIndex(definition.Index).Index == versionIndex.Index))
+        {
+            failure = "The dynamic import's non-global DT_VERSYM index collides with a DT_VERDEF definition and has no unique DT_VERNEED owner.";
+            return false;
+        }
+
+        var versionOwners = file.SymbolVersions.NeededVersions
+            .SelectMany(candidate => candidate.Auxiliaries.Select(item => (Need: candidate, Auxiliary: item)))
+            .Where(pair => new SymbolVersionIndex(pair.Auxiliary.Other).Index == versionIndex.Index)
+            .ToArray();
+        if (versionOwners.Length != 1)
+        {
+            failure = "The dynamic import's non-global DT_VERSYM index has no unique DT_VERNEED/Vernaux owner.";
+            return false;
+        }
+
+        var owner = versionOwners[0];
+        if (owner.Auxiliary.Other != versionIndex.Index
+            || owner.Need.Version != 1
+            || owner.Need.AuxiliaryCount == 0
+            || owner.Need.AuxiliaryCount != owner.Need.Auxiliaries.Count
+            || string.IsNullOrWhiteSpace(owner.Need.FileName)
+            || string.IsNullOrWhiteSpace(owner.Auxiliary.Name)
+            || owner.Auxiliary.Hash != ComputeElfHash(owner.Auxiliary.Name)
+            || file.DynamicMetadata.NeededLibraries.Count(library =>
+                string.Equals(library, owner.Need.FileName, StringComparison.Ordinal)) != 1)
+        {
+            failure = "The dynamic import's DT_VERNEED owner does not match one complete declared dependency/version requirement.";
+            return false;
+        }
+
+        need = owner.Need;
+        auxiliary = owner.Auxiliary;
+        return true;
+    }
+
     internal static bool IsPowerOfTwo(ulong value) => (value & (value - 1)) == 0;
 }

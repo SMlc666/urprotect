@@ -334,6 +334,319 @@ public sealed class DynamicImportOwnerWorkflowTests
             && diagnostic.Message.Contains("GLOB_DAT object-import binding", StringComparison.Ordinal));
     }
 
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("unrelated-definition", true)]
+    [InlineData("definition", false)]
+    [InlineData("hidden-definition", false)]
+    [InlineData("duplicate", false)]
+    [InlineData("alias", false)]
+    [InlineData("hidden-only", false)]
+    [InlineData("hash", false)]
+    [Trait("Category", "Protection")]
+    public void ObjectImportVersionRequiresUniqueIndexAndHash(string mutation, bool accepted)
+    {
+        var source = CreateVersionedObjectImportSource(mutation: mutation);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var relocation = Assert.Single(file.RelaRelocations, candidate =>
+            candidate.Type == ElfConstants.RArm64GlobDat);
+        var symbol = file.DynamicSymbols[checked((int)relocation.SymbolIndex)];
+        Assert.True(ElfParserUtilities.TryReadString(file.DynamicMetadata.StringTable, symbol.Name, out var symbolName));
+        Assert.Equal("stderr", symbolName);
+        Assert.Equal("GLIBC_2.17", Assert.Single(file.SymbolVersions.NeededVersions).Auxiliaries[0].Name);
+
+        var projected = SemanticDynamicImportCallContract.TryProjectVersionFacts(
+            file,
+            relocation.SymbolIndex,
+            out var rawVersion,
+            out var requirement,
+            out _);
+        Assert.Equal(accepted, projected);
+        if (accepted)
+        {
+            Assert.NotNull(rawVersion);
+            Assert.NotNull(requirement);
+        }
+
+        var selected = Assert.Single(file.FunctionSymbols, candidate =>
+            candidate.IsDynamic && string.Equals(candidate.Name, HostContextContract.EntrySymbol, StringComparison.Ordinal));
+        var analyzer = FixtureClosedEntryInventoryEvidenceProvider.CreateAnalyzer(file);
+        var analysis = analyzer.Analyze(file, selected);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        var reference = Assert.Single(analysis.AddressReferences, candidate =>
+            candidate.RelocationOwner == relocation);
+        Assert.Equal(
+            accepted,
+            SemanticGlobDatObjectImportOwnerContract.TryCreateSourceOwner(
+                file,
+                reference,
+                relocation,
+                out _,
+                out _));
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, selected.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planResult = new FunctionProtectionService(
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()).Plan(source, request);
+        Assert.Equal(accepted, planResult.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Contains(planResult.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+        }
+
+        var ordinaryScenario = CreateScenario(CreateVersionedObjectImportSource());
+        var ordinaryImage = ProtectedImageCodec.Decode(
+            ordinaryScenario.Artifact,
+            ordinaryScenario.SourceSha256,
+            ordinaryScenario.RequestSha256).Image!;
+        var ordinarySnapshot = SemanticPlanSnapshotCodec.Decode(
+            Assert.Single(ordinaryImage.Operations.OfType<ProtectedImageSemanticPlanSnapshot>()).CanonicalBytes).Snapshot!;
+        var revalidationDiagnostics = new DiagnosticBag();
+        Assert.Equal(
+            accepted,
+            SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
+                file,
+                ordinarySnapshot,
+                new UnwindFdeOwnerEvidenceProvider(file),
+                revalidationDiagnostics,
+                FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()(file)));
+
+        if (mutation is not ("unrelated-definition" or "definition" or "hidden-definition"))
+        {
+            var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+                new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
+                source,
+                request,
+                new ProtectedImageProducerOptions(
+                    UnitId,
+                    ProtectedImageProfile.HostContextEntry,
+                    ProducerId,
+                    ProducerBuild,
+                    ConsumerId,
+                    Sha256(source),
+                    ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes)));
+            Assert.Equal(accepted, producer.IsSuccess);
+            if (!accepted)
+            {
+                Assert.Contains(producer.Diagnostics, diagnostic =>
+                    diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+            }
+
+            var mutatedHash = Sha256(source);
+            var mutatedArtifact = ProtectedImageCodec.Encode(ordinaryImage with { SourceSha256 = mutatedHash });
+            Assert.True(mutatedArtifact.IsSuccess, string.Join(Environment.NewLine, mutatedArtifact.Diagnostics));
+            var rehydrated = GenericRehydrationEngine.Rehydrate(
+                source,
+                mutatedArtifact.ArtifactBytes!,
+                ordinaryScenario.RehydrationOptions with
+                {
+                    ExpectedSourceSha256 = mutatedHash,
+                    IndirectCallOwnerEvidenceProviderFactory = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
+                });
+            Assert.Equal(accepted, rehydrated.IsSuccess);
+            if (!accepted)
+            {
+                Assert.Null(rehydrated.NativeImage);
+                Assert.Contains(rehydrated.Diagnostics, diagnostic =>
+                    diagnostic.Code == DiagnosticCode.SemanticPlanMalformed);
+            }
+        }
+    }
+
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("unrelated-definition", true)]
+    [InlineData("definition", false)]
+    [InlineData("hidden-definition", false)]
+    [InlineData("duplicate", false)]
+    [InlineData("alias", false)]
+    [InlineData("hidden-only", false)]
+    [InlineData("hash", false)]
+    [Trait("Category", "Rehydration")]
+    public void DynamicImportCallSourceRevalidationRequiresUniqueVersionIndexAndHash(string mutation, bool accepted)
+    {
+        var baseScenario = CreateScenario();
+        var baseImage = ProtectedImageCodec.Decode(
+            baseScenario.Artifact,
+            baseScenario.SourceSha256,
+            baseScenario.RequestSha256).Image!;
+        var baseSnapshot = SemanticPlanSnapshotCodec.Decode(
+            Assert.Single(baseImage.Operations.OfType<ProtectedImageSemanticPlanSnapshot>()).CanonicalBytes).Snapshot!;
+        var baseOwner = Assert.Single(baseSnapshot.Extensions.OfType<SemanticDynamicImportCallExtension>());
+
+        var versionedOrdinarySource = CreateVersionedCallImportSource();
+        var ordinaryParsed = ElfParser.Parse(versionedOrdinarySource);
+        Assert.True(ordinaryParsed.IsSuccess, string.Join(Environment.NewLine, ordinaryParsed.Diagnostics));
+        Assert.True(SemanticDynamicImportCallContract.TryProjectVersionFacts(
+            ordinaryParsed.File!,
+            baseOwner.SymbolIndex,
+            out var rawVersion,
+            out var requirement,
+            out var versionFailure), versionFailure);
+        Assert.NotNull(rawVersion);
+        Assert.NotNull(requirement);
+
+        var versionedTableAddress = new VirtualAddress(0x380);
+        var versionedOwner = CopyOwner(
+            baseOwner,
+            relocationTableAddress: versionedTableAddress,
+            symbolVersionIndexRaw: rawVersion,
+            versionRequirement: requirement);
+        var extensions = baseSnapshot.Extensions
+            .Select(extension => extension switch
+            {
+                _ when ReferenceEquals(extension, baseOwner) => versionedOwner,
+                SemanticRelocationBindingExtension reloc when reloc.RelocationSite == baseOwner.RelocationSiteIdentity =>
+                    new SemanticRelocationBindingExtension(
+                        reloc.RelocationSite,
+                        reloc.Binding with { RelocationTableAddress = versionedTableAddress },
+                        reloc.Diagnostic),
+                _ => extension,
+            })
+            .ToArray();
+        var versionedSnapshotResult = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            baseSnapshot.AddressMap,
+            baseSnapshot.Plan.Instructions,
+            baseSnapshot.Plan.Fixups,
+            extensions,
+            baseSnapshot.Plan.Diagnostics));
+        Assert.True(versionedSnapshotResult.IsSuccess, string.Join(Environment.NewLine, versionedSnapshotResult.Diagnostics));
+
+        var mutatedSource = CreateVersionedCallImportSource(mutation);
+        var mutatedParsed = ElfParser.Parse(mutatedSource);
+        Assert.True(mutatedParsed.IsSuccess, string.Join(Environment.NewLine, mutatedParsed.Diagnostics));
+        Assert.Equal(
+            accepted,
+            SemanticDynamicImportCallContract.TryProjectVersionFacts(
+                mutatedParsed.File!,
+                baseOwner.SymbolIndex,
+                out _,
+                out _,
+                out _));
+        var diagnostics = new DiagnosticBag();
+        var valid = SemanticDynamicImportCallContract.ValidateSourceElf(
+            mutatedParsed.File!,
+            versionedSnapshotResult.Snapshot!,
+            diagnostics);
+        Assert.Equal(accepted, valid);
+        if (!accepted)
+        {
+            Assert.Contains(diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void DynamicImportCallVersionValidationRejectsCorruptedRequirementElfHash()
+    {
+        var baseScenario = CreateScenario();
+        var baseImage = ProtectedImageCodec.Decode(
+            baseScenario.Artifact,
+            baseScenario.SourceSha256,
+            baseScenario.RequestSha256).Image!;
+        var baseSnapshot = SemanticPlanSnapshotCodec.Decode(
+            Assert.Single(baseImage.Operations.OfType<ProtectedImageSemanticPlanSnapshot>()).CanonicalBytes).Snapshot!;
+        var baseOwner = Assert.Single(baseSnapshot.Extensions.OfType<SemanticDynamicImportCallExtension>());
+
+        var versionedOrdinarySource = CreateVersionedCallImportSource();
+        var ordinaryParsed = ElfParser.Parse(versionedOrdinarySource);
+        Assert.True(ordinaryParsed.IsSuccess, string.Join(Environment.NewLine, ordinaryParsed.Diagnostics));
+        Assert.True(SemanticDynamicImportCallContract.TryProjectVersionFacts(
+            ordinaryParsed.File!,
+            baseOwner.SymbolIndex,
+            out var rawVersion,
+            out var requirement,
+            out var versionFailure), versionFailure);
+        Assert.NotNull(rawVersion);
+        Assert.NotNull(requirement);
+
+        var versionedTableAddress = new VirtualAddress(0x380);
+        var validOwner = CopyOwner(
+            baseOwner,
+            relocationTableAddress: versionedTableAddress,
+            symbolVersionIndexRaw: rawVersion,
+            versionRequirement: requirement);
+        var validExtensions = baseSnapshot.Extensions
+            .Select(extension => extension switch
+            {
+                _ when ReferenceEquals(extension, baseOwner) => validOwner,
+                SemanticRelocationBindingExtension reloc when reloc.RelocationSite == baseOwner.RelocationSiteIdentity =>
+                    new SemanticRelocationBindingExtension(
+                        reloc.RelocationSite,
+                        reloc.Binding with { RelocationTableAddress = versionedTableAddress },
+                        reloc.Diagnostic),
+                _ => extension,
+            })
+            .ToArray();
+        var validSnapshotResult = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            baseSnapshot.AddressMap,
+            baseSnapshot.Plan.Instructions,
+            baseSnapshot.Plan.Fixups,
+            validExtensions,
+            baseSnapshot.Plan.Diagnostics));
+        Assert.True(validSnapshotResult.IsSuccess, string.Join(Environment.NewLine, validSnapshotResult.Diagnostics));
+
+        var badRequirement = requirement! with { Hash = requirement.Hash ^ 1u };
+        var forgedOwner = CopyOwner(
+            baseOwner,
+            relocationTableAddress: versionedTableAddress,
+            symbolVersionIndexRaw: rawVersion,
+            versionRequirement: badRequirement);
+        var fieldDiagnostics = new DiagnosticBag();
+        SemanticDynamicImportCallContract.ValidateExtensionFields(forgedOwner, fieldDiagnostics);
+        Assert.True(fieldDiagnostics.HasErrors);
+        Assert.Contains(fieldDiagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
+
+        var forgedCreate = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            baseSnapshot.AddressMap,
+            baseSnapshot.Plan.Instructions,
+            baseSnapshot.Plan.Fixups,
+            validExtensions.Select(extension => ReferenceEquals(extension, validOwner) ? forgedOwner : extension),
+            baseSnapshot.Plan.Diagnostics));
+        Assert.False(forgedCreate.IsSuccess);
+        Assert.Contains(forgedCreate.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
+
+        var hashBytes = new byte[sizeof(uint)];
+        BinaryPrimitives.WriteUInt32LittleEndian(hashBytes, requirement.Hash);
+        var originalBytes = validSnapshotResult.Snapshot!.CanonicalBytes;
+        var hashOffset = FindUniquePattern(originalBytes, hashBytes);
+        var tamperedBytes = originalBytes.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(tamperedBytes.AsSpan(hashOffset), requirement.Hash ^ 1u);
+        RefreshSnapshotDigest(tamperedBytes);
+        var decoded = SemanticPlanSnapshotCodec.Decode(tamperedBytes);
+        Assert.False(decoded.IsSuccess);
+        Assert.Contains(decoded.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
+
+        foreach (var hiddenExtension in new[]
+                 {
+                     CopyOwner(
+                         baseOwner,
+                         relocationTableAddress: versionedTableAddress,
+                         symbolVersionIndexRaw: (ushort)(rawVersion.Value | SymbolVersionIndex.HiddenMask),
+                         versionRequirement: requirement),
+                     CopyOwner(
+                         baseOwner,
+                         relocationTableAddress: versionedTableAddress,
+                         symbolVersionIndexRaw: rawVersion,
+                         versionRequirement: requirement with { Other = (ushort)(requirement.Other | SymbolVersionIndex.HiddenMask) }),
+                 })
+        {
+            var hiddenDiagnostics = new DiagnosticBag();
+            SemanticDynamicImportCallContract.ValidateExtensionFields(hiddenExtension, hiddenDiagnostics);
+            Assert.True(hiddenDiagnostics.HasErrors);
+            Assert.Contains(hiddenDiagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
+        }
+    }
+
     [Fact]
     [Trait("Category", "Protection")]
     public void VersionedObjectGlobDatWithoutMatchingVerneedOwnerFailsClosed()
@@ -592,9 +905,12 @@ public sealed class DynamicImportOwnerWorkflowTests
         return new Scenario(source, sourceHash, requestHash, artifact, rehydrationOptions);
     }
 
-    private static byte[] CreateVersionedObjectImportSource(bool invalidVersionOwner = false)
+    private static byte[] CreateVersionedObjectImportSource(
+        bool invalidVersionOwner = false,
+        string mutation = "ordinary")
     {
-        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var source = CreateVersionedCallImportSource(
+            invalidVersionOwner ? "invalid-owner" : mutation);
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
@@ -625,10 +941,23 @@ public sealed class DynamicImportOwnerWorkflowTests
             out var callOffset));
         Assert.Equal(0xD63F0120u, BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(checked((int)callOffset.Value))));
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)callOffset.Value)), 0xD503201F); // NOP: retain data load, remove indirect call.
+        return source;
+    }
+
+    private static byte[] CreateVersionedCallImportSource(string mutation = "ordinary")
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var relocation = Assert.Single(file.RelaRelocations, candidate =>
+            candidate.Type == ElfConstants.RArm64GlobDat);
 
         const ulong dynstrOriginalSize = 18;
         const ulong versionTableAddress = 0x300;
         const ulong versionNeedAddress = 0x320;
+        const ulong extraVernauxAddress = 0x340;
+        const ulong versionDefAddress = 0x350;
         const ulong relaTableAddress = 0x380;
         const uint providerNameOffset = (uint)dynstrOriginalSize;
         var versionNameOffset = providerNameOffset + (uint)"libc.so.6\0"u8.Length;
@@ -644,31 +973,120 @@ public sealed class DynamicImportOwnerWorkflowTests
         for (var index = 0; index < file.DynamicSymbols.Count; index++)
         {
             var rawIndex = (ushort)(index == relocation.SymbolIndex ? 2 : index == 0 ? 0 : 1);
+            if (index == relocation.SymbolIndex && mutation == "hidden-only")
+            {
+                rawIndex |= SymbolVersionIndex.HiddenMask;
+            }
+
             BinaryPrimitives.WriteUInt16LittleEndian(
                 source.AsSpan(checked((int)versionTableOffset.Value + (index * sizeof(ushort)))),
                 rawIndex);
         }
 
-        var versionNeedOffset = new FileOffset(versionNeedAddress);
-        var needOffset = checked((int)versionNeedOffset.Value);
+        var needOffset = checked((int)versionNeedAddress);
+        var versionHash = ElfVersionHash("GLIBC_2.17");
         BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(needOffset), 1);
-        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(needOffset + 2), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            source.AsSpan(needOffset + 2),
+            mutation is "duplicate" or "alias" ? (ushort)2 : (ushort)1);
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 4), providerNameOffset);
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 8), 16);
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 12), 0);
-        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 16), ElfVersionHash("GLIBC_2.17"));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(needOffset + 16),
+            mutation == "hash" ? versionHash ^ 1u : versionHash);
         BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(needOffset + 20), 0);
-        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(needOffset + 22), invalidVersionOwner ? (ushort)3 : (ushort)2);
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            source.AsSpan(needOffset + 22),
+            mutation == "invalid-owner" ? (ushort)3 : (ushort)2);
         BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 24), versionNameOffset);
-        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(needOffset + 28), 0);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(needOffset + 28),
+            mutation is "duplicate" or "alias" ? (uint)(extraVernauxAddress - (versionNeedAddress + 16)) : 0u);
+
+        if (mutation is "duplicate" or "alias")
+        {
+            var extraOffset = checked((int)extraVernauxAddress);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(extraOffset), versionHash);
+            BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(extraOffset + 4), 0);
+            BinaryPrimitives.WriteUInt16LittleEndian(
+                source.AsSpan(extraOffset + 6),
+                mutation == "alias" ? (ushort)(2 | SymbolVersionIndex.HiddenMask) : (ushort)2);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(extraOffset + 8), versionNameOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(extraOffset + 12), 0);
+        }
+
+        var includeVerdef = mutation is "unrelated-definition" or "definition" or "hidden-definition";
+        if (includeVerdef)
+        {
+            var verdefOffset = checked((int)versionDefAddress);
+            source.AsSpan(verdefOffset, 28).Clear();
+            BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(verdefOffset), 1);
+            BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(verdefOffset + 2), 0);
+            var defIndex = mutation switch
+            {
+                "unrelated-definition" => (ushort)3,
+                "hidden-definition" => (ushort)(2 | SymbolVersionIndex.HiddenMask),
+                _ => (ushort)2,
+            };
+            BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(verdefOffset + 4), defIndex);
+            BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(verdefOffset + 6), 1);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(verdefOffset + 8), versionHash);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(verdefOffset + 12), 20);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(verdefOffset + 16), 0);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(verdefOffset + 20), versionNameOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(verdefOffset + 24), 0);
+        }
 
         var dynamicHeaderIndex = file.ProgramHeaders.ToList().FindIndex(header => header.Type == ElfConstants.PtDynamic);
         Assert.True(dynamicHeaderIndex >= 0);
         var dynamicHeader = file.ProgramHeaders[dynamicHeaderIndex];
         var dynamicFileOffset = checked((int)dynamicHeader.Offset);
-        var dynamicCapacity = checked((int)(dynamicHeader.FileSize / ElfConstants.DynamicEntrySize64));
+        if (includeVerdef)
+        {
+            // Expand the second PT_LOAD / PT_DYNAMIC / PT_GNU_RELRO backwards by 0x40
+            // into zero-filled padding before .dynamic so DT_VERDEF/DT_VERDEFNUM fit cleanly.
+            const ulong expansion = 0x40;
+            var newDynamicOffset = dynamicHeader.Offset - expansion;
+            var newDynamicAddress = dynamicHeader.VirtualAddress - expansion;
+            var newDynamicSize = dynamicHeader.FileSize + expansion;
+            var oldDynamicBytes = source.AsSpan(dynamicFileOffset, checked((int)dynamicHeader.FileSize)).ToArray();
+            oldDynamicBytes.CopyTo(source.AsSpan(checked((int)newDynamicOffset)));
+            dynamicFileOffset = checked((int)newDynamicOffset);
+
+            var phdrBase = checked((int)file.Header.ProgramHeaderOffset);
+            for (var index = 0; index < file.ProgramHeaders.Count; index++)
+            {
+                var header = file.ProgramHeaders[index];
+                if (header.Offset == dynamicHeader.Offset)
+                {
+                    var phdrOffset = phdrBase + (index * file.Header.ProgramHeaderEntrySize);
+                    BinaryPrimitives.WriteUInt64LittleEndian(
+                        source.AsSpan(phdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                        header.Offset - expansion);
+                    BinaryPrimitives.WriteUInt64LittleEndian(
+                        source.AsSpan(phdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                        header.VirtualAddress - expansion);
+                    BinaryPrimitives.WriteUInt64LittleEndian(
+                        source.AsSpan(phdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                        header.PhysicalAddress - expansion);
+                    BinaryPrimitives.WriteUInt64LittleEndian(
+                        source.AsSpan(phdrOffset + ElfProgramHeaderOffsets.FileSize),
+                        header.FileSize + expansion);
+                    BinaryPrimitives.WriteUInt64LittleEndian(
+                        source.AsSpan(phdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                        header.MemorySize + expansion);
+                }
+            }
+
+            var sectionBase = checked((int)file.Header.SectionHeaderOffset);
+            var dynamicSectionOffset = sectionBase + (6 * file.Header.SectionHeaderEntrySize);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(dynamicSectionOffset + 16), newDynamicAddress);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(dynamicSectionOffset + 24), newDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(dynamicSectionOffset + 32), newDynamicSize);
+        }
+
         var nullIndex = file.DynamicEntries.Count - 1;
-        Assert.True(nullIndex + 4 < dynamicCapacity);
         var strszIndex = file.DynamicEntries.ToList().FindIndex(entry => entry.Tag == ElfConstants.DtStrSz);
         Assert.True(strszIndex >= 0);
         BinaryPrimitives.WriteUInt64LittleEndian(
@@ -678,7 +1096,15 @@ public sealed class DynamicImportOwnerWorkflowTests
         WriteDynamicEntry(source, dynamicFileOffset, nullIndex + 1, ElfConstants.DtVersym, versionTableAddress);
         WriteDynamicEntry(source, dynamicFileOffset, nullIndex + 2, ElfConstants.DtVerneed, versionNeedAddress);
         WriteDynamicEntry(source, dynamicFileOffset, nullIndex + 3, ElfConstants.DtVerneedNum, 1);
-        WriteDynamicEntry(source, dynamicFileOffset, nullIndex + 4, ElfConstants.DtNull, 0);
+        var nextDynamicSlot = nullIndex + 4;
+        if (includeVerdef)
+        {
+            WriteDynamicEntry(source, dynamicFileOffset, nextDynamicSlot, ElfConstants.DtVerdef, versionDefAddress);
+            WriteDynamicEntry(source, dynamicFileOffset, nextDynamicSlot + 1, ElfConstants.DtVerdefNum, 1);
+            nextDynamicSlot += 2;
+        }
+
+        WriteDynamicEntry(source, dynamicFileOffset, nextDynamicSlot, ElfConstants.DtNull, 0);
 
         var relaTableDynamicIndex = file.DynamicEntries.ToList().FindIndex(entry => entry.Tag == ElfConstants.DtRela);
         Assert.True(relaTableDynamicIndex >= 0);
@@ -1100,7 +1526,9 @@ public sealed class DynamicImportOwnerWorkflowTests
         VirtualAddress? callAddress = null,
         SemanticSourceRange? gotRange = null,
         VirtualAddress? relocationTableAddress = null,
-        uint? symbolNameOffset = null) =>
+        uint? symbolNameOffset = null,
+        ushort? symbolVersionIndexRaw = null,
+        SemanticDynamicImportVersionRequirement? versionRequirement = null) =>
         new(
             callAddress is { } changedCall ? SemanticEntityId.Instruction(changedCall) : owner.CallIdentity,
             callAddress ?? owner.CallAddress,
@@ -1127,8 +1555,8 @@ public sealed class DynamicImportOwnerWorkflowTests
             owner.SymbolSectionIndex,
             owner.SymbolValue,
             owner.SymbolSize,
-            owner.SymbolVersionIndexRaw,
-            owner.VersionRequirement);
+            symbolVersionIndexRaw ?? owner.SymbolVersionIndexRaw,
+            versionRequirement ?? owner.VersionRequirement);
 
     private static string Sha256(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
