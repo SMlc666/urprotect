@@ -520,6 +520,74 @@ public sealed class CliApplicationTests
         Assert.Equal(accepted, ProvesStackFailure(file));
     }
 
+    [Theory]
+    [InlineData("ordinary", true)]
+    [InlineData("unrelated-definition", true)]
+    [InlineData("definition", false)]
+    [InlineData("hidden-definition", false)]
+    [InlineData("duplicate", false)]
+    [InlineData("alias", false)]
+    [InlineData("hidden-only", false)]
+    [InlineData("hash", false)]
+    public void TerminalVersionRequiresUniqueIndexAndHash(string mutation, bool accepted)
+    {
+        var bytes = StackFailureFixture();
+        switch (mutation)
+        {
+            case "definition":
+            case "hidden-definition":
+            case "unrelated-definition":
+                // Use spare DT_NULL rows and a mapped, unselected range for one VERDEF.
+                Write64(0xfdc0 + 25 * 16, ElfConstants.DtVerdef);
+                Write64(0xfdc8 + 25 * 16, 0x600);
+                Write64(0xfdc0 + 26 * 16, ElfConstants.DtVerdefNum);
+                Write64(0xfdc8 + 26 * 16, 1);
+                bytes.AsSpan(0x600, 28).Clear();
+                bytes[0x600] = 1;
+                bytes[0x604] = mutation == "unrelated-definition" ? (byte)3 : (byte)2;
+                bytes[0x605] = mutation == "hidden-definition" ? (byte)0x80 : (byte)0;
+                bytes[0x606] = 1;
+                bytes.AsSpan(0x418, 4).CopyTo(bytes.AsSpan(0x608));
+                bytes[0x60c] = 20;
+                bytes[0x614] = 0xa2;
+                break;
+            case "duplicate":
+            case "alias":
+                // Keep the original plain auxiliary and append a duplicate or high-bit alias.
+                bytes[0x40a] = 2;
+                bytes.AsSpan(0x418, 16).CopyTo(bytes.AsSpan(0x600));
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x424), 0x600 - 0x418);
+                if (mutation == "alias")
+                {
+                    bytes[0x607] |= 0x80;
+                }
+
+                break;
+            case "hidden-only": bytes[0x41f] |= 0x80; break;
+            case "hash": bytes[0x418] ^= 1; break;
+        }
+
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(ElfParserUtilities.TryReadString(file.DynamicMetadata.StringTable, file.DynamicSymbols[7].Name, out var importName));
+        Assert.Equal("__stack_chk_fail", importName);
+        Assert.Equal("GLIBC_2.17", Assert.Single(file.SymbolVersions.NeededVersions).Auxiliaries[0].Name);
+        Assert.True(TlsStructuralAdapter.IsExactAarch64PltStub(file, 0x5a0, 0x1ffd0));
+        Assert.Equal(accepted, ProvesStackFailure(file));
+        var selected = Assert.Single(file.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_unknown");
+        var result = RunProtect(bytes, selected);
+        Assert.Equal(accepted, result.OutputExists);
+        Assert.Equal((int)(accepted ? ProductExitCode.Success : ProductExitCode.Validation), result.ExitCode);
+        if (!accepted)
+        {
+            Assert.Contains("ProtectionUnsupportedInstruction", result.Stdout, StringComparison.Ordinal);
+        }
+
+        void Write64(int offset, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+    }
+
     private static bool ProvesStackFailure(ElfFile file) =>
         new NonReturningCallEvidenceProvider(file, new AsmStoneAdapter(), new UnwindFdeOwnerEvidenceProvider(file))
             .TryResolveCall(0x6a0, 0x5a0, out _);

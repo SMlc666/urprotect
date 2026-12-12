@@ -1,3 +1,4 @@
+using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
@@ -425,9 +426,15 @@ internal sealed class NonReturningCallEvidenceProvider
             return false;
         }
 
+        if (file.SymbolVersions.DefinedVersions.Any(definition =>
+                new SymbolVersionIndex(definition.Index).Index == versionIndex.Index))
+        {
+            return false;
+        }
+
         var versionOwners = file.SymbolVersions.NeededVersions
             .SelectMany(need => need.Auxiliaries.Select(auxiliary => (Need: need, Auxiliary: auxiliary)))
-            .Where(pair => pair.Auxiliary.Other == versionIndex.Index)
+            .Where(pair => new SymbolVersionIndex(pair.Auxiliary.Other).Index == versionIndex.Index)
             .ToArray();
         if (versionOwners.Length != 1)
         {
@@ -435,11 +442,13 @@ internal sealed class NonReturningCallEvidenceProvider
         }
 
         var versionOwner = versionOwners[0];
-        if (versionOwner.Need.Version != 1
+        if (versionOwner.Auxiliary.Other != versionIndex.Index
+            || versionOwner.Need.Version != 1
             || versionOwner.Need.AuxiliaryCount == 0
             || versionOwner.Need.AuxiliaryCount != versionOwner.Need.Auxiliaries.Count
             || string.IsNullOrWhiteSpace(versionOwner.Need.FileName)
             || string.IsNullOrWhiteSpace(versionOwner.Auxiliary.Name)
+            || versionOwner.Auxiliary.Hash != ComputeElfHash(versionOwner.Auxiliary.Name)
             || file.DynamicMetadata.NeededLibraries.Count(library =>
                 string.Equals(library, versionOwner.Need.FileName, StringComparison.Ordinal)) != 1)
         {
@@ -459,6 +468,28 @@ internal sealed class NonReturningCallEvidenceProvider
         }
 
         return false;
+    }
+
+    private static uint ComputeElfHash(string value)
+    {
+        uint hash = 0;
+        foreach (var current in Encoding.UTF8.GetBytes(value))
+        {
+            unchecked
+            {
+                hash = (hash << 4) + current;
+            }
+
+            var high = hash & 0xF0000000U;
+            if (high != 0)
+            {
+                hash ^= high >> 24;
+            }
+
+            hash &= ~high;
+        }
+
+        return hash;
     }
 
     private bool IsWritableFileBackedJumpSlot(ulong address) =>
