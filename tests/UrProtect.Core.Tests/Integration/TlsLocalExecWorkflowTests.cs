@@ -443,9 +443,13 @@ public sealed class TlsLocalExecWorkflowTests
     [InlineData("descriptor-second-word-overlaps-resolver-got", false)]
     [InlineData("descriptor-overlaps-plt-got", false)]
     [InlineData("descriptor-second-word-overlaps-plt-got", false)]
+    [InlineData("descriptor-overlaps-plt-got-header-word1", false)]
+    [InlineData("descriptor-overlaps-plt-got-header-word2", false)]
     [InlineData("resolver-got-overlaps-stub", false)]
     [InlineData("plt-got-overlaps-stub", false)]
     [InlineData("resolver-got-overlaps-plt-got", false)]
+    [InlineData("resolver-got-overlaps-plt-got-header-word1", false)]
+    [InlineData("resolver-got-overlaps-plt-got-header-word2", false)]
     [Trait("Category", "TlsDesc")]
     public void TlsDescResolverCannotOverlapDescriptorOrGotSlots(string mutation, bool accepted)
     {
@@ -537,8 +541,8 @@ public sealed class TlsLocalExecWorkflowTests
     [Theory]
     [InlineData("ordinary", true)]
     [InlineData("gnu-style-ordinary", true)]
-    [InlineData("unrelated-rela", true)]
-    [InlineData("unrelated-relr", true)]
+    [InlineData("unrelated-rela", false)]
+    [InlineData("unrelated-relr", false)]
     [InlineData("stub-rela-start", false)]
     [InlineData("stub-rela-last-word", false)]
     [InlineData("gnu-style-stub-rela-last-word", false)]
@@ -2820,6 +2824,12 @@ public sealed class TlsLocalExecWorkflowTests
             case "descriptor-second-word-overlaps-plt-got":
                 descriptorAddress = 0x1028UL;
                 break;
+            case "descriptor-overlaps-plt-got-header-word1":
+                descriptorAddress = 0x1038UL;
+                break;
+            case "descriptor-overlaps-plt-got-header-word2":
+                descriptorAddress = 0x1040UL;
+                break;
             case "resolver-got-overlaps-stub":
                 useWxLoad = true;
                 resolverGotAddress = 0x1640UL;
@@ -2830,6 +2840,12 @@ public sealed class TlsLocalExecWorkflowTests
                 break;
             case "resolver-got-overlaps-plt-got":
                 pltGotAddress = resolverGotAddress;
+                break;
+            case "resolver-got-overlaps-plt-got-header-word1":
+                resolverGotAddress = 0x1038UL;
+                break;
+            case "resolver-got-overlaps-plt-got-header-word2":
+                resolverGotAddress = 0x1040UL;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);

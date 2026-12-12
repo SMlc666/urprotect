@@ -526,6 +526,7 @@ public static class TlsStructuralAdapter
                 && memoryBase.Index == index)));
 
     private readonly record struct ProtectedAddressRange(ulong Start, ulong Size);
+    private const ulong PltGotHeaderSize = 3 * sizeof(ulong);
 
     /// <summary>
     /// Verifies that the approved zero-addend PLT <c>R_AARCH64_JUMP_SLOT</c>
@@ -539,12 +540,27 @@ public static class TlsStructuralAdapter
     {
         ArgumentNullException.ThrowIfNull(file);
         var slot = approved.Offset;
-        return slot % sizeof(ulong) == 0
-            && HasExclusiveRelocationOwnership(
+        var slotRange = new ProtectedAddressRange(slot, sizeof(ulong));
+        var stubRange = new ProtectedAddressRange(stub, 4 * sizeof(uint));
+        if (slot % sizeof(ulong) != 0
+            || !TryGetWritablePltGotRange(file, out var pltGot)
+            || !AreRangesPairwiseDisjoint(
+                slotRange,
+                stubRange,
+                new ProtectedAddressRange(pltGot, PltGotHeaderSize)))
+        {
+            return false;
+        }
+
+        return HasExclusiveRelocationOwnership(
                 file,
                 approved,
-                new ProtectedAddressRange(slot, sizeof(ulong)),
-                new[] { new ProtectedAddressRange(stub, 4 * sizeof(uint)) });
+                slotRange,
+                new[]
+                {
+                    stubRange,
+                    new ProtectedAddressRange(pltGot, PltGotHeaderSize),
+                });
     }
 
     /// <summary>
@@ -564,11 +580,13 @@ public static class TlsStructuralAdapter
         var descriptor = approved.Offset;
         var pltRange = new ProtectedAddressRange(pltAddress, 6 * sizeof(uint));
         var resolverGotRange = new ProtectedAddressRange(resolverGotAddress, sizeof(ulong));
-        var pltGotRange = new ProtectedAddressRange(pltGotAddress, sizeof(ulong));
+        var pltGotRange = new ProtectedAddressRange(pltGotAddress, PltGotHeaderSize);
         return descriptor % sizeof(ulong) == 0
             && resolverGotAddress % sizeof(ulong) == 0
             && pltGotAddress % sizeof(ulong) == 0
             && pltAddress % sizeof(uint) == 0
+            && TryGetWritablePltGotRange(file, out var declaredPltGot)
+            && declaredPltGot == pltGotAddress
             && AreRangesPairwiseDisjoint(pltRange, resolverGotRange, pltGotRange)
             && HasExclusiveRelocationOwnership(
                 file,
@@ -671,7 +689,7 @@ public static class TlsStructuralAdapter
                 new ProtectedAddressRange(owner.DescriptorRange.VirtualAddress.Value, owner.DescriptorRange.Size),
                 new ProtectedAddressRange(owner.ResolverPltRange.VirtualAddress.Value, owner.ResolverPltRange.Size),
                 new ProtectedAddressRange(owner.ResolverGotRange.VirtualAddress.Value, owner.ResolverGotRange.Size),
-                new ProtectedAddressRange(owner.PltGot.Value, sizeof(ulong)))
+                new ProtectedAddressRange(owner.PltGot.Value, PltGotHeaderSize))
             && AreRangesPairwiseDisjoint(
                 new ProtectedAddressRange(owner.DescriptorRange.FileOffset.Value, owner.DescriptorRange.Size),
                 new ProtectedAddressRange(owner.ResolverPltRange.FileOffset.Value, owner.ResolverPltRange.Size),
@@ -705,6 +723,11 @@ public static class TlsStructuralAdapter
             segment.ContainsVirtualAddress(address, size)
             && segment.ContainsFileOffset(fileOffset.Value, size)
             && (segment.Flags & ElfConstants.PfW) != 0) == 1;
+
+    private static bool TryGetWritablePltGotRange(ElfFile file, out ulong pltGot) =>
+        TryGetDynamicAddress(file, ElfConstants.DtPltGot, out pltGot)
+        && pltGot % sizeof(ulong) == 0
+        && IsWritableFileBackedRange(file, pltGot, PltGotHeaderSize);
 
     private static bool IsExecutableFileBackedRange(ElfFile file, ulong address, ulong size) =>
         file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var fileOffset)
@@ -836,17 +859,17 @@ public static class TlsStructuralAdapter
             || resolverGotOffset.Value % sizeof(ulong) != 0
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(pltGot),
-                sizeof(ulong),
+                PltGotHeaderSize,
                 out var pltGotOffset)
             || pltGotOffset.Value % sizeof(ulong) != 0
             || !IsWritableFileBackedRange(file, fact.Relocation.Offset, 2 * sizeof(ulong))
             || !IsWritableFileBackedRange(file, descriptorGot, sizeof(ulong))
-            || !IsWritableFileBackedRange(file, pltGot, sizeof(ulong))
+            || !IsWritableFileBackedRange(file, pltGot, PltGotHeaderSize)
             || !AreRangesPairwiseDisjoint(
                 new ProtectedAddressRange(descriptorFileOffset.Value, 2 * sizeof(ulong)),
                 new ProtectedAddressRange(resolverPltOffset.Value, 6 * sizeof(uint)),
                 new ProtectedAddressRange(resolverGotOffset.Value, sizeof(ulong)),
-                new ProtectedAddressRange(pltGotOffset.Value, sizeof(ulong)))
+                new ProtectedAddressRange(pltGotOffset.Value, PltGotHeaderSize))
             || !IsExactTlsDescResolverStub(file, descriptorPlt, descriptorGot, pltGot)
             || !HasExclusiveTlsDescBinding(file, descriptorPlt, descriptorGot, pltGot, fact.Relocation))
         {

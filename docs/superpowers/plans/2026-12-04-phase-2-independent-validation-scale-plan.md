@@ -1212,10 +1212,14 @@ historical evidence, and support-promotion boundaries unchanged.
       changing parser or proof code. The 11 cases were red before the parser
       change and pass after it; bounded version-table and GNU-hash parser
       controls pass as well.
-- [ ] Treat `DT_PLTGOT` as the complete three-word loader-owned header range
+- [x] Treat `DT_PLTGOT` as the complete three-word loader-owned header range
       `[DT_PLTGOT, DT_PLTGOT + 3 * sizeof(ulong))` in PLT-import and TLSDESC
       ownership, descriptor projection, and retained-owner disjointness.
-      Regressions cover GOT[1]/GOT[2] aliases and a competing writer at GOT[2].
+      Regressions cover GOT[1]/GOT[2] aliases and competing RELA/RELR writers
+      at GOT[2]. The PLT alias cases and the TLSDESC header-word/competing-
+      writer cases were red before the change; afterward the focused PLT and
+      TLSDESC matrices passed 3/3, 18/18, and 27/27. Local-dynamic resolver
+      writer/stub and existing TLS owner controls passed 19/19.
 - [ ] Update `README.md` and `fixtures/real-samples/README.md` with the hosted
       PR-tier record attributed to run `#48981502183`, full head SHA
       `816e2bdccc2279421026656c22cf99ec9ef52089`, PR #62, and branch

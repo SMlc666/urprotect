@@ -524,6 +524,40 @@ public sealed class CliApplicationTests
 
     [Theory]
     [InlineData("ordinary", true)]
+    [InlineData("pltgot-overlaps-slot", false)]
+    [InlineData("pltgot-overlaps-stub", false)]
+    public void TerminalImportReservesAllThreeLoaderWrittenPltGotWords(string mutation, bool accepted)
+    {
+        var bytes = StackFailureFixture();
+        var baseline = ElfParser.Parse(bytes);
+        Assert.True(baseline.IsSuccess, string.Join(Environment.NewLine, baseline.Diagnostics));
+        var approved = Assert.Single(baseline.File!.RelaRelocations, relocation =>
+            relocation.IsPlt
+            && relocation.Type == ElfConstants.RArm64JumpSlot
+            && relocation.Offset == 0x1FFD0);
+
+        switch (mutation)
+        {
+            case "ordinary":
+                break;
+            case "pltgot-overlaps-slot":
+                WriteDynamicTagValue(bytes, ElfConstants.DtPltGot, approved.Offset);
+                break;
+            case "pltgot-overlaps-stub":
+                bytes[0x44] |= (byte)ElfConstants.PfW;
+                WriteDynamicTagValue(bytes, ElfConstants.DtPltGot, 0x5A0);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Equal(accepted, ProvesStackFailure(parsed.File!));
+    }
+
+    [Theory]
+    [InlineData("ordinary", true)]
     [InlineData("unrelated-definition", true)]
     [InlineData("definition", false)]
     [InlineData("hidden-definition", false)]
@@ -979,6 +1013,20 @@ public sealed class CliApplicationTests
         "__stack_chk_fail\0"u8.CopyTo(input.AsSpan(0x340 + 0x33));
         BinaryPrimitives.WriteUInt32LittleEndian(input.AsSpan(0x220 + 7 * 24), 0x33);
         return input;
+    }
+
+    private static void WriteDynamicTagValue(byte[] bytes, ulong tag, ulong value)
+    {
+        var parsed = ElfParser.Parse(bytes);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var dynamicHeader = Assert.Single(file.ProgramHeaders, header => header.Type == ElfConstants.PtDynamic);
+        var dynamicIndex = file.DynamicEntries.ToList().FindIndex(entry => entry.Tag == tag);
+        Assert.True(dynamicIndex >= 0);
+        var valueOffset = checked((int)dynamicHeader.Offset
+            + (dynamicIndex * ElfConstants.DynamicEntrySize64)
+            + sizeof(ulong));
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(valueOffset), value);
     }
 
     private static byte[] ReadNoReturnFixture() =>
