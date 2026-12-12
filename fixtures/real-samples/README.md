@@ -907,17 +907,21 @@ failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
 passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
 gate checked 100 projects and all layers.
 
-The latest hosted observation is director-verified
-[run #49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557):
+The latest hosted observation recorded here is director-verified
+[run #49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127):
 PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
-`b02df2805f17982e6907d8560e6a4569b1fee260`, conclusion `failure`.
-`managed-tests` passed 1248/1249; the sole failure was
-`RepeatedRelativeOwnerLookupsEnumerateRelocationTablesOnce` (17 enumerations,
-expected 1). `build-and-test` failed its architecture boundary because
-`Aarch64IndirectCallProofAnalyzer` depended on `SemanticPlanning`.
-`protection-and-tls` passed, and `real-sample-matrix` checked 100 projects and
-all layers. Local follow-up commits fix both failures; this hosted run does
-not verify them.
+`3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`. It reported
+18 successful checks, 0 failing, and 24 skipped; `managed-tests` passed
+1249/1249; `protection-and-tls` passed its 60-row transformed TLS runtime
+matrix (10 accepted, 15 profile-inapplicable, 35 open, 0 outer
+environment-unavailable) and promoted the glibc current-thread HostContext
+general-dynamic, initial-exec, local-dynamic, and TLSDESC tuples; and the
+PR-tier real-sample gate checked 100 projects and all layers. This hosted run
+verifies `3d58203` only, before the round-8 local changes below; it does not
+verify those later edits. The preceding failed run
+[#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557)
+remains historical: it recorded 1248/1249 managed tests and the architecture
+boundary failure, both corrected by the commits included in `3d58203`.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

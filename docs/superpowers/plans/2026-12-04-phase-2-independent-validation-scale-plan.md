@@ -1510,3 +1510,123 @@ At the round 7 checkpoint, the latest hosted observation was run [#49007590738](
 | irssi `dynsym:483` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `8dd08611ddb2b4a7add4d22969527521fb330ab1b01b48c747e4398095b2e7ab` | passed; Native Image matches candidate |
 | tig `dynsym:197` | passed; `bd483c01de8a54d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `b29ed433a2fd96f2af2a6371a2070586d9653ef322bcde25882fb66292b6adb6` | passed; Native Image matches candidate |
 | lua `dynsym:107` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `262d6a4bc6552392e7cec52df87f7821b86419bf823f0d47f8a13904e618d8c3` | passed; Native Image matches candidate |
+
+#### PR #62 round 8 — TLSDESC lazy GOT[2] and shared owner-proof closure
+
+**Scope:** Resolve the agy confirmation re-review at `3d58203` in
+`elim9-rereview7-agy-out.txt`. Keep loader ownership fail-closed across every
+proof, publication, revalidation, and HostContext entry route. Run isolated
+regressions before each production guard and checkpoint-commit each verified
+fix group.
+
+**Whole sibling ownership/proof and entry-route inventory (before code changes):**
+
+| Proof family | Entry routes and current revalidation boundary | Round-8 disposition |
+|---|---|---|
+| Shared relocation-width and exclusive-writer proof | `ElfParserUtilities.HasExclusiveRelocationWriteRange` is consumed by non-object `GLOB_DAT`, relative-pointer ownership, and TLSIE/LD/GD; `TlsStructuralAdapter.HasExclusiveRelocationOwnership` duplicates the RELA/RELR/packed-metadata/PLTGOT scan. `BoundedRelocationOffsetIndex.TryGetUniqueForRange` separately derives widths. | Consolidate into one range-based implementation with approved and no-writer forms, forbidden ranges, and optional bounded dynamic snapshots/counts. Unknown non-`NONE` widths and out-of-range arithmetic remain hard failures. |
+| Object and non-object dynamic imports | `Aarch64IndirectCallProofAnalyzer.TryResolveImportOwner` feeds indirect-call analysis; `SemanticDynamicImportCallContract` revalidates non-object owners; `SemanticGlobDatObjectImportOwnerContract` enforces stricter object/version rules. | Keep existing provenance/version rules and route both production and revalidation through the same complete 8-byte exclusive proof. |
+| External-provider jump-table consumer | `Aarch64JumpTableResolver.TryProveExternalProviderTableConsumer` uses a consumer `GLOB_DAT`; `SemanticExternalJumpTablePublicationValidator` validates final GOT ownership. `SemanticExternalJumpTableProviderReader` separately requires provider table data to be relocation-free. | Preserve provider-table and dependency checks; ensure consumer and published-owner paths share the complete width/metadata/RELR/PLTGOT check. |
+| Same-image RELATIVE pointer owner | `IndirectCallFunctionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner` serves analyzer and target-revalidation queries; `SemanticRelativeRelocationOwnerContract` runs during planning and generic rehydration. | Keep the cached bounded snapshot/counts on every repeated lookup; preserve width, RELR, unsupported-metadata, and header checks. |
+| TLSIE `TLS_TPREL64` GOT owner | `TlsStructuralAdapter.ProjectGotEntry` supplies sequence planning; `ValidateInitialExecGotEntryPreserved` checks source and output; `GenericRehydrationEngine` reprojects source bindings. | Require exact dynamic-or-section semantic owner identity, 8-byte write width, non-PLT status, aligned virtual and file offsets, and shared exclusive/no-writer proof; keep source and output checks. |
+| TLSLD `TLS_DTPMOD64` module owner | `ProjectModuleOwner` feeds function planning and rehydration; `ValidateLocalDynamicModuleOwnerPreserved` checks source/output when called from TLS fixup validation. | Require the expected null-symbol module relocation, non-PLT status, exact 8-byte width, aligned virtual/file offsets, and shared exclusive proof at projection and revalidation. |
+| TLSGD `TLS_DTPMOD64` / `TLS_DTPREL64` pair | `ProjectGeneralDynamicOwners` feeds planning and rehydration; `ValidateDynamicOwnerPreserved` checks each source/output writer and adjacency. | Match full relocation-symbol identity, reject PLT rows and non-8-byte facts, require virtual/file alignment, adjacency, and shared exclusive proof on both words. |
+| PLT `JUMP_SLOT` ownership | `HasExclusivePltImportBinding` serves ordinary imports, `__tls_get_addr`, and non-returning-call proof; PLTGOT GOT[0..2] are loader-owned. | Preserve full 24-byte header reservation and positive PLT/import controls; feed the same shared proof. |
+| TLSDESC descriptor, resolver stub, and resolver GOT | `ProjectDescriptorOwner` / `HasExclusiveTlsDescBinding` validates source; `GenericRehydrationEngine` reprojects the source; `ElfLayoutMaterializer.ValidateTlsDescriptorOwnerPreserved` currently preserves ranges and bytes without re-running the exclusive proof. `DT_TLSDESC_GOT == DT_PLTGOT+16` intentionally aliases GOT[2]. | Reject the exact GOT[2] alias when a validated lazy `DT_JMPREL` table has any `JUMP_SLOT`; accept only no-lazy-PLT or one of the three explicit BIND_NOW signals. Reproject and prove the final output owner. Test GOT[3] as the separate lazy slot so overlap cannot mask the guard. |
+| HostContext relocated pointer and raw slot | `HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer` and `TryReadLifecycleArrayPointer` use the bounded index, then resolve relative or raw bytes. | Pass the index snapshot/counts to all shared owner/no-writer checks; keep complete 8-byte overlap and PLTGOT checks for both routes. |
+| HostContext executable mutation and instruction entry | `HostContextClosedEntryInventory.HasUnmodeledLoaderMutationOrInterposition` tests relocation start points against executable segments; `HasRelocationAt` asks `HasAny(address)` for a 4-byte instruction. | Intersect full loader write ranges with executable segments; fail closed on unknown width; use `[instruction, instruction+4)` and reject width/partial overlap. |
+| Dynamic relocation metadata and RELR | Every dynamic writer proof validates RELA table metadata and RELR; TLSDESC JUMP_SLOT inspection depends on the validated PLT table and BIND_NOW metadata. | Keep duplicate/partial/malformed table metadata fail-closed; validate singleton BIND_NOW signal tags before interpreting their bits; retain unrelated RELR acceptance. |
+
+**Pre-fix evidence:** Corrected the old lazy-JUMP_SLOT fixture so the resolver
+still aliases GOT[2] at `0x1040` while the ordinary PLT relocation writes GOT[3]
+at `0x1048`. The focused direct invocation now fails as required before the
+guard exists: expected projection failure, observed success (`0 passed, 1
+failed`). The standard VSTest host compiled the test project but did not return
+after test-host startup; it was interrupted and is not counted as a test
+result. The project's direct invoker is available in the test output and is
+used for bounded fact-level red/green checks. Before the other guards landed,
+isolated TLSIE/LD/GD width, symbol-identity, alignment, RELR and PLTGOT cases;
+TLSIE/LD/GD output-writer checks; and HostContext spanning-write, partial
+instruction-write, and repeated-owner-enumeration checks also reproduced the
+reviewed gaps. The corrected suite keeps the unrelated-single-RELR accepted
+control green. During final range-index verification, the synthetic `R_NONE`
+case confirmed that the no-op row claims no intersecting range; its deliberately
+mismatched dynamic-table count remains unresolved by full resolution.
+
+**Acceptance and checkpoints:**
+
+- [x] Add isolated TLSDESC GOT[3] lazy-JUMP_SLOT rejection and accepted controls for no JUMP_SLOT, `DT_BIND_NOW`, `DT_FLAGS & DF_BIND_NOW`, and `DT_FLAGS_1 & DF_1_NOW`.
+- [x] Add separate red-before-fix regressions for TLSIE, TLSLD, TLSGD symbol identity, PLT-row, virtual/file alignment, competing GOT[0..2] writers, RELR, spanning COPY, and TLSDESC final-output revalidation.
+- [x] Add shared-range regressions for HostContext executable segment spans and 4-byte instruction-range partial writes; retain repeated relative-owner enumeration at one scan and its existing row bound.
+- [x] Centralize ownership implementation and pass the bounded relocation snapshot/counts through all repeated owner and no-writer routes.
+- [x] Run each focused suite, architecture checks, required Python validators, and the five policy-locked rows (`gawk`, `graphviz`, `irssi`, `tig`, `lua`). Record the exact outcomes and hashes below.
+- [x] Update `README.md`, `fixtures/real-samples/README.md`, and the TLS rewrite specification with the final hosted attribution. Preserve older run records and avoid attributing local commits to hosted evidence.
+- [x] Checkpoint-commit the verified code and regression group (`5f5dc8f`) and the final docs/evidence update; never push or touch `main`.
+
+**Round 8 implementation and verification:**
+
+- `ElfParserUtilities.HasExclusiveRelocationOwnership` is now the shared
+  width-aware writer/no-writer proof. TLS, import, relative-pointer, and
+  external-provider routes use it; the duplicate TLS writer scan is removed.
+  The bounded index supplies its ordered RELA snapshot and row counts to
+  repeated proofs, skips `R_NONE` as a no-op for range queries, and retains the
+  262,144-row budget. HostContext raw pointer routes use those cached facts;
+  executable mutation checks intersect full relocation widths and compare
+  complete 4-byte instruction ranges.
+- TLSIE, TLSLD, and TLSGD owners require exact relocation facts, 8-byte widths,
+  correct symbol identity where applicable, non-PLT rows, virtual and mapped
+  file alignment, and disjoint RELA/RELR/PLTGOT ownership. Source and output
+  materializers revalidate the same proof. TLSDESC GOT[2] is accepted with no
+  lazy `JUMP_SLOT` or an explicit BIND_NOW signal, and rejected when validated
+  `DT_JMPREL` contains a lazy `JUMP_SLOT`; output reprojects the owner before
+  publication.
+- Red-before-fix checks failed for the corrected GOT[3] lazy-writer case
+  (unexpected projection success) and TLSDESC output revalidation (unexpected
+  preservation). TLS owner fact and output-writer fixtures also failed before
+  their guards. The green TLSDESC matrices passed resolver alias 22/22,
+  competing writers/addend 27/27, duplicate/partial RELR metadata 31/31, and
+  output revalidation 1/1. TLSIE/LD/GD checks passed: PLTGOT header isolation
+  1/1; LD alignment/owner cases 4/4; GD identity/width cases 6/6; IE
+  alignment/identity/width 4/4 and file alignment 1/1; RELR 3/3; spanning
+  `COPY` writers 3/3; output writers 3/3; and valid IE/LD flow controls 2/2.
+- Import, provider, index, and HostContext direct-invoker regressions passed:
+  dynamic `GLOB_DAT` source/rehydration checks 2/2; typed provider baseline
+  1/1, provider-owner tampering 3/3, and final-output forgeries 15/15; terminal
+  PLT stub overlap 3/3, PLTGOT header reservation 5/5, and RELR metadata 31/31;
+  six bounded-index facts 6/6; relative-owner RELRO 2/2, PLTGOT 1/1, and
+  repeated enumeration 1/1; HostContext full-range, partial-instruction, exec
+  load, and RELR checks 4/4. `R_NONE` has no range ownership, while a supplied
+  index inconsistent with the fixture's dynamic table fails full resolution.
+  The unrelated-single-RELR controls remained accepted.
+- Debug managed-test and final Release CLI builds succeeded with zero warnings
+  or errors. Architecture boundary self-test and AArch64 encoding boundary
+  check passed; protection policy validation passed; the metadata-only
+  registry check passed for 100 projects; runtime closure validation passed
+  for 100 identities across three runtime families; and the encoding-boundary
+  Python tests passed 3/3. `git diff --check` passed.
+- All five policy-locked archive/member digest pairs were rechecked. Final
+  Release `protect`, `protect-image`, and separate `rehydrate-image` replay
+  used the exact selectors below. Four Native Images match their candidate
+  hashes. Graphviz remains a producer rejection for three object-import
+  `IndirectTargetUnresolved` diagnostics and has no Protected Image or Native
+  Image. These local x86_64 materialization checks do not execute AArch64
+  behavior or change support classifications.
+
+| Locked row and selector | Archive SHA-256 / ELF member SHA-256 | Final candidate | Protected Image | Separate rehydration |
+|---|---|---|---|---|
+| gawk `dynsym:316` | `38f1cfc73847954dd2a0a94e414472a0d6ea0d1bb0c399d1f6e1948e15ff5880` / `8c1047d2cba2bc915c7c6ae3a1f1bc756c20c8c3d00238759f8353bba6ba2c43` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `48edd79a6ab1875671731b6d6a0c7dc564af4d9f68d53222da4d1556116dbfee` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | `74f3147ffdf33c58ee70189b350d6f719c387806aff6c6786c7975bb0b6f91d4` / `da7bcc5d49d04c60337091f3cd4a9279b0455c1dfa1af6763caf42c7678c3512` | rejected; three object-import `IndirectTargetUnresolved` diagnostics; no candidate | producer rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | `a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44` / `13b2602f60066a35318d2dc451250f650970c30309ccdce2b0113e5f8d147db5` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `04564e0701a0ef50a91b1d5064a607466ec7ae0905fee4aea73102bc83926c80` | passed; Native Image matches candidate |
+| tig `dynsym:197` | `d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530` / `3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321` | passed; `bd483c01de8a54d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `93eacb5bb80eb3cf264f2413c8b37ee5bf105251808c2e67a8681766178ff4b2` | passed; Native Image matches candidate |
+| lua `dynsym:107` | `fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b` / `d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `845aa8d11cd2ec39c96a38d1ee846d535771edd0c37981cf346ed98a5f069049` | passed; Native Image matches candidate |
+
+At the final documentation checkpoint, the latest hosted observation is run
+[#49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127),
+PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
+`3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`: 18
+successful checks, 0 failing, 24 skipped; managed tests 1249/1249;
+`protection-and-tls` 60 rows (10 accepted, 15 profile-inapplicable, 35 open,
+0 outer environment-unavailable), including four promoted glibc current-thread
+HostContext tuples; and the real-sample gate checked 100 projects and all
+layers. This run predates round-8 local edits. Run #49024295557 remains
+historical and records the previous enumeration and architecture failures.
+The code checkpoint is `5f5dc8f`; the docs/evidence checkpoint follows it.
