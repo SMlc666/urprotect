@@ -454,6 +454,51 @@ public sealed class CliApplicationTests
             diagnostic.GetProperty("code").GetString() == "ProtectionUnsupportedInstruction");
     }
 
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("provider", false)]
+    [InlineData("version", false)]
+    [InlineData("addend", false)]
+    [InlineData("competing-slot", false)]
+    [InlineData("stub", false)]
+    public void TerminalStackFailureRequiresExactImport(string mutation, bool accepted)
+    {
+        var input = StackFailureFixture();
+        switch (mutation)
+        {
+            case "provider": input[0x340 + 0x98] = (byte)'X'; break;
+            case "version": input[0x340 + 0xa2] = (byte)'X'; break;
+            case "addend": input[0x518 + 16] = 1; break;
+            case "competing-slot":
+                // Move only the unrelated __gmon_start__ relocation to the same slot.
+                BinaryPrimitives.WriteUInt64LittleEndian(input.AsSpan(0x500), 0x1ffd0);
+                break;
+            case "stub": input[0x5ac] ^= 0x20; break;
+        }
+
+        var parsed = ElfParser.Parse(input);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_unknown");
+        var result = RunProtect(input, selected);
+        Assert.Equal(accepted, result.OutputExists);
+        Assert.Equal((int)(accepted ? ProductExitCode.Success : ProductExitCode.Validation), result.ExitCode);
+        if (!accepted)
+        {
+            Assert.Contains("ProtectionUnsupportedInstruction", result.Stdout, StringComparison.Ordinal);
+        }
+    }
+
+    internal static byte[] StackFailureFixture()
+    {
+        var input = ReadNoReturnFixture();
+        // Reuse the suffix of a weak import string for dynsym 7 (puts).
+        // Keep its GLIBC_2.17 requirement, slot and single-BL caller intact.
+        "__stack_chk_fail\0"u8.CopyTo(input.AsSpan(0x340 + 0x33));
+        BinaryPrimitives.WriteUInt32LittleEndian(input.AsSpan(0x220 + 7 * 24), 0x33);
+        return input;
+    }
+
     private static byte[] ReadNoReturnFixture() =>
         File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, NoReturnFixturePath));
 

@@ -23,6 +23,7 @@ internal sealed class NonReturningCallEvidenceProvider
         ("exit", "GLIBC_2.17", "libc.so.6"),
         ("_exit", "GLIBC_2.17", "libc.so.6"),
         ("abort", "GLIBC_2.17", "libc.so.6"),
+        ("__stack_chk_fail", "GLIBC_2.17", "libc.so.6"),
         ("_Unwind_Resume", "GCC_3.0", "libgcc_s.so.1"),
     ];
 
@@ -348,7 +349,10 @@ internal sealed class NonReturningCallEvidenceProvider
                 return (Relocation: relocation, Name: name, Version: version, Provider: provider);
             })
             .ToArray();
-        if (owners.Length != 1)
+        // Count competing writers even when their symbol or addend is not approved.
+        if (owners.Length != 1
+            || file.RelaRelocations.Count(relocation =>
+                relocation.Offset == owners[0].Relocation.Offset) != 1)
         {
             return false;
         }
