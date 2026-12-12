@@ -901,16 +901,16 @@ for those object owners.
 
 The dated replay table above and post-fix replays record local CLI and
 rehydration outcomes only. The latest hosted PR-tier CI record is
-director-verified [run #48981502183](https://github.com/SMlc666/urprotect/actions/runs/48981502183):
+director-verified [run #49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738):
 PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
-`816e2bdccc2279421026656c22cf99ec9ef52089`, completed with `success`.
+`e1572f2cc31fcb46c5b751c852ec6dbf67091aff`, completed with `success`.
 `gh pr checks 62` reported 18 successful, 0 failing, and 24 skipped checks;
-`managed-tests` passed 1216/1216, and `real-sample-matrix` reported
-`PASS real-sample evidence gate: tier=pr; checked 100 projects and all layers`.
-This hosted head includes the earlier PR #62 review fixes (`H1`, `H2`, `M1`,
-`M2`, `H-S1`, `M-S1`, `H-S2`), `H-R4` (`0b96ee0`), and the `DT_RELACOUNT`
-fix (`816e2bd`). It predates the round 6 local changes in this branch and does
-not verify them.
+`managed-tests` passed 1236/1236. `protection-and-tls` passed, including the
+60-row transformed TLS runtime matrix (10 accepted, 15 profile-inapplicable,
+35 open, and 0 outer environment-unavailable rows). `real-sample-matrix`
+reported `PASS real-sample evidence gate: tier=pr; checked 100 projects and
+all layers`. This hosted observation verifies `e1572f2`; it predates and does
+not verify the round 7 local commits.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified
