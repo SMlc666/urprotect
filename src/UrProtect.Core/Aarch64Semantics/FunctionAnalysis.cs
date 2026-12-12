@@ -73,6 +73,49 @@ public sealed record Aarch64FunctionAnalysis(
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
     IReadOnlyList<Diagnostic> Diagnostics)
 {
+    // A null continuation is meaningful only for the final word. Keep the
+    // call target edge even when the callee is proven not to return.
+    internal static bool TryGetCallContinuation(
+        Aarch64BasicBlock block,
+        ElfFunctionSymbol function,
+        out ulong? continuation)
+    {
+        continuation = null;
+        if (block.Instructions.Count == 0 || block.Successors.Count != 2
+            || !function.TryGetEnd(out var end))
+        {
+            return false;
+        }
+
+        var last = block.Instructions[^1];
+        if (last.Decode.Instruction is not
+            { ControlFlow: Aarch64ControlFlowKind.DirectCall, DirectTarget: { } target }
+            || last.Address < function.Value || last.Address >= end || end - last.Address < sizeof(uint))
+        {
+            return false;
+        }
+
+        var next = last.Address + sizeof(uint);
+        continuation = next == end ? null : next;
+        return block.Successors.Contains(new Aarch64ControlFlowEdge(last.Address, target, Aarch64ControlFlowEdgeKind.Call))
+            && block.Successors.Contains(new Aarch64ControlFlowEdge(last.Address, continuation, Aarch64ControlFlowEdgeKind.Fallthrough));
+    }
+
+    internal bool HasTerminalCallProof(Aarch64BasicBlock block)
+    {
+        if (!TryGetCallContinuation(block, Function, out var continuation) || continuation.HasValue
+            || NonReturningCallResolutions.Count != 1)
+        {
+            return false;
+        }
+
+        var resolution = NonReturningCallResolutions[0];
+        var last = block.Instructions[^1];
+        return resolution.SourceAddress == last.Address
+            && resolution.TargetAddress == last.Decode.Instruction!.DirectTarget
+            && !string.IsNullOrWhiteSpace(resolution.Evidence);
+    }
+
     public IReadOnlyList<Aarch64ExternalTailTransfer> ExternalTailTransfers { get; init; } =
         Array.Empty<Aarch64ExternalTailTransfer>();
 

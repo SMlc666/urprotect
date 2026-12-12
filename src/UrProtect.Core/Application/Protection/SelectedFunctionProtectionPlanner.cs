@@ -131,11 +131,8 @@ internal sealed class SelectedFunctionProtectionPlanner
             if (analysis.IsComplete)
             {
                 var nonReturningCalls = analysis.Blocks
-                    .Where(block => block.Instructions.Count > 0
-                        && block.Instructions[^1].Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.DirectCall
-                        && block.Successors.Any(edge =>
-                            edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough
-                            && edge.TargetAddress is null))
+                    .Where(block => Aarch64FunctionAnalysis.TryGetCallContinuation(block, function, out var next)
+                        && next is null)
                     .Select(block => block.Instructions[^1])
                     .Select(instruction => nonReturningCallEvidenceProvider.TryResolveCall(
                         instruction.Address,

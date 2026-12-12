@@ -24,6 +24,44 @@ public sealed class GenericRehydrationTests
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
     [Theory]
+    [InlineData("valid", true)]
+    [InlineData("wrong-call-source", false)]
+    [InlineData("wrong-continuation-source", false)]
+    [InlineData("wrong-target", false)]
+    [InlineData("missing-continuation", false)]
+    [InlineData("extra-edge", false)]
+    [InlineData("premature-end", false)]
+    [InlineData("empty-proof", false)]
+    [InlineData("duplicate-proof", false)]
+    public void TerminalBlRequiresExactSuccessors(string mutation, bool expected)
+    {
+        var file = ElfParser.Parse(Cli.CliApplicationTests.StackFailureFixture()).File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.IsDynamic && symbol.Name == "selected_unknown");
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(file, selected);
+        var block = Assert.Single(analysis.Blocks);
+        var edges = block.Successors.ToList();
+        var target = edges[0].TargetAddress!.Value;
+        var proof = new Aarch64NonReturningCallResolution(selected.Value, target, mutation == "empty-proof" ? "" : "test");
+        switch (mutation)
+        {
+            case "wrong-call-source": edges[0] = edges[0] with { SourceAddress = 0 }; break;
+            case "wrong-continuation-source": edges[1] = edges[1] with { SourceAddress = 0 }; break;
+            case "wrong-target": edges[0] = edges[0] with { TargetAddress = target + 4 }; break;
+            case "missing-continuation": edges.RemoveAt(1); break;
+            case "extra-edge": edges.Add(edges[0] with { Kind = Aarch64ControlFlowEdgeKind.Return }); break;
+            case "premature-end": selected = selected with { Size = selected.Size + 4 }; break;
+        }
+
+        var changed = analysis with
+        {
+            Function = selected,
+            Blocks = new[] { block with { Successors = edges } },
+            NonReturningCallResolutions = mutation == "duplicate-proof" ? new[] { proof, proof } : new[] { proof },
+        };
+        Assert.Equal(expected, FunctionProtectionService.HasClosedBoundedControlFlow(changed));
+    }
+
+    [Theory]
     [InlineData("valid")]
     [InlineData("owner")]
     [InlineData("output")]

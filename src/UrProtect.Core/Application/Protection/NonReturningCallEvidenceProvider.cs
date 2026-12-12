@@ -184,16 +184,7 @@ internal sealed class NonReturningCallEvidenceProvider
 
             if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall)
             {
-                var calls = block.Successors
-                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Call)
-                    .ToArray();
-                var fallthroughs = block.Successors
-                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough)
-                    .ToArray();
-                if (block.Successors.Count != 2
-                    || calls.Length != 1
-                    || calls[0].TargetAddress != decoded.DirectTarget
-                    || fallthroughs.Length != 1)
+                if (!Aarch64FunctionAnalysis.TryGetCallContinuation(block, analysis.Function, out var continuation))
                 {
                     return false;
                 }
@@ -203,7 +194,7 @@ internal sealed class NonReturningCallEvidenceProvider
                     continue;
                 }
 
-                if (fallthroughs[0].TargetAddress is not { } returnAddress
+                if (continuation is not { } returnAddress
                     || returnAddress < analysis.Function.Value
                     || returnAddress >= functionEnd
                     || !blocksByStart.ContainsKey(returnAddress))
