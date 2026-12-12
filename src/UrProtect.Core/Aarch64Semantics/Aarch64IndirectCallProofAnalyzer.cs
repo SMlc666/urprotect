@@ -1,5 +1,6 @@
 using System.Security.Cryptography;
 using UrProtect.Core.Diagnostics;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Aarch64Semantics;
@@ -162,7 +163,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 conflictingAddressReferences);
             foreach (var edge in successors[index])
             {
-                var outgoing = after.Clone();
+                // A local callee can bypass a producer or guard. It cannot
+                // inherit facts about the post-return continuation.
+                var outgoing = edge.Kind == FlowEdgeKind.CallTarget
+                    ? FlowState.UnknownEntry(before.ProofContext)
+                    : after.Clone();
                 AddEdgeProofFacts(instruction.Decode.Instruction!, before, edge, outgoing);
                 var changed = false;
                 if (incoming[edge.TargetIndex] is not { } existing)
@@ -289,7 +294,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         return string.Equals(sourceSha256, evidence.SourceSha256, StringComparison.Ordinal);
     }
 
-    private static IReadOnlyList<FlowEdge>[] BuildSuccessors(
+    internal static IReadOnlyList<FlowEdge>[] BuildSuccessors(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         Dictionary<ulong, int> indexByAddress,
         ulong functionStart,
@@ -321,6 +326,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     }
                     break;
                 case Aarch64ControlFlowKind.DirectCall:
+                    AddTarget(decoded.DirectTarget, FlowEdgeKind.CallTarget);
+                    if (hasFallthrough)
+                    {
+                        edges.Add(new FlowEdge(nextIndex, FlowEdgeKind.Fallthrough));
+                    }
+                    break;
                 case Aarch64ControlFlowKind.IndirectBranch when IsIndirectCall(decoded):
                     if (hasFallthrough)
                     {
@@ -348,8 +359,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             void AddTarget(ulong? target, FlowEdgeKind edgeKind)
             {
                 if (target is { } address
-                    && address >= functionStart
-                    && address < functionEnd
+                    && Aarch64FunctionAnalysis.IsLocalTarget(address, functionStart, functionEnd)
                     && indexByAddress.TryGetValue(address, out var targetIndex))
                 {
                     edges.Add(new FlowEdge(targetIndex, edgeKind));
@@ -2177,6 +2187,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || gotAddress % sizeof(ulong) != 0
             || relocation.SymbolIndex == 0
             || relocation.SymbolIndex >= (uint)file.DynamicSymbols.Count
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
             || pageAddress is not { } page
             || (page & 0xFFFUL) != 0
             || gotAddress < page
@@ -2552,15 +2563,16 @@ internal static class Aarch64IndirectCallProofAnalyzer
         JoinImageThreadNonNull,
     }
 
-    private enum FlowEdgeKind
+    internal enum FlowEdgeKind
     {
         Fallthrough,
+        CallTarget,
         Unconditional,
         BranchTaken,
         BranchNotTaken,
     }
 
-    private readonly record struct FlowEdge(int TargetIndex, FlowEdgeKind Kind);
+    internal readonly record struct FlowEdge(int TargetIndex, FlowEdgeKind Kind);
 
     private readonly record struct RegisterKey(byte Index, Aarch64RegisterRole Role)
     {
@@ -2596,6 +2608,9 @@ internal static class Aarch64IndirectCallProofAnalyzer
         public bool MayHaveEscapedStackAddress { get; set; }
 
         public Aarch64HostContextProofContext? ProofContext { get; }
+
+        public static FlowState UnknownEntry(Aarch64HostContextProofContext? proofContext) =>
+            new(new(), new(), new(), null, mayHaveEscapedStackAddress: true, proofContext);
 
         public static FlowState CreateEntry(Aarch64HostContextProofContext? proofContext)
         {

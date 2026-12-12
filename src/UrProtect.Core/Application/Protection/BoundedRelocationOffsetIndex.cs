@@ -1,4 +1,5 @@
 using UrProtect.Core.StructuralElf;
+using UrProtect.Core.SemanticPlanning;
 
 namespace UrProtect.Core.Application.Protection;
 
@@ -20,15 +21,23 @@ internal sealed class BoundedRelocationOffsetIndex
         Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity,
         Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset,
         HashSet<ulong> ambiguousOffsets,
-        int rowsExamined)
+        int rowsExamined,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
     {
         this.rowsByIdentity = rowsByIdentity;
         this.uniqueIdentityByOffset = uniqueIdentityByOffset;
         this.ambiguousOffsets = ambiguousOffsets;
         RowsExamined = rowsExamined;
+        DynamicNonPltCount = dynamicNonPltCount;
+        DynamicPltCount = dynamicPltCount;
     }
 
     internal int RowsExamined { get; }
+
+    internal ulong DynamicNonPltCount { get; }
+
+    internal ulong DynamicPltCount { get; }
 
     internal IEnumerable<IndexedRelocation> Rows => rowsByIdentity.Values;
 
@@ -56,8 +65,19 @@ internal sealed class BoundedRelocationOffsetIndex
         var uniqueIdentityByOffset = new Dictionary<ulong, RelocationIdentity>();
         var ambiguousOffsets = new HashSet<ulong>();
         var rowsExamined = 0;
+        var dynamicNonPltCount = 0UL;
+        var dynamicPltCount = 0UL;
         foreach (var relocation in dynamicRelocations)
         {
+            if (relocation.IsPlt)
+            {
+                dynamicPltCount++;
+            }
+            else
+            {
+                dynamicNonPltCount++;
+            }
+
             if (!Add(relocation, null, isDynamic: true))
             {
                 return false;
@@ -76,7 +96,9 @@ internal sealed class BoundedRelocationOffsetIndex
             rowsByIdentity,
             uniqueIdentityByOffset,
             ambiguousOffsets,
-            rowsExamined);
+            rowsExamined,
+            dynamicNonPltCount,
+            dynamicPltCount);
         return true;
 
         bool Add(
@@ -152,20 +174,62 @@ internal sealed class BoundedRelocationOffsetIndex
         return true;
     }
 
+    /// <summary>
+    /// Returns the unique indexed RELA owner intersecting a complete range.
+    /// Partial, oversized, or multiple writers fail closed even when their
+    /// starting offsets differ from the queried slot.
+    /// </summary>
+    internal bool TryGetUniqueForRange(
+        ElfFile file,
+        ulong address,
+        ulong size,
+        out IndexedRelocation? row)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        row = null;
+        if (size == 0 || size > ulong.MaxValue - address)
+        {
+            return false;
+        }
+
+        foreach (var candidate in rowsByIdentity.Values)
+        {
+            if (!TlsStructuralAdapter.TryGetRelocationWriteSize(file, candidate.Relocation, out var candidateSize))
+            {
+                return false;
+            }
+
+            if (candidateSize == 0
+                || !RangesOverlap(address, size, candidate.Relocation.Offset, candidateSize))
+            {
+                continue;
+            }
+
+            if (candidate.Relocation.Offset != address || candidateSize != size || row is not null)
+            {
+                return false;
+            }
+
+            row = candidate;
+        }
+
+        return true;
+    }
+
     internal bool HasAny(ulong offset) =>
         ambiguousOffsets.Contains(offset) || uniqueIdentityByOffset.ContainsKey(offset);
 
-    internal bool TryResolve(ulong slotAddress, ulong rawTarget, out ulong target)
+    internal bool TryResolve(ElfFile file, ulong slotAddress, ulong rawTarget, out ulong target)
     {
         target = rawTarget;
-        if (!TryGetUnique(slotAddress, out var row))
+        if (!TryGetUniqueForRange(file, slotAddress, sizeof(ulong), out var row))
         {
             return false;
         }
 
         if (row is null)
         {
-            return true;
+            return TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong));
         }
 
         var relocation = row.Relocation;
@@ -174,9 +238,21 @@ internal sealed class BoundedRelocationOffsetIndex
             return false;
         }
 
+        if (row.IsDynamic
+                ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
+                : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong)))
+        {
+            return false;
+        }
+
         target = checked((ulong)relocation.Addend);
         return true;
     }
+
+    private static bool RangesOverlap(ulong leftStart, ulong leftSize, ulong rightStart, ulong rightSize) =>
+        leftSize > ulong.MaxValue - leftStart
+        || rightSize > ulong.MaxValue - rightStart
+        || leftStart < rightStart + rightSize && rightStart < leftStart + leftSize;
 
     internal sealed record IndexedRelocation(
         RelaRelocation Relocation,

@@ -1858,14 +1858,19 @@ public static class Aarch64JumpTableResolver
                         instructions[candidateIndex].Address,
                         conditional.Address,
                         functionStart,
-                        functionEnd)
-                    || HasUnexpectedJumpTableEntry(
+                        functionEnd))
+                {
+                    proof = "The out-of-range B.LS continuation can reenter the conditional guard without re-executing its comparison.";
+                    continue;
+                }
+
+                if (HasUnexpectedJumpTableEntry(
                         instructions,
                         candidateIndex + 1,
                         indexedLoadIndex,
                         allowedGuardBranchIndex: candidateIndex + 1))
                 {
-                    proof = "The out-of-range B.LS continuation can reenter the conditional guard without re-executing its comparison.";
+                    proof = "A direct transfer enters the B.LS guarded interval without a fresh bounds guard.";
                     continue;
                 }
 
@@ -1989,7 +1994,7 @@ public static class Aarch64JumpTableResolver
         return true;
     }
 
-    private static bool TryFindOutOfRangeContinuation(
+    internal static bool TryFindOutOfRangeContinuation(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int startIndex,
         int loadIndex,
@@ -2007,8 +2012,8 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
-            if (instruction.ControlFlow == Aarch64ControlFlowKind.None
-                || instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+            // Skipping a BL would hide its target from the default-path walk.
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.None)
             {
                 continue;
             }
@@ -2034,7 +2039,7 @@ public static class Aarch64JumpTableResolver
         return false;
     }
 
-    private static bool HasUnexpectedJumpTableEntry(
+    internal static bool HasUnexpectedJumpTableEntry(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int guardBranchIndex,
         int indexedLoadIndex,
@@ -2046,7 +2051,8 @@ public static class Aarch64JumpTableResolver
         {
             var instruction = instructions[index].Decode.Instruction;
             if (instruction?.DirectTarget is not { } target
-                || instruction.ControlFlow is not (Aarch64ControlFlowKind.DirectBranch or Aarch64ControlFlowKind.ConditionalBranch))
+                || instruction.ControlFlow is not (Aarch64ControlFlowKind.DirectBranch
+                    or Aarch64ControlFlowKind.ConditionalBranch or Aarch64ControlFlowKind.DirectCall))
             {
                 continue;
             }
@@ -2074,7 +2080,7 @@ public static class Aarch64JumpTableResolver
         return false;
     }
 
-    private static bool CanReachOnlyAfterRechecking(
+    internal static bool CanReachOnlyAfterRechecking(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         Dictionary<ulong, int> instructionIndices,
         ulong startAddress,
@@ -2127,21 +2133,22 @@ public static class Aarch64JumpTableResolver
                 : ulong.MaxValue;
             switch (instruction.ControlFlow)
             {
-                case Aarch64ControlFlowKind.None:
                 case Aarch64ControlFlowKind.DirectCall:
-                    if (next < functionEnd)
+                    if (instruction.DirectTarget is not { } callTarget
+                        || !Aarch64FunctionAnalysis.IsLocalTarget(callTarget, functionStart, functionEnd))
                     {
-                        pending.Enqueue(next);
+                        return false;
                     }
-                    break;
-                case Aarch64ControlFlowKind.IndirectBranch when instruction.IsIndirectCall:
-                    // An indirect call transfers to a call target and resumes at the next
-                    // selected instruction if it returns. Its target does not
-                    // create a local branch edge to the table load.
-                    if (next < functionEnd)
+
+                    pending.Enqueue(callTarget);
+                    goto case Aarch64ControlFlowKind.None;
+                case Aarch64ControlFlowKind.None:
+                    if (next >= functionEnd)
                     {
-                        pending.Enqueue(next);
+                        return false;
                     }
+
+                    pending.Enqueue(next);
                     break;
                 case Aarch64ControlFlowKind.ConditionalBranch:
                     if (instruction.DirectTarget is not { } branchTarget)
@@ -2150,11 +2157,7 @@ public static class Aarch64JumpTableResolver
                     }
 
                     pending.Enqueue(branchTarget);
-                    if (next < functionEnd)
-                    {
-                        pending.Enqueue(next);
-                    }
-                    break;
+                    goto case Aarch64ControlFlowKind.None;
                 case Aarch64ControlFlowKind.DirectBranch:
                     if (instruction.DirectTarget is { } directTarget
                         && directTarget >= functionStart
@@ -3039,7 +3042,7 @@ public static class Aarch64JumpTableResolver
                         return false;
                     }
 
-                    if (callTarget >= functionStart && callTarget < functionEnd)
+                    if (Aarch64FunctionAnalysis.IsLocalTarget(callTarget, functionStart, functionEnd))
                     {
                         if (!indicesByAddress.TryGetValue(callTarget, out var callTargetIndex))
                         {

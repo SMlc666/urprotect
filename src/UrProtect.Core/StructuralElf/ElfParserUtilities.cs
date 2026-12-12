@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using UrProtect.Core.Binary;
 using UrProtect.Core.Diagnostics;
@@ -70,6 +71,11 @@ internal static class ElfParserUtilities
         ulong tag,
         out ulong value)
     {
+        if (IsDynamicSymbolMetadataTag(tag))
+        {
+            return TryGetUniqueDynamicValue(entries, tag, out value);
+        }
+
         for (var index = 0; index < entries.Count; index++)
         {
             var entry = entries[index];
@@ -83,6 +89,94 @@ internal static class ElfParserUtilities
         value = default;
         return false;
     }
+
+    internal static bool TryGetUniqueDynamicValue(
+        IReadOnlyList<DynamicEntry> entries,
+        ulong tag,
+        out ulong value)
+    {
+        value = default;
+        var found = false;
+        foreach (var entry in entries)
+        {
+            if (entry.Tag != tag)
+            {
+                continue;
+            }
+
+            if (found)
+            {
+                value = default;
+                return false;
+            }
+
+            value = entry.Value;
+            found = true;
+        }
+
+        return found;
+    }
+
+    internal static bool TryValidateUniqueDynamicSymbolMetadataTags(
+        IReadOnlyList<DynamicEntry> entries,
+        DiagnosticBag diagnostics)
+    {
+        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        var valid = true;
+        foreach (var tag in DynamicSymbolMetadataTags)
+        {
+            var matches = 0;
+            foreach (var entry in entries)
+            {
+                if (entry.Tag != tag)
+                {
+                    continue;
+                }
+
+                matches++;
+                if (matches == 2)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.DynamicTableMalformed,
+                        $"Dynamic symbol, string, hash, or version metadata tag 0x{tag:X} is duplicated.",
+                        entry.Value);
+                    valid = false;
+                    break;
+                }
+            }
+        }
+
+        return valid;
+    }
+
+    private static readonly ulong[] DynamicSymbolMetadataTags =
+    [
+        ElfConstants.DtSymTab,
+        ElfConstants.DtSymEnt,
+        ElfConstants.DtStrTab,
+        ElfConstants.DtStrSz,
+        ElfConstants.DtHash,
+        ElfConstants.DtGnuHash,
+        ElfConstants.DtVersym,
+        ElfConstants.DtVerneed,
+        ElfConstants.DtVerneedNum,
+        ElfConstants.DtVerdef,
+        ElfConstants.DtVerdefNum,
+    ];
+
+    private static bool IsDynamicSymbolMetadataTag(ulong tag) =>
+        tag is ElfConstants.DtSymTab
+            or ElfConstants.DtSymEnt
+            or ElfConstants.DtStrTab
+            or ElfConstants.DtStrSz
+            or ElfConstants.DtHash
+            or ElfConstants.DtGnuHash
+            or ElfConstants.DtVersym
+            or ElfConstants.DtVerneed
+            or ElfConstants.DtVerneedNum
+            or ElfConstants.DtVerdef
+            or ElfConstants.DtVerdefNum;
 
     internal static bool TryReadString(
         ReadOnlyMemory<byte> table,
@@ -197,6 +291,569 @@ internal static class ElfParserUtilities
         }
 
         result = left * right;
+        return true;
+    }
+
+    private const int MaximumRelrRelocationSlots = 1_048_576;
+
+    internal readonly record struct DynamicRelocationTableSpec(
+        ulong AddressTag,
+        ulong SizeTag,
+        ulong? EntrySizeTag,
+        ulong? FormatTag,
+        ulong? CountTag,
+        ulong? ExpectedEntrySize,
+        ulong? ExpectedFormat,
+        string TableLabel);
+
+    internal readonly record struct DynamicRelocationTableValues(
+        bool IsPresent,
+        ulong Address,
+        ulong Size,
+        ulong EntrySize);
+
+    internal static readonly DynamicRelocationTableSpec RelaTableSpec = new(
+        ElfConstants.DtRela,
+        ElfConstants.DtRelaSz,
+        ElfConstants.DtRelaEnt,
+        null,
+        null,
+        ElfConstants.RelaEntrySize64,
+        null,
+        "RELA");
+
+    internal static readonly DynamicRelocationTableSpec PltRelaTableSpec = new(
+        ElfConstants.DtJmpRel,
+        ElfConstants.DtPltRelSz,
+        null,
+        ElfConstants.DtPltRel,
+        null,
+        ElfConstants.RelaEntrySize64,
+        ElfConstants.DtRela,
+        "PLT RELA");
+
+    internal static readonly DynamicRelocationTableSpec RelrTableSpec = new(
+        ElfConstants.DtRelr,
+        ElfConstants.DtRelrSz,
+        ElfConstants.DtRelrEnt,
+        null,
+        null,
+        ElfConstants.RelrEntrySize64,
+        null,
+        "RELR");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelrTableSpec = new(
+        ElfConstants.DtAndroidRelr,
+        ElfConstants.DtAndroidRelrsz,
+        ElfConstants.DtAndroidRelrent,
+        null,
+        ElfConstants.DtAndroidRelrCount,
+        ElfConstants.RelrEntrySize64,
+        null,
+        "Android RELR");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelTableSpec = new(
+        ElfConstants.DtAndroidRel,
+        ElfConstants.DtAndroidRelsz,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "Android packed REL");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelaTableSpec = new(
+        ElfConstants.DtAndroidRela,
+        ElfConstants.DtAndroidRelasz,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "Android packed RELA");
+
+    internal static bool TryReadDynamicRelocationTableMetadata(
+        IReadOnlyList<DynamicEntry> dynamicEntries,
+        DynamicRelocationTableSpec spec,
+        out DynamicRelocationTableValues values,
+        DiagnosticBag? diagnostics = null)
+    {
+        ArgumentNullException.ThrowIfNull(dynamicEntries);
+        values = default;
+
+        var addressMatches = CollectMatches(dynamicEntries, spec.AddressTag);
+        var sizeMatches = CollectMatches(dynamicEntries, spec.SizeTag);
+        var entrySizeMatches = spec.EntrySizeTag is { } entryTag
+            ? CollectMatches(dynamicEntries, entryTag)
+            : Array.Empty<DynamicEntry>();
+        var formatMatches = spec.FormatTag is { } formatTag
+            ? CollectMatches(dynamicEntries, formatTag)
+            : Array.Empty<DynamicEntry>();
+        var countMatches = spec.CountTag is { } countTag
+            ? CollectMatches(dynamicEntries, countTag)
+            : Array.Empty<DynamicEntry>();
+
+        var hasDuplicate = false;
+        CheckDuplicate(spec.AddressTag, addressMatches);
+        CheckDuplicate(spec.SizeTag, sizeMatches);
+        if (spec.EntrySizeTag is { } entrySizeTag)
+        {
+            CheckDuplicate(entrySizeTag, entrySizeMatches);
+        }
+
+        if (spec.FormatTag is { } fmtTag)
+        {
+            CheckDuplicate(fmtTag, formatMatches);
+        }
+
+        if (spec.CountTag is { } cntTag)
+        {
+            CheckDuplicate(cntTag, countMatches);
+        }
+
+        var totalMatches = addressMatches.Length
+            + sizeMatches.Length
+            + entrySizeMatches.Length
+            + formatMatches.Length
+            + countMatches.Length;
+        if (totalMatches == 0)
+        {
+            return true;
+        }
+
+        if (hasDuplicate)
+        {
+            return false;
+        }
+
+        if (addressMatches.Length != 1
+            || sizeMatches.Length != 1
+            || (spec.FormatTag.HasValue && formatMatches.Length != 1))
+        {
+            var firstValue = addressMatches.Length > 0 ? addressMatches[0].Value
+                : sizeMatches.Length > 0 ? sizeMatches[0].Value
+                : entrySizeMatches.Length > 0 ? entrySizeMatches[0].Value
+                : formatMatches.Length > 0 ? formatMatches[0].Value
+                : countMatches[0].Value;
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation metadata is partial or inconsistent.",
+                firstValue);
+            return false;
+        }
+
+        var address = addressMatches[0].Value;
+        var size = sizeMatches[0].Value;
+        var entrySize = entrySizeMatches.Length == 1
+            ? entrySizeMatches[0].Value
+            : (spec.ExpectedEntrySize ?? 0);
+
+        if (spec.ExpectedFormat is { } expectedFormat && formatMatches[0].Value != expectedFormat)
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation table does not use the required format.",
+                address);
+            return false;
+        }
+
+        if (spec.ExpectedEntrySize is { } expectedEntrySize
+            && (entrySize != expectedEntrySize || size % entrySize != 0))
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation table has an unsupported entry size or a partial entry.",
+                address);
+            return false;
+        }
+
+        if (countMatches.Length == 1 && size == 0 && countMatches[0].Value != 0)
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation count is non-zero for a zero-sized table.",
+                address);
+            return false;
+        }
+
+        values = new DynamicRelocationTableValues(true, address, size, entrySize);
+        return true;
+
+        void CheckDuplicate(ulong tag, DynamicEntry[] matches)
+        {
+            if (matches.Length > 1)
+            {
+                diagnostics?.Error(
+                    DiagnosticCode.RelocationTableMalformed,
+                    $"{spec.TableLabel} relocation metadata tag 0x{tag:X} is duplicated.",
+                    matches[1].Value);
+                hasDuplicate = true;
+            }
+        }
+
+        static DynamicEntry[] CollectMatches(IReadOnlyList<DynamicEntry> entries, ulong tag)
+        {
+            var list = new List<DynamicEntry>();
+            for (var index = 0; index < entries.Count; index++)
+            {
+                if (entries[index].Tag == tag)
+                {
+                    list.Add(entries[index]);
+                }
+            }
+
+            return list.ToArray();
+        }
+    }
+
+    internal static bool HasUnsupportedDynamicRelocationMetadata(
+        ElfFile file,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var dynamicHeaderCount = file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtDynamic);
+        if (dynamicHeaderCount > 1
+            || (dynamicHeaderCount == 1 && (file.DynamicEntries.Count == 0 || !file.DynamicEntries[^1].IsTerminator))
+            || (dynamicHeaderCount == 0 && file.DynamicEntries.Count != 0)
+            || file.AndroidPackedRelocations.Count != 0)
+        {
+            return true;
+        }
+
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            var entry = file.DynamicEntries[index];
+            if (entry.Tag is ElfConstants.DtRel
+                or ElfConstants.DtRelSz
+                or ElfConstants.DtRelEnt
+                or ElfConstants.DtRelCount
+                or ElfConstants.DtAndroidRel
+                or ElfConstants.DtAndroidRelsz
+                or ElfConstants.DtAndroidRela
+                or ElfConstants.DtAndroidRelasz
+                or ElfConstants.DtAndroidRelr
+                or ElfConstants.DtAndroidRelrsz
+                or ElfConstants.DtAndroidRelrent
+                or ElfConstants.DtAndroidRelrCount
+                || (entry.Tag == ElfConstants.DtPltRel && entry.Value != ElfConstants.DtRela))
+            {
+                return true;
+            }
+        }
+
+        return !TryValidateDynamicRelaTables(file, actualDynamicNonPltCount, actualDynamicPltCount);
+    }
+
+    internal static bool TryValidateDynamicRelaTables(
+        ElfFile file,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (!TryReadDynamicRelocationTableMetadata(file.DynamicEntries, RelaTableSpec, out var rela)
+            || !TryReadDynamicRelocationTableMetadata(file.DynamicEntries, PltRelaTableSpec, out var pltRela))
+        {
+            return false;
+        }
+
+        if (!IsMappedTable(rela) || !IsMappedTable(pltRela))
+        {
+            return false;
+        }
+
+        var expectedNonPlt = rela.IsPresent ? rela.Size / ElfConstants.RelaEntrySize64 : 0UL;
+        var expectedPlt = pltRela.IsPresent ? pltRela.Size / ElfConstants.RelaEntrySize64 : 0UL;
+        ulong actualNonPlt;
+        ulong actualPlt;
+        if (actualDynamicNonPltCount.HasValue && actualDynamicPltCount.HasValue)
+        {
+            actualNonPlt = actualDynamicNonPltCount.Value;
+            actualPlt = actualDynamicPltCount.Value;
+        }
+        else
+        {
+            actualNonPlt = 0UL;
+            actualPlt = 0UL;
+            foreach (var relocation in file.RelaRelocations)
+            {
+                if (relocation.IsPlt)
+                {
+                    actualPlt++;
+                }
+                else
+                {
+                    actualNonPlt++;
+                }
+            }
+        }
+
+        ulong? relaRelativeCount = null;
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            var entry = file.DynamicEntries[index];
+            if (entry.Tag != ElfConstants.DtRelaCount)
+            {
+                continue;
+            }
+
+            if (relaRelativeCount.HasValue)
+            {
+                return false;
+            }
+
+            relaRelativeCount = entry.Value;
+        }
+
+        if (relaRelativeCount is { } relativeCount)
+        {
+            if (relativeCount > expectedNonPlt || relativeCount > actualNonPlt)
+            {
+                return false;
+            }
+
+            // glibc dispatches this prefix to its relative handler without
+            // consulting r_info. The ownership scan may treat those rows as
+            // ordinary RELATIVE writers only after proving each type.
+            ulong prefixIndex = 0;
+            foreach (var relocation in file.RelaRelocations)
+            {
+                if (relocation.IsPlt || prefixIndex >= relativeCount)
+                {
+                    continue;
+                }
+
+                if (relocation.Type != ElfConstants.RArm64Relative)
+                {
+                    return false;
+                }
+
+                prefixIndex++;
+            }
+
+            if (prefixIndex != relativeCount)
+            {
+                return false;
+            }
+        }
+
+        return actualNonPlt == expectedNonPlt && actualPlt == expectedPlt;
+
+        bool IsMappedTable(DynamicRelocationTableValues table) =>
+            !table.IsPresent
+            || table.Size == 0
+            || (file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(table.Address),
+                    table.Size,
+                    out var fileOffset)
+                && fileOffset.Value <= (ulong)file.Bytes.Length
+                && table.Size <= (ulong)file.Bytes.Length - fileOffset.Value);
+    }
+
+    internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        slots = Array.Empty<ulong>();
+        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtDynamic) > 1)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            if (file.DynamicEntries[index].Tag is ElfConstants.DtAndroidRelr
+                or ElfConstants.DtAndroidRelrsz
+                or ElfConstants.DtAndroidRelrent
+                or ElfConstants.DtAndroidRelrCount)
+            {
+                return false;
+            }
+        }
+
+        if (!TryReadDynamicRelocationTableMetadata(file.DynamicEntries, RelrTableSpec, out var relr))
+        {
+            return false;
+        }
+
+        if (!relr.IsPresent)
+        {
+            return file.RelrWords.Count == 0;
+        }
+
+        if (relr.Size == 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(relr.Address),
+                relr.Size,
+                out var tableOffset)
+            || tableOffset.Value > (ulong)file.Bytes.Length
+            || relr.Size > (ulong)file.Bytes.Length - tableOffset.Value)
+        {
+            return false;
+        }
+
+        var expectedCount = relr.Size / ElfConstants.RelrEntrySize64;
+        if (expectedCount != (ulong)file.RelrWords.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < file.RelrWords.Count; index++)
+        {
+            var word = file.RelrWords[index];
+            var delta = (ulong)index * ElfConstants.RelrEntrySize64;
+            if (relr.Address > ulong.MaxValue - delta
+                || word.SourceAddress != relr.Address + delta)
+            {
+                return false;
+            }
+
+            var rawWord = BinaryPrimitives.ReadUInt64LittleEndian(
+                file.Bytes.Span.Slice(checked((int)(tableOffset.Value + delta)), ElfConstants.RelrEntrySize64));
+            if (word.Value != rawWord)
+            {
+                return false;
+            }
+        }
+
+        var result = new List<ulong>();
+        var seen = new HashSet<ulong>();
+        var cursor = 0UL;
+        var hasCursor = false;
+        foreach (var word in file.RelrWords)
+        {
+            if ((word.Value & 1) == 0)
+            {
+                if (word.Value % sizeof(ulong) != 0
+                    || !AddSlot(word.Value)
+                    || word.Value > ulong.MaxValue - sizeof(ulong))
+                {
+                    return false;
+                }
+
+                cursor = word.Value + sizeof(ulong);
+                hasCursor = true;
+                continue;
+            }
+
+            if (!hasCursor || cursor > ulong.MaxValue - (63 * sizeof(ulong)))
+            {
+                return false;
+            }
+
+            var bitmap = word.Value >> 1;
+            for (var bit = 0; bit < 63; bit++)
+            {
+                if ((bitmap & (1UL << bit)) == 0)
+                {
+                    continue;
+                }
+
+                var address = cursor + checked((ulong)bit * sizeof(ulong));
+                if (!AddSlot(address))
+                {
+                    return false;
+                }
+            }
+
+            cursor += 63 * sizeof(ulong);
+        }
+
+        slots = result.ToArray();
+        return true;
+
+        bool AddSlot(ulong address)
+        {
+            if (result.Count >= MaximumRelrRelocationSlots
+                || !seen.Add(address)
+                || !file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(address),
+                    sizeof(ulong),
+                    out var fileOffset)
+                || fileOffset.Value > (ulong)file.Bytes.Length
+                || sizeof(ulong) > (ulong)file.Bytes.Length - fileOffset.Value)
+            {
+                return false;
+            }
+
+            result.Add(address);
+            return true;
+        }
+    }
+
+    internal static uint ComputeElfHash(string value)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        uint hash = 0;
+        foreach (var current in Encoding.UTF8.GetBytes(value))
+        {
+            unchecked
+            {
+                hash = (hash << 4) + current;
+            }
+
+            var high = hash & 0xF0000000U;
+            if (high != 0)
+            {
+                hash ^= high >> 24;
+            }
+
+            hash &= ~high;
+        }
+
+        return hash;
+    }
+
+    internal static bool TryResolveUniqueNeededVersionOwner(
+        ElfFile file,
+        SymbolVersionIndex versionIndex,
+        out VersionNeed? need,
+        out VersionNeedAuxiliary auxiliary,
+        out string? failure)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        need = null;
+        auxiliary = default;
+        failure = null;
+        if (versionIndex.IsHidden || versionIndex.Index <= 1)
+        {
+            failure = "The dynamic import's DT_VERSYM index is hidden or non-versioned.";
+            return false;
+        }
+
+        if (file.SymbolVersions.DefinedVersions.Any(definition =>
+                new SymbolVersionIndex(definition.Index).Index == versionIndex.Index))
+        {
+            failure = "The dynamic import's non-global DT_VERSYM index collides with a DT_VERDEF definition and has no unique DT_VERNEED owner.";
+            return false;
+        }
+
+        var versionOwners = file.SymbolVersions.NeededVersions
+            .SelectMany(candidate => candidate.Auxiliaries.Select(item => (Need: candidate, Auxiliary: item)))
+            .Where(pair => new SymbolVersionIndex(pair.Auxiliary.Other).Index == versionIndex.Index)
+            .ToArray();
+        if (versionOwners.Length != 1)
+        {
+            failure = "The dynamic import's non-global DT_VERSYM index has no unique DT_VERNEED/Vernaux owner.";
+            return false;
+        }
+
+        var owner = versionOwners[0];
+        if (owner.Auxiliary.Other != versionIndex.Index
+            || owner.Need.Version != 1
+            || owner.Need.AuxiliaryCount == 0
+            || owner.Need.AuxiliaryCount != owner.Need.Auxiliaries.Count
+            || string.IsNullOrWhiteSpace(owner.Need.FileName)
+            || string.IsNullOrWhiteSpace(owner.Auxiliary.Name)
+            || owner.Auxiliary.Hash != ComputeElfHash(owner.Auxiliary.Name)
+            || file.DynamicMetadata.NeededLibraries.Count(library =>
+                string.Equals(library, owner.Need.FileName, StringComparison.Ordinal)) != 1)
+        {
+            failure = "The dynamic import's DT_VERNEED owner does not match one complete declared dependency/version requirement.";
+            return false;
+        }
+
+        need = owner.Need;
+        auxiliary = owner.Auxiliary;
         return true;
     }
 

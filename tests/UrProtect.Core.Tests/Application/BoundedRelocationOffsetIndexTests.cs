@@ -30,10 +30,14 @@ public sealed class BoundedRelocationOffsetIndexTests
         Assert.True(index.TryGetUnique(0x6000, out var dynamicOnly));
         Assert.True(dynamicOnly!.IsDynamic);
 
+        var parsedElf = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsedElf.IsSuccess, string.Join(Environment.NewLine, parsedElf.Diagnostics));
+        var file = parsedElf.File!;
+
         for (var lookup = 0; lookup < 4096; lookup++)
         {
-            Assert.True(index.TryResolve(slot, 0, out var target));
-            Assert.Equal(0x1800UL, target);
+            Assert.True(index.TryGetUniqueForRange(file, slot, sizeof(ulong), out var uniqueRangeOwner));
+            Assert.Equal(relative, uniqueRangeOwner!.Relocation);
             Assert.True(index.TryGetUnique(0x6000, out var nonRelative));
             Assert.NotNull(nonRelative);
             Assert.True(index.HasAny(0x6000));
@@ -53,7 +57,7 @@ public sealed class BoundedRelocationOffsetIndexTests
             Array.Empty<ElfSectionRelocation>(),
             maximumRows: 2,
             out var ambiguousIndex));
-        Assert.False(ambiguousIndex!.TryResolve(slot, 0, out _));
+        Assert.False(ambiguousIndex!.TryGetUniqueForRange(file, slot, sizeof(ulong), out _));
         Assert.False(ambiguousIndex.TryGetUnique(slot, out _));
 
         var conflictingSectionOwners = new[]
@@ -90,6 +94,123 @@ public sealed class BoundedRelocationOffsetIndexTests
         Assert.Equal(1, overBudget.Enumerations);
     }
 
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RangeLookupRejectsPartialWritersThatStartAtAnotherOffset()
+    {
+        const ulong slot = 0x5000;
+        var owner = new RelaRelocation(slot, ElfConstants.RArm64Relative, 0x1800, 0x7000, false);
+        var partialWriter = new RelaRelocation(slot + 4, ElfConstants.RArm64Abs32, 0, 0x7008, false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            new[] { owner, partialWriter },
+            Array.Empty<ElfSectionRelocation>(),
+            out var index));
+        var parsedElf = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsedElf.IsSuccess, string.Join(Environment.NewLine, parsedElf.Diagnostics));
+
+        Assert.False(index!.TryGetUniqueForRange(parsedElf.File!, slot, sizeof(ulong), out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawHostContextAndLifecyclePointerRoutesRejectPltGotOverlap()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(slot),
+            sizeof(ulong),
+            out _));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var cleanIndex));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            cleanIndex!,
+            slot,
+            out _));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadLifecycleArrayPointer(
+            file,
+            slot,
+            cleanIndex!,
+            out _));
+
+        var mutated = WithPltGotAddress(file, slot - (2 * sizeof(ulong)));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            mutated.RelaRelocations,
+            mutated.SectionRelocations,
+            out var mutatedIndex));
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            mutated,
+            mutatedIndex!,
+            slot,
+            out _));
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadLifecycleArrayPointer(
+            mutated,
+            slot,
+            mutatedIndex!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void NoOpRelocationDoesNotClaimAHostContextPointerRange()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var noOp = new RelaRelocation(slot, ElfConstants.RArm64None, 0, 0, false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            new[] { noOp },
+            Array.Empty<ElfSectionRelocation>(),
+            out var index));
+
+        Assert.True(index!.TryGetUniqueForRange(parsed.File!, slot, sizeof(ulong), out var owner));
+        Assert.Null(owner);
+        Assert.True(index.TryResolve(parsed.File!, slot, rawTarget: 0x1234, out var target));
+        Assert.Equal(0x1234UL, target);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RangeLookupUsesDynamicSymbolSizeForCopyRelocations()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var parsedFile = parsed.File!;
+        Assert.True(parsedFile.DynamicSymbols.Count > 1);
+        var symbols = parsedFile.DynamicSymbols.ToArray();
+        symbols[1] = symbols[1] with { Size = 16 };
+        var file = WithDynamicSymbols(parsedFile, symbols);
+        var copyWriter = new RelaRelocation(
+            slot - sizeof(ulong),
+            (1UL << 32) | ElfConstants.RArm64Copy,
+            0,
+            0,
+            IsPlt: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            new[] { copyWriter },
+            Array.Empty<ElfSectionRelocation>(),
+            out var index));
+
+        Assert.False(index!.TryGetUniqueForRange(file, slot, sizeof(ulong), out _));
+
+        var unknownWriter = copyWriter with
+        {
+            Offset = slot,
+            Info = (1UL << 32) | 0xFFFFUL,
+        };
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            new[] { unknownWriter },
+            Array.Empty<ElfSectionRelocation>(),
+            out var unknownIndex));
+        Assert.False(unknownIndex!.TryGetUniqueForRange(file, slot, sizeof(ulong), out _));
+    }
+
     private static ElfSectionRelocation SectionRow(
         RelaRelocation relocation,
         ElfSectionSymbolIdentity? symbol = null) => new(
@@ -100,6 +221,49 @@ public sealed class BoundedRelocationOffsetIndexTests
         0,
         relocation,
         symbol);
+
+    private static ElfFile WithPltGotAddress(ElfFile file, ulong address)
+    {
+        var entries = file.DynamicEntries.ToList();
+        var index = entries.FindIndex(entry => entry.Tag == ElfConstants.DtPltGot);
+        Assert.True(index >= 0);
+        entries[index] = new DynamicEntry(ElfConstants.DtPltGot, address);
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            entries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+    }
+
+    private static ElfFile WithDynamicSymbols(ElfFile file, IReadOnlyList<DynamicSymbol> symbols) => new(
+        file.Bytes,
+        file.Header,
+        file.ProgramHeaders,
+        file.SectionHeaders,
+        file.LoadMap,
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        file.RelaRelocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        symbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
 
     private static ElfSectionSymbolIdentity SectionSymbol(string name, ulong value) => new(
         0,

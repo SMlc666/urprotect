@@ -860,7 +860,7 @@ The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.j
 
 ## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
 
-**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation is run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0`; it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
+**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation at that checkpoint was run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0` (later superseded by Slice 9 run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7`); it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
 
 The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
 
@@ -943,10 +943,12 @@ LDXP, and LDAXP destinations plus LDP/scalar writeback aliases. Four of the
 seven review regression cases were red before the fix; RMW pair forms and the
 scalar writeback load were already fail-closed.
 
-The current hosted PR-tier record is run
+The Slice 8 hosted PR-tier record at that checkpoint was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-green and PR-clean at code/evidence head `986bec0`. It records 14 validated
-positives / 20 rejections across 34 selected rows and confirms re-review 9
+green and PR-clean at code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`). It recorded 14 validated
+positives / 20 rejections across 34 selected rows and confirmed re-review 9
 code fix `de2561b`. The six Slice 8 rows remain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` with no candidate:
 aria2 dynsym:27 at 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at
@@ -993,10 +995,12 @@ post-call load recover a stack spill and reach an external return; it now
 rejects. The other three regressions were also red before their corresponding
 restore/writeback fixes.
 
-The current hosted PR-tier record is run
+The Slice 8 hosted PR-tier record at that checkpoint was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-green and PR-clean at code/evidence head `986bec0`. It records 14 validated
-positives / 20 rejections across 34 selected rows; all six Slice 8 rows remain
+green and PR-clean at code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`). It recorded 14 validated
+positives / 20 rejections across 34 selected rows; all six Slice 8 rows remained
 `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local
 outcomes, with no candidate.
 The original 14/20 baseline remains attributed to run
@@ -1035,4 +1039,458 @@ Hosted run [#48735300773](https://github.com/SMlc666/urprotect/actions/runs/4873
 
 The applicability scan had treated every decoded BLR as a possible HostContext callback. It now excludes only a BLR accepted by the same complete `IsValidatedTlsDescCall` source/snapshot check already used by the common publication gate. That validator binds the unique TLSDESC relocation and descriptor owner, validates the ordered static relocation markers, re-decodes and re-projects source instructions, and compares them with the retained snapshot. A changed or ambiguous BLR still enters callback revalidation and receives no general BLR exemption. Regression `HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr` pins the exact valid fixture and a source-mutated BLR X2 case; it failed with the prior unconditional BLR rule and passes with the narrow predicate.
 
-Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` is the current confirmation; this documentation commit's CI verifies documentation and does not re-verify the matrix.
+Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` was the Slice 8 confirmation at that checkpoint (later superseded by Slice 9 run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7`); this documentation commit's CI verifies documentation and does not re-verify the matrix.
+
+### Elimination slice 9 — terminal BL inventory before implementation (ced1f1e)
+
+The policy archive and member digests matched on local replay. Each exact control-flow-flattening request failed with ProtectionUnsupportedInstruction at the last word, “The direct call does not have one in-function fallthrough successor.” The BL destinations are PLT stubs for a zero-addend JUMP_SLOT for __stack_chk_fail@GLIBC_2.17. A disassembler label alone cannot authorize this edge.
+
+| Project | dynsym and reviewed identity | VA + size (hex) | BL VA → PLT VA | Diagnostic file offset |
+|---|---|---|---|---|
+| gawk | 316 error | 4667e0 + d0 | 4668ac → 4057e0 | 420012 |
+| graphviz | 46 main | 1340 + 2e4 | 1620 → 1300 | 5664 |
+| irssi | 483 main | 20600 + 558 | 20b54 → 1eda0 | 133972 |
+| tig | 197 warn | f120 + f0 | f20c → c290 | 61964 |
+| lua | 107 lua_pushfstring@@LUA_5.4 | 9d34 + d0 | 9e00 → 6ee0 | 40448 |
+
+| Walk or entry route | Disposition and acceptance boundary |
+|---|---|
+| protect, protect-image, service Plan and PlanWithExternalProvider, normal and HostContext profiles, all selectors and pass combinations | Covered through PlanCore → SelectedFunctionProtectionPlanner. Validate-only observations grant no emission authority. |
+| FunctionAnalysis block starts, target validation and successor construction | Covered. Preserve BL call edge and nullable continuation at exact end. Ordinary sequential, taken/untaken conditional and returning call edges require real local successors. No synthesized next word. |
+| Planner terminal selection, FunctionProtectionCodeEmitter.HasClosedBoundedControlFlow and block emission | Gap. Reconcile source, exact end, edge pair, decoded target and nonempty proof through shared checks, including functions with an ordinary RET elsewhere. Stable direct encoding remains mandatory. |
+| NonReturningCallEvidenceProvider target recursion and reachable block worklist | Gap. Share BL shape and exact import proof, including uniqueness before contract filtering. Preserve depth, count, cycle, STT_FUNC/FDE extent, return and reachable successor checks. |
+| Slice 4 external B, recursive tail edge, local B and RET | Covered by separate tail owner and target proof or local block checks. A tail transfer alone cannot prove a caller terminal. |
+| Jump-table unsigned guards, out-of-range continuation, unexpected entry and CanReachOnlyAfterRechecking | Separate proof. Audit local BL targets and missing continuations alongside direct/conditional entry into CMP, conditional, intervening instructions and load. No exemption for unknown calls. |
+| Jump-table graph, base dominance, reachability, call/clobber, fresh guard and X30 walks | Covered by conservative unresolved edges, local call target plus continuation, call invalidation, function entry and dispatch target seeds. Keep indirect BR, alternate table targets, out-of-range re-entry and unknown exits fail-closed. |
+| BLR successor/predecessor graph, merged ownership, TLSLD/TLSDESC, static pointers, dynamic imports and callbacks | Separate returning-call proofs. Audit local BL entry bypassing producer state. No terminal BLR authority. |
+| HostContextClosedEntryInventory and HostContextLinkRegisterRouteInventory | Out of scope for relaxation. Preserve direct branches/calls, fallthrough, entry aliases, lifecycle, pointer/relocation routes and LR return tracking. No global scan or child.general-ownership closure. |
+| Independent GenericRehydrationEngine publication, both profiles and provider path | Gap. Start from selected source extents even if retained claims disappear. Re-decode terminal BL, re-prove owner and compare retained semantics before publication. |
+
+Ordered checkpoints are inventory with five locked failures, test-first proof and publication checks with isolated negative controls, then locked replay, full checks and documentation. Keep each later blocker explicit. Only behavior evidence can promote candidates.
+
+#### Slice 9 local results at code head `ce9e1d9`
+
+All five exact selectors passed the terminal BL check. The import contract adds only `__stack_chk_fail@GLIBC_2.17` from `libc.so.6`. The binding requires an undefined global default-visible function, unique version need and provider, canonical ADRP/LDR/ADD/BR stub, and one writable file-backed zero-addend JUMP_SLOT. Competing writes to the slot or stub, including partial overlaps, fail closed. The policy, symbol extents and version annotation for Lua are unchanged.
+
+The pre-implementation inventory above records the original gaps. Their dispositions after implementation are as follows.
+
+- **Covered across producer paths.** Planner, recursive no-return walk, bounded closure and both emission modes check the decoded BL, its call edge and its exact continuation. Only the final word can have a null continuation. A RET or external B in another block grants no exemption. The FDE/STT_FUNC recursion budgets and separate external B owner checks remain in effect.
+- **Covered for local guard entry.** A BL to the conditional, any intervening producer or the indexed load bypasses the comparison. The guard inventory rejects it even before the dispatch walk. The out-of-range walk considers the local callee and returning continuation, rejects missing continuations and unknown callees, and permits a fresh comparison. The B.LS default prefix cannot skip a call. The existing dispatch graph still follows table destinations, default and back edges, invalidates flags/index and tracks X30. The BLR predecessor and provenance walks include local BL targets with unknown incoming facts. TLS and runtime BLRs retain their returning-call requirements. General indirect entry ownership and `child.general-ownership` remain open.
+- **Covered at independent publication.** Both profiles use the selected source regions to rediscover terminal calls. A fresh provider rederives the proof. The instruction projection, CALL26 fixup, function and instruction map, zero-based template and final placed call must agree. Re-encoded tamper cases replace the source owner with an updated digest, edit the template or original fixup encoding, remove the exact extent, or omit the instruction alone or with the fixup. No new snapshot format or whole-code scan is required.
+- **Additional bounded unwind work discovered on replay.** At gawk, tig and Lua's last word the four-byte block and instruction maps coincide. The CFI lookup accepts exactly those two matching ranges within the FDE and its output, leaving general ambiguous lookups unchanged. Irssi's advance from `0x20968` to `0x20a5c` grew from 244 to 296 bytes (61 to 74 code-alignment units). With no CFI effects, a compact advance may widen to `DW_CFA_advance_loc1` using one decoded trailing `DW_CFA_nop`. An interior NOP, zero operand or insufficient padding cannot fund a wider encoding. The record length stays fixed.
+
+| Project | Layer and local oracle | Local replay and hosted status (`#48914386014` at `6dc68f7`) |
+|---|---|---|
+| gawk | Native image, BL `0x4d0314` → `0x4057e0`, slot `0x4c04d0` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz | Semantic plan, PLT slot `0x200b8` | Hosted `CandidateUnavailable` / `status=rejected` with `producerOutcome` `Unknown` / `ProducerOutcomeUnavailable`. Locally `IndirectTargetUnresolved` for `GLOB_DAT` objects `Agdirected` (130976 / `0x1ffa0`), `GvExitOnUsage` (131016 / `0x1ffc8`), `MemTest` (131024 / `0x1ffd0`) because each lacks the required non-global `DT_VERSYM` and exact `DT_VERNEED` provider/version (local-only diagnostics; open object-owner gap). |
+| irssi | Native image, BL `0x130914` → `0x1eda0`, slot `0x11ef98` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig | Native image, BL `0xd0334` → `0xc290`, slot `0xb22b8` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua | Native image, BL `0x60324` → `0x6ee0`, slot `0x50178` | Hosted candidate/protected-image/rehydration passed (same native SHA-256 `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696`), `validatedFailed=1` with `BehaviorValidationFailed` at `baseline-target-behavior` (`behavioral-oracle.json` reports equal stdout/stderr streams and `baselineStatus=1`, `targetStatus=1`; a stream mismatch is unsupported) |
+
+Local verification used matching archive and member digests, Release `protect`, `protect-image` and a separate `rehydrate-image` invocation for each emitted artifact. The four native hashes and artifact hashes matched their records. Independent instruction decoding confirmed the targets above. GNU readelf confirmed the selected FDE lengths and ordered non-location unwind rules. Release solution build passed with zero warnings/errors. The xUnit assembly runner passed 1,026 tests with zero skips after the VSTest host connection timed out. Architecture self-test, PR registry and runtime closure checks passed.
+
+The current hosted PR-tier evidence of record is director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7` (green CI and CLEAN PR status). Summing `validatedPassed` across the 100 function reports gives **18 validated positives / 16 rejections** among the 34 selected rows: **gawk, irssi, tig, and perl** are added as validated positives (`perl` passed `behavioral-oracle` with status `0` and equal streams), with none of the prior 14 positives lost. Keep **14 validated positives / 20 rejections** as historical at [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) (`986bec0`) and the original baseline at [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) (`a424d30`). Nightly, release, and automatic support promotion remain open, and the post-`6dc68f7` PR #62 round-1 fixes (`H1`, `H2`, `M1`, `M2`) verified locally await a fresh hosted CI run.
+
+#### PR #62 formal review follow-up — inventory and acceptance
+
+At `6dc68f7`, address H1, H2, M1, M2, then M3. Reproduce each independently before changing its guard. Retain the five policy identities, existing recursion limits, and the distinction between managed publication and hosted behavior.
+
+| Decision | Scope and required result |
+|---|---|
+| Ordinary reachability versus recursive no-return | FunctionAnalysis follows syntactic continuations and skips call edges. It permits trailing alignment padding, resolves contiguous move-wide BR suffixes and enumerates resolved dispatch destinations. None proves a local callee cannot restore LR. H1 must reject recursive local BL for both exact STT_FUNC and FDE paths, including an epilogue past a terminal call. |
+| Selected versus unselected entry | Stable emission excludes targets in any selection. The selected semantic map also rejects local calls. Neither protects an unselected recursive body. Direct entry into a producer suffix invalidates the corresponding proof. BLR predecessor merging must discard continuation facts on local call entry. Ordinary BR ends that graph, so general indirect-entry ownership remains open. |
+| PLT and version owners | TLS resolver discovery and terminal imports share canonical stub recognition. H2 must separate the approved write from the executable stub, including both aligned halves. M1 must check normalized need and definition indices, raw aliases and the auxiliary ELF hash. |
+| Artifact and native publication | The zero-based encoder and logical map are distinct producers. ProtectionPlan and ProtectedImageCommandWorkflow publish the artifact. FunctionProtectionWorkflow publishes final bytes after ExecuteFinal. RehydrationCommandWorkflow handles native publication and failure records. Independently check source owners, retained projection, fixup presence, template, physical map, FDE edits, materialized native layout and placed BL before downstream pointer, provider and profile checks. |
+| CFI and behavior | M2 must contain ordinary, coincident and exact-end transitions before selecting compact width or consuming decoded padding. Preserve record length and effect boundaries. M3 must separate the five local replays from the hosted behavior oracle and retain historical run attribution. |
+
+#### PR #62 round 5 — loader-effective relocation writers and `DT_RELACOUNT`
+
+**Scope:** Close the remaining high ownership-proof finding at `0b96ee0` on
+`feat/bl-no-fallthrough`. Keep the public APIs and snapshot formats unchanged.
+The shared gate is `TlsStructuralAdapter.HasExclusiveRelocationOwnership`,
+used for terminal PLT imports, `__tls_get_addr` PLT calls, and TLSDESC
+descriptor ownership.
+
+**Loader-effective writer inventory (complete for this proof):**
+
+1. `DT_RELA` / `DT_RELASZ` / `DT_RELAENT` selects the ordinary bounded RELA
+   table. The parser/guard require a unique complete mapped tuple and reconcile
+   its declared row count with parsed rows.
+2. `DT_RELACOUNT` independently selects a prefix of that `DT_RELA` table for
+   glibc's relative-relocation handler. The prefix handler writes a 64-bit word
+   at every row's `r_offset` without first requiring `R_AARCH64_RELATIVE`;
+   therefore even an `R_AARCH64_NONE` row can write. The current proof does not
+   account for this tag. Validate that it is unique, no larger than the bounded
+   `DT_RELA` row count, and that every selected row is `R_AARCH64_RELATIVE`;
+   otherwise reject the ownership proof. This preserves valid relative-prefix
+   inputs such as the existing locked terminal-import fixture.
+3. `DT_JMPREL` / `DT_PLTRELSZ` / `DT_PLTREL` selects the separate PLT table.
+   The supported tuple is bounded RELA; its rows are still scanned by type.
+4. `DT_RELR` / `DT_RELRSZ` / `DT_RELRENT` selects compact relative writes.
+   The proof validates unique complete metadata, derives slots from exact mapped
+   table bytes, and checks every expanded 64-bit target. Android RELR tags are
+   rejected by the ownership proof.
+5. Android packed `DT_ANDROID_REL` / `DT_ANDROID_RELA` tables are parsed as
+   metadata but rejected by the proof because their encoded writer set is not
+   modeled.
+6. RELA row handlers write according to relocation kind: `RELATIVE`,
+   `GLOB_DAT`, `JUMP_SLOT`, and `IRELATIVE` write 8 bytes; `TLSDESC` owns a
+   16-byte descriptor; `COPY` uses the referenced dynamic symbol's `st_size`;
+   known instruction relocations use their modeled 4-byte/8-byte width; unknown
+   or zero-width rows fail closed. `NONE` is skipped as a no-write row only
+   after the unmodeled `DT_RELACOUNT` prefix is excluded.
+
+The glibc behavior is described in [`do-rel.h`](https://codebrowser.dev/glibc/glibc/elf/do-rel.h.html),
+the [dynamic relocation table setup](https://codebrowser.dev/glibc/glibc/elf/dynamic-link.h.html),
+and the [AArch64 relative handler](https://codebrowser.dev/glibc/glibc/sysdeps/aarch64/dl-machine.h.html).
+
+**Implementation and acceptance:**
+
+- [x] Add isolated NONE-prefix, duplicate-count, and overlarge-count cases.
+      The malformed sources must parse successfully, then fail the owner proof,
+      protection planning, and rehydration without a Native Image. Exercise all
+      three shared-proof entry paths: terminal imports, dynamic TLS PLT calls,
+      and TLSDESC descriptors; retain a valid relative-prefix positive control.
+- [x] Run the three focused ownership workflow methods and confirm their new
+      cases fail for the missing ownership rejection before changing production
+      code.
+- [x] Validate `DT_RELACOUNT` at the shared dynamic-table proof boundary.
+      Reject duplicate tags, values exceeding the bounded RELA row count, and
+      any counted row whose type is not `R_AARCH64_RELATIVE`. Keep the parser's
+      bounded table read and normal valid-prefix behavior intact.
+- [x] Rerun the three focused ownership methods and Release builds. Direct
+      invocation passed all 93 cases across the three methods; test-project and
+      CLI Release builds completed with zero warnings or errors. The filtered
+      VSTest attempts could not connect to testhost within 90 seconds, so no
+      conventional VSTest suite pass is claimed.
+- [x] Replay the five locked rows locally (`gawk`, `graphviz`, `irssi`, `tig`,
+      `lua`) and bind each run to its policy-locked archive/member digests.
+- [x] Record actual local outcomes separately from the existing hosted behavior
+      record. This round does not promote or revise row support claims.
+
+**Round 5 local verification (2026-12-12):** Release CLI `protect` and
+`protect-image` runs used the locked Debian archives and selected members; all
+five archive and member SHA-256 values matched `fixtures/real-samples/protection-policy.json`.
+The four emitted Protected Images were separately rehydrated with the role's
+source/request/producer bindings and the Release Core build digest. Candidate
+and Native Image hashes for gawk, irssi, tig and lua match their preceding local
+records. Graphviz stays a local rejection at `IndirectTargetUnresolved` for
+`Agdirected`, `GvExitOnUsage`, and `MemTest`; no candidate or Protected Image
+was published, so rehydration was not run for that row.
+
+| Locked row | `protect` | Protected Image | Separate rehydration Native Image |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `d0ae8cb926ace5608e1573cd5f2ec2c7824540f4f69f60f2ec75b6d5eed37bc8` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz `dynsym:46` | rejected; `IndirectTargetUnresolved` for the three object imports | failed; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `490251bdd8d82df59c4ee82c593188f73f1ee5bb562bb8410d7b1e852642ea95` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig `dynsym:197` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `9be3a3a540ff9d7b9db019cf718fc9527f7cdb04305b02d3554af094f326bd89` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua `dynsym:107` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `2e05f365fc0b5dde48ec66b093e3dbb58e6b21dca082d04949b029783b1ae235` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` |
+
+These are local managed observations on the current host. The AArch64 targets
+were not executed, and the hosted behavior record and support claims are
+unchanged.
+
+**Acceptance:** Ownership succeeds only when each loader-selected RELACOUNT
+prefix row is a modeled `R_AARCH64_RELATIVE` write; the NONE-prefix regression
+is observed red before the fix and green after it; malformed counts fail in all
+three planning and rehydration paths without publication; the valid relative
+prefix stays accepted; and the five locked local replays and focused checks are
+recorded with their actual status.
+
+#### PR #62 round 6 — dynamic-tag uniqueness, PLTGOT header ownership, hosted record, sibling owners
+
+**Scope:** Resolve findings 1–4 from `elim9-rereview5-agy-out.txt` against
+`816e2bd` on `feat/bl-no-fallthrough`. Keep public APIs, artifact formats,
+historical evidence, and support-promotion boundaries unchanged.
+
+**Implementation and acceptance:**
+
+- [x] Reject duplicate `DT_SYMTAB`, `DT_SYMENT`, `DT_STRTAB`, `DT_STRSZ`,
+      `DT_HASH`, `DT_GNU_HASH`, `DT_VERSYM`, `DT_VERNEED`, `DT_VERNEEDNUM`,
+      `DT_VERDEF`, and `DT_VERDEFNUM` before any first-match table selection;
+      add one regression per tag and verify the duplicate diagnostic before
+      changing parser or proof code. The 11 cases were red before the parser
+      change and pass after it; bounded version-table and GNU-hash parser
+      controls pass as well.
+- [x] Treat `DT_PLTGOT` as the complete three-word loader-owned header range
+      `[DT_PLTGOT, DT_PLTGOT + 3 * sizeof(ulong))` in PLT-import and TLSDESC
+      ownership, descriptor projection, and retained-owner disjointness.
+      Regressions cover GOT[1]/GOT[2] aliases and competing RELA/RELR writers
+      at GOT[2]. The PLT alias cases and the TLSDESC header-word/competing-
+      writer cases were red before the change; afterward the focused PLT and
+      TLSDESC matrices passed 3/3, 18/18, and 27/27. Local-dynamic resolver
+      writer/stub and existing TLS owner controls passed 19/19.
+- [x] Update `README.md` and `fixtures/real-samples/README.md` with the hosted
+      PR-tier record attributed to run `#48981502183`, full head SHA
+      `816e2bdccc2279421026656c22cf99ec9ef52089`, PR #62, and branch
+      `feat/bl-no-fallthrough`; preserve the `6dc68f7`, `986bec0`, and
+      `a424d30` historical records and keep hosted observations separate from
+      local replays and support claims. Recorded success, 18 successful / 0
+      failing / 24 skipped PR checks, 1216/1216 managed tests, and the PR-tier
+      100-project/all-layers matrix result. The older 18-positive/16-rejection
+      behavior result remains attributed to run `#48914386014` at `6dc68f7`.
+- [x] Route `SemanticGlobDatObjectImportOwnerContract` and
+      `SemanticRelativeRelocationOwnerContract` through the same bounded,
+      width-aware loader-writer ownership check used by TLS/PLT contracts.
+      Regressions cover a writer beginning before an approved 8-byte slot.
+      Both tests failed before the change and pass afterward; relative-owner
+      positive controls passed 2/2, versioned object-import workflow and
+      revalidation controls passed, and the eight-row version-ownership matrix
+      passed.
+- [x] Run the focused parser, PLT/TLSDESC, object-import, and relative-owner
+      suites; then replay all five locked rows (`gawk`, `graphviz`, `irssi`,
+      `tig`, `lua`) against the policy-locked archive/member digests and record
+      actual local outcomes without changing support classifications. The
+      focused direct-invocation matrices passed 96/96 cases; Release CLI and
+      test-project builds completed with zero warnings or errors.
+
+**Round 6 local verification (2026-12-13):** Each Debian archive and selected
+ELF member matched the SHA-256 values in `protection-policy.json`. Release CLI
+`protect`, `protect-image`, and separate `rehydrate-image` commands used the
+locked symbol-table selectors and control-flow-flattening pass. Candidate and
+rehydrated Native Image hashes match for the four rows that produced artifacts.
+
+| Locked row | Archive SHA-256 / member SHA-256 | `protect` | Protected Image | Separate rehydration |
+|---|---|---|---|---|
+| gawk `dynsym:316` | `38f1cfc73847954dd2a0a94e414472a0d6ea0d1bb0c399d1f6e1948e15ff5880` / `8c1047d2cba2bc915c7c6ae3a1f1bc756c20c8c3d00238759f8353bba6ba2c43` | passed; candidate `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; artifact `7d76394948ca61b029a57414e051e75a0f34d6c478dbd43b63eda28921b9dc57` | passed; Native Image `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz `dynsym:46` | `74f3147ffdf33c58ee70189b350d6f719c387806aff6c6786c7975bb0b6f91d4` / `da7bcc5d49d04c60337091f3cd4a9279b0455c1dfa1af6763caf42c7678c3512` | rejected; three `IndirectTargetUnresolved` object imports at `0x1ffa0`, `0x1ffc8`, and `0x1ffd0`; no candidate | rejected; same diagnostics; no artifact | not run; no artifact |
+| irssi `dynsym:483` | `a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44` / `13b2602f60066a35318d2dc451250f650970c30309ccdce2b0113e5f8d147db5` | passed; candidate `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; artifact `f1dfddb37a7c78f6534c2c6645ab4fcdd60a1b5f1a698ff083d090cbadc427a1` | passed; Native Image `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig `dynsym:197` | `d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530` / `3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321` | passed; candidate `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; artifact `ad713421456b0f283866807d08baaa3bcdfb6614527c863b3c74e0c960779fdc` | passed; Native Image `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua `dynsym:107` | `fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b` / `d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f` | passed; candidate `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; artifact `4d961a0f7d422f6293c488e441b0375da7a99f6b23e6177d8407d95ba0487a73` | passed; Native Image `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` |
+
+The Release `UrProtect.Core.dll` digest used as producer/consumer build binding
+was `0182078839f663fe8831995acdf2c4ea944a693cb9d24f89aeca835066c6b34c`.
+Focused test methods were directly invoked after the filtered VSTest attempt
+timed out while connecting to testhost at 90 seconds. These local managed runs
+did not execute the AArch64 targets; no behavior or support classification is
+claimed or changed.
+
+Run `#48981502183` is a hosted observation at the pre-fix `816e2bd` head and
+does not verify this round 6 work. Findings 1–4 are checkpointed in commits
+`b8c4cdf`, `022f86b`, `86ef808`, and `1b91286`; the local verification above
+applies to those commits and does not promote support claims.
+
+#### Round 6 hosted-regression follow-up — 2026-12-13 (run #48996086741 at `f1b2b3d`)
+
+Hosted run [#48996086741](https://github.com/SMlc666/urprotect/actions/runs/48996086741)
+reported two managed failures: the accepted `unrelated-single-relr` row in
+`TerminalImportRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata` and the
+same row in `TlsDescRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata`.
+The `protection-and-tls` runner stopped at its managed TLS semantic gate; its
+later missing-matrix and evidence errors followed from that early stop.
+
+These were stale accepted-control fixtures. In the terminal fixture,
+`DT_PLTGOT=0x1ffa0`; the old target `0x1ffb0` was GOT[2] in the protected
+three-word header. The replacement target `0x1ffd8` is the file-backed
+writable `.got` gap after the final PLT slot and before the first `.rela.dyn`
+GLOB_DAT slot. The RELR test words moved to post-`DT_NULL` dynamic padding at
+`0x1ff90` and `0x1ff98`, clear of the PLTGOT header. In the TLSDESC fixture,
+`DT_PLTGOT=0x1030` and old target `0x1040` was also GOT[2]; the accepted
+control now targets writable address `0x1050`, after the header end at
+`0x1048`. No ownership check or rejecting mutation was relaxed. The
+local-dynamic accepted control passed without a fixture change.
+
+The two affected controls were reproduced red before the fixture correction.
+Afterward, direct invocation passed all 31 rows in each of the terminal,
+TLSDESC, and local-dynamic RELR metadata matrices (93/93 total). Debug and
+Release test-project builds succeeded with zero warnings or errors. The exact
+Release managed semantic-gate filter was also attempted with VSTest; this
+container again timed out connecting to testhost after 90 seconds, so that
+filtered VSTest run has no pass result. The affected full theory matrices
+provide the local regression result for the reported failures.
+
+The five locked archive/member digest pairs were rechecked against
+`protection-policy.json`. Release CLI `protect`, Protected Image production,
+and separate `rehydrate-image` replay produced these outcomes:
+
+| Locked row | `protect` | Protected Image | Separate rehydration |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; candidate `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; artifact `c9962e9cb1b7722cda14541c49dd2cad8dfd0d0b861d3e97e25b2cab585b44af` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | rejected; three `IndirectTargetUnresolved` object imports; no candidate | rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; candidate `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; artifact `b5b47431f0bd7ad5aeb89607ea9b91ba4baafb77dff5cee2386bac1c5b43ec09` | passed; Native Image matches candidate |
+| tig `dynsym:197` | passed; candidate `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; artifact `f951be1ddfea3574e11189a3ce0849bff00ac9633e7fbd40acd0c309d7234787` | passed; Native Image matches candidate |
+| lua `dynsym:107` | passed; candidate `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; artifact `1eb1109ed012f9588fa5a5e76bbf5ae2a3ab03c4537492e8899f95ce29472b45` | passed; Native Image matches candidate |
+
+The current Release `UrProtect.Core.dll` binding is
+`52c2e5a8ee45901641c1086080e1d5c48c10c99050155d4ee21dc475dbe4fd82`.
+These local replays did not execute the AArch64 targets. They do not change
+hosted attribution, behavior evidence, or support classifications; the
+fixture correction is not present in hosted run #48996086741.
+
+#### Round 6 TLSDESC GOT[2] regression correction — 2026-12-13 (run #49001250985 at `c13275f`)
+
+Hosted run [#49001250985](https://github.com/SMlc666/urprotect/actions/runs/49001250985)
+passed managed tests but failed the native `protection-and-tls` lane because
+`tlsdesc.host-context-entry.glibc.current-thread` did not publish
+`protected-image.bin`. The retained producer report failed at source offset
+596 after the guard rejected the TLSDESC resolver slot. The fixture has
+`DT_PLTGOT=0x1ffd0`, `DT_TLSDESC_GOT=0x1ffe0` (exactly PLTGOT[2]), and its
+16-byte descriptor starts at `0x1ffe8`, immediately after the 24-byte PLTGOT
+header. Its source SHA-256 is
+`15005cfb08f9780f361496e69d2fbd6f2ab8242ae631d70115508411a75ded37`; the
+successful hosted run #48981502183 retained the identical source digest and
+passed this row with one transformed function. This identifies the fixture as
+valid and the new ownership guard as over-restrictive. The AArch64 ABI reserves
+`.got.plt` entries one and two for dynamic-linker use, and the TLSDESC resolver
+sequence consumes its resolver slot through the paired GOT metadata
+([AArch64 ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/sysvabi64/sysvabi64.rst)).
+
+The regression was reproduced red before the code correction:
+`TlsDescResolverCannotOverlapDescriptorOrGotSlots` rejected the valid
+`resolver-got-is-pltgot-got2` control. The range predicate now permits only the
+exact `DT_PLTGOT + 2 * sizeof(ulong)` resolver-slot alias; it still requires the
+descriptor and resolver PLT to be pairwise disjoint from the full 24-byte
+header, requires the resolver GOT slot to be disjoint from the descriptor and
+resolver PLT, rejects GOT[0], GOT[1], and partial aliases, and leaves the full
+header in the competing RELA/RELR writer exclusion. The predicate is applied
+to both virtual-address and file-offset projections. No relocation-writer or
+header exclusion was relaxed.
+
+After the correction, the direct focused managed invocation passed 80/80 cases:
+the TLSDESC snapshot/producer flow, the 18-case range matrix, the 27-case
+competing-writer/addend matrix, the 31-case duplicate/partial RELR and Android
+RELR matrix (including the unrelated-single-RELR accepted control), and the
+three PLT-import full-header cases. Debug test-project and Release CLI builds
+completed with zero warnings or errors. Replaying the exact failed hosted
+Source Image with the Release producer passed and published a Protected Image:
+source SHA-256
+`15005cfb08f9780f361496e69d2fbd6f2ab8242ae631d70115508411a75ded37`, artifact
+SHA-256
+`55424bc983495d32dc93f513c74422c1274d742623592ba9b92b49e7afbe4462`, one
+transformed function. This is a local producer replay, not a new hosted
+observation or AArch64 runtime result.
+
+All five policy-locked archive/member digest pairs were rechecked, and the
+Release CLI `protect`, Protected Image, and separate rehydration commands were
+replayed with the locked selectors and `outer-execveat` profile:
+
+| Locked row | `protect` candidate | Protected Image | Separate rehydration |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `69aca787b1780d23ae9216c1ed1ba060e5aa13f1d028d69972cbe074c83a8a07` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | rejected; three `IndirectTargetUnresolved` object imports; no candidate | rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `8906b0388b19361dc1261b197a713c5b3d87509fb46154ac2b1a84c1407408e5` | passed; Native Image matches candidate |
+| tig `dynsym:197` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `3a037cbc3dd5726000d806d1b2b9d27fa80af1041bef0a841c67277a521b6196` | passed; Native Image matches candidate |
+| lua `dynsym:107` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `b5ac47ee3cc6714dd49d481e4d6858e6adbf1003849d1a86a5c129bbbe10214b` | passed; Native Image matches candidate |
+
+The four accepted locked rows produced candidate and rehydrated Native Image
+files with matching SHA-256 values. Graphviz remains an expected local
+`IndirectTargetUnresolved` rejection. These x86-64 local replays do not execute
+the AArch64 targets, establish runtime behavior, or change support
+classifications. Hosted run #49001250985 remains the recorded pre-fix failure;
+no push or new hosted run was made for this correction.
+
+#### PR #62 round 7 — complete loader-writer ownership and entry-route closure
+
+**Scope:** Resolve the agy confirmation re-review findings in
+`elim9-rereview6-agy-out.txt` against `e1572f2` on
+`feat/bl-no-fallthrough`. Keep ownership proofs fail-closed across planning,
+semantic revalidation, emission, Protected Image publication, and rehydration.
+Enumerate all sibling proof routes before changing implementation.
+
+**Pre-implementation ownership and entry-route inventory (dispositions):**
+
+| Owner/proof | Entry routes and current revalidation boundary | Disposition |
+|---|---|---|
+| Shared loader-writer proof: `TlsStructuralAdapter.HasExclusiveRelocationOwnership` / `HasExclusiveRelocationWriteRange` | Object-import and RELATIVE source-owner contracts use the range helper; its forbidden-range list omits optional `DT_PLTGOT`. | Derive checked widths for bounded dynamic RELA writers, validate RELR/packed metadata, reserve a uniquely mapped writable 24-byte PLTGOT header when present, and expose a no-writer form for raw slots. The bounded relocation index separately checks width and disjointness across dynamic and section RELA rows. |
+| Dynamic `GLOB_DAT` import owner | `Aarch64IndirectCallProofAnalyzer.TryResolveImportOwner` feeds selected indirect-call analysis and non-object `BLR` planning; object imports additionally use `SemanticGlobDatObjectImportOwnerContract`; `SemanticDynamicImportCallContract.ValidateSourceElf` rechecks non-object owners. | Require the shared proof both when creating import evidence and when independently revalidating the source row. Retain stricter object/version policy. |
+| External-provider table consumer `GLOB_DAT` | `Aarch64JumpTableResolver.TryProveExternalProviderTableConsumer` builds the `BR` proof and calls `TryResolveImportOwner`; `TryValidateExternalProviderDependency` bounds consumer metadata; `SemanticExternalJumpTablePublicationValidator.ValidateFinalGotOwner` rechecks final consumer output. `SemanticExternalJumpTableProviderReader` separately proves provider table data is relocation-free. | Route proof and final recheck through the same consumer GOT owner check. Retain dependency and provider-table checks; do not weaken the provider reader's relocation-free condition. |
+| Same-image `R_AARCH64_RELATIVE` pointer owner | `IndirectCallFunctionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner` is called from analyzer address-reference, call-target, and revalidation paths; `SemanticRelativeRelocationOwnerContract` also runs during planning and generic rehydration. | Apply shared full-width/metadata/RELR/PLTGOT ownership at the direct evidence boundary and retain contract revalidation. |
+| Initial-exec TLS GOT (`TLS_TPREL64`) | `TlsStructuralAdapter.ProjectGotEntry` and `ElfLayoutMaterializer.ValidateInitialExecGotEntryPreserved`; planning recognizes TLSIE sequences, while generic rehydration validates carried semantic bindings. | Apply shared ownership at source projection and against both source and output during layout revalidation. |
+| Local-dynamic TLS module GOT (`TLS_DTPMOD64`) | `ProjectModuleOwner`; `ValidateLocalDynamicModuleOwnerPreserved` exists but has no caller in `ValidateTlsFixupOutput`. | Apply shared ownership at projection and source/output revalidation, and wire the LD revalidation for every LD materialized fixup. |
+| General-dynamic TLS module/symbol GOT pair (`TLS_DTPMOD64` / `TLS_DTPREL64`) | `ProjectGeneralDynamicOwners`; `ValidateDynamicOwnerPairPreserved` checks source/output relocation identity and bytes but not competing writers. | Apply the shared proof independently to both 8-byte owners during projection and source/output revalidation; retain adjacency and pair identity. |
+| HostContext relocated pointer slots and raw bytes | `HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer` uses exact-offset `BoundedRelocationOffsetIndex.TryGetUnique`; `HostContextClosedEntryInventory` uses `BoundedRelocationOffsetIndex.TryResolve` for lifecycle-array entries. Both can fall back to raw slot bytes. | Add a width-aware unique-range query for indexed RELA records and run shared exclusive/no-writer checks before resolving a relocation or trusting raw bytes. Preserve bounded indexing and exact target requirements. |
+| PLT `JUMP_SLOT` | `TlsStructuralAdapter.HasExclusivePltImportBinding` serves PLT imports and the local-dynamic `__tls_get_addr` resolver; `NonReturningCallEvidenceProvider` uses the same check. | Retain the full-header proof and add isolated GOT[0], GOT[1], and GOT[2] slot/stub regressions. |
+| TLSDESC 16-byte descriptor and resolver GOT | `ProjectDescriptorOwner`, `HasExclusiveTlsDescBinding`, snapshot shape validation, source re-projection in `GenericRehydrationEngine`, and output validation in `ElfLayoutMaterializer`; exact `DT_TLSDESC_GOT == DT_PLTGOT + 16` is an intentional ABI alias. | Preserve only this exact alias. Additionally reject it when lazy `DT_JMPREL` `JUMP_SLOT` setup can also initialize GOT[2]; allow no-lazy-PLT and explicit BIND_NOW controls. |
+
+**Implementation and acceptance:**
+
+- [x] Add isolated regressions for each ownership guard and entry route:
+      exact and unaligned/spanning RELA writes (including variable-width
+      `R_AARCH64_COPY`), exact/partial/unrelated RELR slots, malformed or
+      unsupported dynamic relocation metadata, full PLTGOT GOT[0..2]
+      overlaps, source revalidation, final external-provider publication,
+      raw HostContext slots, lifecycle arrays, each non-TLSDESC TLS GOT family,
+      TLSDESC GOT[2] plus lazy JUMP_SLOT, and accepted controls. Keep the
+      unrelated-single-RELR and clean TLS writer controls accepted.
+- [x] Make each ownership/proof route above call the shared range-aware check
+      or its shared no-writer form. The shared range calculation must be used
+      by both the bounded relocation index and the loader-writer proof; unknown
+      non-NONE relocation widths fail closed. Header-overlap exceptions remain
+      limited to the explicitly paired TLSDESC GOT[2] owner.
+- [x] Wire local-dynamic module-owner output revalidation and validate source
+      and output records for initial-exec and general-dynamic owners.
+- [x] Keep the AArch64 lazy PLT/GOT[2] loader-write case out of TLSDESC
+      acceptance; add positive controls for a GOT[2] TLSDESC alias with no
+      lazy JUMP_SLOT and with an explicit BIND_NOW contract.
+- [x] Update `README.md` and `fixtures/real-samples/README.md` to attribute the
+      latest hosted PR-tier observation to run `#49007590738`, full head
+      `e1572f2cc31fcb46c5b751c852ec6dbf67091aff`, branch
+      `feat/bl-no-fallthrough`, and its exact reported checks and managed-test
+      count. State that this hosted observation verifies `e1572f2`, not later
+      round 7 local commits; preserve historical hosted records and support
+      promotion boundaries.
+- [x] Run focused managed suites for imports, external-provider proof and
+      publication, relative function pointers, HostContext routes/index,
+      TLSIE/LD/GD/TLSDESC, and PLT ownership. Then replay the five locked rows
+      (`gawk`, `graphviz`, `irssi`, `tig`, `lua`) with policy-verified archive
+      and member digests and record actual local results.
+- [x] Checkpoint-commit each independently verified fix group on
+      `feat/bl-no-fallthrough`; do not push or modify `main`.
+
+**Round 7 implementation and verification:**
+
+- The shared dynamic-RELA proof now computes bounded write widths (including
+  `R_AARCH64_COPY` from its dynamic symbol size), rejects unknown non-NONE
+  widths, reserves the complete writable/file-backed `DT_PLTGOT` header, and
+  checks competing RELA, RELR, and unsupported packed metadata. Its no-writer
+  form gates raw pointer bytes. `BoundedRelocationOffsetIndex` now resolves
+  whole 8-byte ranges across both dynamic and section RELA rows; section-only
+  TLSIE metadata is checked against the same dynamic no-writer proof.
+- Non-object `GLOB_DAT`, external-provider consumer publication, relative
+  function-pointer evidence, TLSIE/LD/GD owners, source/output layout
+  revalidation, and both HostContext raw-pointer routes now use those checks.
+  LD output revalidation is called from TLS fixup validation. Rehydration
+  reprojects carried TLSIE, TLSLD, and TLSGD owners against the source.
+- The round-7 red checks established three failure causes: removing the shared
+  GLOB_DAT range check made the PLTGOT-overlap owner resolve; restoring the
+  old TLSIE dynamic-only condition made the valid section-owned TPREL64 fixture
+  fail projection; bypassing PLT JUMP_SLOT/header overlap made the new TLSDESC
+  GOT[2] plus lazy JUMP_SLOT row pass (19/20 TLSDESC alias cases passed, with
+  the lazy-writer case failing its expected rejection). With the guards
+  restored, the relevant GLOB_DAT, TLSIE/LD/GD, and TLSDESC regressions pass.
+- Debug managed-test build and Release CLI build succeeded with zero warnings
+  or errors. Focused direct managed invocations passed: external consumer proof
+  30/30; final external-provider publication forgery checks 15/15; PLT
+  GOT[0..2] reservation 5/5; terminal-import RELR/Android RELR 31/31; TLS
+  descriptor range/alias 20/20; TLS descriptor competing-writer/addend 27/27;
+  TLS descriptor RELR/Android RELR 31/31; initial-exec/local-dynamic/general-
+  dynamic owner flows and PLTGOT/competing-writer regressions; both HostContext
+  raw/lifecycle pointer routes; variable-width COPY and unknown-width rejection;
+  and relative-owner/RELRO checks. The unrelated-single-RELR control remains
+  accepted.
+- For the TLS hosted regression at run `#49001250985`, the guard incorrectly
+  rejected a legitimate section-owned `R_AARCH64_TLS_TPREL64` GOT owner. That
+  fixture is valid: the TPREL64 record is retained in the section TLS facts,
+  while the loader writer scan must still find no dynamic writer, RELR/packed
+  metadata, or PLTGOT overlap. The static owner now counts as semantic owner
+  evidence while the shared no-writer check validates the loader-visible
+  range. The transformed initial-exec fixture passes local planning,
+  Protected Image production, and rehydration checks. This does not claim a new
+  hosted TLS runtime result.
+- All five archive and member digests below were rechecked against
+  `protection-policy.json`. Local Release CLI `protect`, Protected Image
+  production, and separate rehydration used the exact locked selectors and
+  `outer-execveat` profile. The four accepted Native Image hashes match their
+  candidate hashes; Graphviz remains an expected rejection with no artifact.
+  These x86-64 local replays did not execute AArch64 targets or change support
+  classifications.
+
+| Locked row | Archive SHA-256 / member SHA-256 | `protect` candidate | Protected Image SHA-256 | Separate rehydration |
+|---|---|---|---|---|
+| gawk `dynsym:316` | `38f1cfc73847954dd2a0a94e414472a0d6ea0d1bb0c399d1f6e1948e15ff5880` / `8c1047d2cba2bc915c7c6ae3a1f1bc756c20c8c3d00238759f8353bba6ba2c43` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `caf61d19c3d7bdd3037f7addcd9ef4b8b673f68ad32bb7ae943f5c8bd24ced56` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | `74f3147ffdf33c58ee70189b350d6f719c387806aff6c6786c7975bb0b6f91d4` / `da7bcc5d49d04c60337091f3cd4a9279b0455c1dfa1af6763caf42c7678c3512` | rejected; three `IndirectTargetUnresolved` object imports at `0x1ffa0`, `0x1ffc8`, and `0x1ffd0`; no candidate | rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | `a9102e9427142472a171e989ea8eb7353d086532580cbc93c369570ec0af6c44` / `13b2602f60066a35318d2dc451250f650970c30309ccdce2b0113e5f8d147db5` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `9833a7678e08164ef738361241e5468929ea37642cc1cbacd39a7d61bc430e80` | passed; Native Image matches candidate |
+| tig `dynsym:197` | `d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530` / `3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `b2fc042ce347c04712db3fe85fcd1aef0127b3f78b64a3105e71eebd60ebb121` | passed; Native Image matches candidate |
+| lua `dynsym:107` | `fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b` / `d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `86737b36994fdfc51d3033351479eace300f0d28f67d631f60bec46fbc0b1f39` | passed; Native Image matches candidate |
+
+The latest hosted observation remains run [#49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738) at full head `e1572f2cc31fcb46c5b751c852ec6dbf67091aff`, branch `feat/bl-no-fallthrough`, PR `pull_request`, conclusion `success`. It reports 18 successful checks, 0 failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls` passed with 60 transformed TLS runtime rows (10 accepted, 15 profile-inapplicable, 35 open, and 0 outer environment-unavailable); and the PR-tier real-sample gate checked 100 projects and all layers. It verifies `e1572f2` only, not these later round-7 local commits. No hosted run was started and no push was made.

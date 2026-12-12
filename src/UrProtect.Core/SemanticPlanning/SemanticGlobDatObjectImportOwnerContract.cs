@@ -54,9 +54,10 @@ internal static class SemanticGlobDatObjectImportOwnerContract
             || relocation.Offset != slotAddress
             || reference.AccessSize != PointerSize
             || reference.PageProducerAddress == reference.LoadProducerAddress
-            || slotAddress % PointerSize != 0)
+            || slotAddress % PointerSize != 0
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(source, relocation, PointerSize))
         {
-            failure = "The selected object import is not one aligned 64-bit, non-PLT GLOB_DAT slot referenced by the selected function.";
+            failure = "The selected object import is not one aligned 64-bit, non-PLT GLOB_DAT slot with an exclusive width-aware loader writer referenced by the selected function.";
             return false;
         }
 

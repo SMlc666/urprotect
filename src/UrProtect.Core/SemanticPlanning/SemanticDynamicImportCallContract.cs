@@ -256,6 +256,14 @@ internal static class SemanticDynamicImportCallContract
                 Error(diagnostics, "The typed dynamic-import RELA tuple does not match exactly one independently parsed non-PLT dynamic RELA row.", import.RelocationOffset);
                 valid = false;
             }
+            else if (!TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                         source,
+                         sourceRelocations[0],
+                         GotPointerSize))
+            {
+                Error(diagnostics, "The non-PLT GLOB_DAT import owner overlaps another loader write, the reserved PLTGOT header, or incomplete relocation metadata.", import.RelocationOffset);
+                valid = false;
+            }
 
             // DynamicSymbols and DynamicMetadata.StringTable are parsed from DT_SYMTAB/DT_STRTAB,
             // not section-header symbol/string tables; compare the complete exact row and name.
@@ -1631,41 +1639,29 @@ internal static class SemanticDynamicImportCallContract
             return true;
         }
 
-        var matches = file.SymbolVersions.NeededVersions
-            .SelectMany(need => need.Auxiliaries.Select(auxiliary => (Need: need, Auxiliary: auxiliary)))
-            .Where(pair => pair.Auxiliary.Other == versionIndex.Index)
-            .ToArray();
-        if (matches.Length != 1)
+        if (!ElfParserUtilities.TryResolveUniqueNeededVersionOwner(
+                file,
+                versionIndex,
+                out var matchNeed,
+                out var matchAuxiliary,
+                out failure)
+            || matchNeed is null)
         {
-            failure = "The dynamic import's non-global DT_VERSYM index has no unique DT_VERNEED/Vernaux owner.";
-            return false;
-        }
-
-        var match = matches[0];
-        if (match.Need.Version != 1
-            || match.Need.AuxiliaryCount == 0
-            || match.Need.AuxiliaryCount != match.Need.Auxiliaries.Count
-            || string.IsNullOrWhiteSpace(match.Need.FileName)
-            || string.IsNullOrWhiteSpace(match.Auxiliary.Name)
-            || file.DynamicMetadata.NeededLibraries.Count(name =>
-                string.Equals(name, match.Need.FileName, StringComparison.Ordinal)) != 1)
-        {
-            failure = "The dynamic import's DT_VERNEED owner does not match one complete declared dependency/version requirement.";
             return false;
         }
 
         requirement = new SemanticDynamicImportVersionRequirement(
-            match.Need.Version,
-            match.Need.AuxiliaryCount,
-            match.Need.FileNameOffset,
-            match.Need.AuxiliaryOffset,
-            match.Need.NextOffset,
-            match.Need.FileName,
-            match.Auxiliary.Hash,
-            match.Auxiliary.Flags,
-            match.Auxiliary.Other,
-            match.Auxiliary.NameOffset,
-            match.Auxiliary.Name);
+            matchNeed.Version,
+            matchNeed.AuxiliaryCount,
+            matchNeed.FileNameOffset,
+            matchNeed.AuxiliaryOffset,
+            matchNeed.NextOffset,
+            matchNeed.FileName,
+            matchAuxiliary.Hash,
+            matchAuxiliary.Flags,
+            matchAuxiliary.Other,
+            matchAuxiliary.NameOffset,
+            matchAuxiliary.Name);
         return true;
     }
 
@@ -1709,7 +1705,8 @@ internal static class SemanticDynamicImportCallContract
             || requirement.AuxiliaryCount == 0
             || requirement.Other != raw.Index
             || string.IsNullOrWhiteSpace(requirement.FileName)
-            || string.IsNullOrWhiteSpace(requirement.Name))
+            || string.IsNullOrWhiteSpace(requirement.Name)
+            || requirement.Hash != ElfParserUtilities.ComputeElfHash(requirement.Name))
         {
             failure = "A versioned dynamic import is missing its exact DT_VERNEED/Vernaux facts.";
             return false;

@@ -502,6 +502,12 @@ public static class UnwindMetadataRewriter
         var effects = transform.Effects;
         var result = new List<byte>();
         var pending = effects.ToList();
+        // Only decoded trailing DW_CFA_nop instructions are expendable.
+        // CFI effects can own those boundaries, so never move them.
+        var padding = effects.Length == 0
+            ? fde.Instructions.Reverse().TakeWhile(item => item.Kind == UnwindInstructionKind.Nop).Count()
+            : 0;
+        var consumedPadding = 0;
         var sourceCurrent = fde.InitialLocation;
         var outputCurrent = transform.OutputRange.VirtualAddress.Value;
 
@@ -537,14 +543,28 @@ public static class UnwindMetadataRewriter
 
             if (instruction.Kind == UnwindInstructionKind.AdvanceLocation)
             {
-                var sourceDelta = checked(instruction.Operand * (ulong)transform.CodeAlignmentFactor);
-                var sourceNext = checked(sourceCurrent + sourceDelta);
+                if (transform.CodeAlignmentFactor <= 0
+                    || (instruction.Operand != 0
+                        && (ulong)transform.CodeAlignmentFactor > ulong.MaxValue / instruction.Operand)
+                    || instruction.Operand * (ulong)transform.CodeAlignmentFactor > ulong.MaxValue - sourceCurrent)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.UnwindAddressMapMissing,
+                        "A CFI location transition has no representable output address mapping.",
+                        instruction.FileOffset);
+                    return null;
+                }
+
+                var sourceNext = sourceCurrent + (instruction.Operand * (ulong)transform.CodeAlignmentFactor);
                 if (!TryMapCfiLocation(transform, sourceNext, out var outputNext)
+                    || outputNext < outputCurrent
                     || !TryEncodeAdvanceLocation(
                         instruction.RawBytes.Span,
                         outputNext - outputCurrent,
                         transform.CodeAlignmentFactor,
-                        result))
+                        result,
+                        padding,
+                        ref consumedPadding))
                 {
                     diagnostics.Error(
                         DiagnosticCode.UnwindAddressMapMissing,
@@ -580,6 +600,7 @@ public static class UnwindMetadataRewriter
             return null;
         }
 
+        result.RemoveRange(result.Count - consumedPadding, consumedPadding);
         return result.ToArray();
     }
 
@@ -588,35 +609,93 @@ public static class UnwindMetadataRewriter
         ulong sourceAddress,
         out ulong outputAddress)
     {
-        if (transform.SourceRange.Size <= ulong.MaxValue - transform.SourceRange.VirtualAddress.Value
-            && sourceAddress == transform.SourceRange.VirtualAddress.Value + transform.SourceRange.Size)
+        var source = transform.SourceRange;
+        var output = transform.OutputRange;
+        if (source.Size <= ulong.MaxValue - source.VirtualAddress.Value
+            && sourceAddress == source.VirtualAddress.Value + source.Size)
         {
-            if (transform.OutputRange.Size > ulong.MaxValue - transform.OutputRange.VirtualAddress.Value)
+            if (output.Size > ulong.MaxValue - output.VirtualAddress.Value)
             {
                 outputAddress = default;
                 return false;
             }
 
-            outputAddress = transform.OutputRange.VirtualAddress.Value + transform.OutputRange.Size;
+            outputAddress = output.VirtualAddress.Value + output.Size;
             return true;
         }
 
-        if (!transform.AddressMap.TryMapSourceAddress(
-                new VirtualAddress(sourceAddress),
-                out var mapped))
+        outputAddress = default;
+        if (!ContainsAddress(source, sourceAddress))
         {
-            outputAddress = default;
             return false;
         }
 
-        outputAddress = mapped.Value;
+        var address = new VirtualAddress(sourceAddress);
+        if (transform.AddressMap.TryMapSourceAddress(address, out var mapped))
+        {
+            if (!ContainsAddress(output, mapped.Value))
+            {
+                return false;
+            }
+
+            outputAddress = mapped.Value;
+            return true;
+        }
+
+        // A terminal BL can form an entire four-byte block. The general map
+        // correctly reports two owners. CFI needs one location, so require
+        // exact agreement in both address domains at the final FDE word.
+        if (source.Size < sizeof(uint) || output.Size < sizeof(uint)
+            || sourceAddress - source.VirtualAddress.Value != source.Size - sizeof(uint)
+            || !transform.AddressMap.TryGet(SemanticEntityId.Instruction(address), out var instruction)
+            || instruction.SourceAddress != address || instruction.SourceRange.Size != sizeof(uint)
+            || instruction.SourceFileOffset.Value < source.FileOffset.Value
+            || instruction.SourceFileOffset.Value - source.FileOffset.Value != source.Size - sizeof(uint)
+            || instruction.OutputRange.Size != sizeof(uint)
+            || instruction.OutputAddress.Value < output.VirtualAddress.Value
+            || instruction.OutputFileOffset.Value < output.FileOffset.Value)
+        {
+            return false;
+        }
+
+        var delta = instruction.OutputAddress.Value - output.VirtualAddress.Value;
+        if (delta > output.Size - sizeof(uint) || delta % sizeof(uint) != 0
+            || delta != instruction.OutputFileOffset.Value - output.FileOffset.Value)
+        {
+            return false;
+        }
+
+        var peers = transform.AddressMap.Entries.Where(entry =>
+            entry.Identity != instruction.Identity && entry.SourceRange.Size <= sizeof(uint)
+            && sourceAddress >= entry.SourceAddress.Value
+            && sourceAddress - entry.SourceAddress.Value < entry.SourceRange.Size).Take(2).ToArray();
+        if (peers.Length != 1 || peers[0].Identity.Kind != SemanticEntityKind.BasicBlock
+            || peers[0].SourceRange != instruction.SourceRange
+            || peers[0].OutputRange != instruction.OutputRange)
+        {
+            return false;
+        }
+
+        if (!ContainsAddress(output, instruction.OutputAddress.Value))
+        {
+            return false;
+        }
+
+        outputAddress = instruction.OutputAddress.Value;
         return true;
+
+        static bool ContainsAddress(SemanticSourceRange range, ulong candidate) =>
+            candidate >= range.VirtualAddress.Value
+            && candidate - range.VirtualAddress.Value < range.Size;
     }
+
     private static bool TryEncodeAdvanceLocation(
         ReadOnlySpan<byte> raw,
         ulong byteDelta,
         long codeAlignmentFactor,
-        List<byte> destination)
+        List<byte> destination,
+        int padding,
+        ref int consumedPadding)
     {
         if (codeAlignmentFactor <= 0
             || byteDelta % checked((ulong)codeAlignmentFactor) != 0)
@@ -628,6 +707,16 @@ public static class UnwindMetadataRewriter
         if (raw.Length == 1 && units <= 63)
         {
             destination.Add((byte)(0x40U + units));
+            return true;
+        }
+
+        if (raw.Length == 1 && units <= byte.MaxValue && consumedPadding < padding)
+        {
+            // Widen the compact opcode to DW_CFA_advance_loc1 in place
+            // within the same FDE, retaining every following rule in order.
+            destination.Add(0x02);
+            destination.Add((byte)units);
+            consumedPadding++;
             return true;
         }
 

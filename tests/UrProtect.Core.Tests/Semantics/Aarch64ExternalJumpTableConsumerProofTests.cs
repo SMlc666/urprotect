@@ -231,6 +231,7 @@ public sealed class Aarch64ExternalJumpTableConsumerProofTests
     [InlineData("missing-dynsym")]
     [InlineData("duplicate-dynsym")]
     [InlineData("wrong-dynsym-type")]
+    [InlineData("pltgot-overlap")]
     [InlineData("missing-rela")]
     [InlineData("duplicate-rela")]
     [InlineData("wrong-rela-type")]
@@ -488,6 +489,10 @@ public sealed class Aarch64ExternalJumpTableConsumerProofTests
             new(ElfConstants.DtRelaSz, checked(declaredNonPltRelocationCount * ElfConstants.RelaEntrySize64)),
             new(ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64),
         };
+        if (mutation == "pltgot-overlap")
+        {
+            dynamicEntries.Add(new DynamicEntry(ElfConstants.DtPltGot, GotAddress - (2 * sizeof(ulong))));
+        }
         if (mutation == "missing-dependency")
         {
             dynamicEntries.RemoveAt(0);

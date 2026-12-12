@@ -33,8 +33,11 @@ SemanticPlanSnapshotCodec.Create(SemanticRewritePlan)
 `TlsDescriptorOwnerBinding.DescriptorRange` is the complete 16-byte per-symbol
 descriptor. Its `Relocation` is the loader-owned 8-byte
 `R_AARCH64_TLSDESC` first-word record. `ResolverPltRange` and `ResolverGotRange`
-are separate ranges owned by the paired `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT`
-metadata.
+are owned by the paired `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` metadata. The
+resolver GOT slot may intentionally be `DT_PLTGOT + 2 * sizeof(ulong)` (GOT[2]);
+it must otherwise be disjoint from the complete three-word `DT_PLTGOT` header.
+The descriptor and resolver PLT must remain disjoint from that header and each
+other, and GOT[0], GOT[1], and partial aliases are rejected.
 
 ### 3. Contracts
 
@@ -42,7 +45,9 @@ metadata.
   ordered adjacent static markers, one dynamic `R_AARCH64_TLSDESC` owner, a
   writable file-backed 16-byte descriptor, paired nonzero
   `DT_TLSDESC_PLT`/`DT_TLSDESC_GOT` tags, and the exact six-word resolver PLT/GOT
-  shape. It does not infer a resolver target from `BLR X1`.
+  shape. It permits the `DT_TLSDESC_GOT` slot to alias exactly GOT[2], but still
+  excludes every competing relocation writer from the full `DT_PLTGOT` header.
+  It does not infer a resolver target from `BLR X1`.
 - The exact instruction flow is `ADRP X0`, `LDR X1,[X0]`, `ADD X0,X0,#0`,
   `BLR X1`, `MRS X1,TPIDR_EL0`, `ADD X0,X1,X0`, one scalar `LDR/STR [X0]`,
   and `RET`. The `BLR X1` site is a TLSDESC marker, never a `CALL26` site.

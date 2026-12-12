@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Application.Protection;
@@ -1248,7 +1249,7 @@ internal static class HostContextLinkRegisterRouteInventory
         return false;
     }
 
-    private static bool TryReadRelocatedPointer(
+    internal static bool TryReadRelocatedPointer(
         ElfFile file,
         BoundedRelocationOffsetIndex relocations,
         ulong slotAddress,
@@ -1264,13 +1265,18 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var raw = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
             checked((int)offset.Value), sizeof(ulong)));
-        if (!relocations.TryGetUnique(slotAddress, out var indexed))
+        if (!relocations.TryGetUniqueForRange(file, slotAddress, sizeof(ulong), out var indexed))
         {
             return false;
         }
 
         if (indexed is null)
         {
+            if (!TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong)))
+            {
+                return false;
+            }
+
             target = raw;
             return true;
         }
@@ -1278,12 +1284,22 @@ internal static class HostContextLinkRegisterRouteInventory
         var relocation = indexed.Relocation;
         if (relocation.Type == ElfConstants.RArm64Relative && relocation.Addend >= 0)
         {
+            if (indexed.IsDynamic
+                    ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
+                    : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong)))
+            {
+                return false;
+            }
+
             target = checked((ulong)relocation.Addend);
             return true;
         }
 
         var sectionOwner = indexed.SectionSymbol;
-        if (sectionOwner is { SectionIndex: not 0 } && sectionOwner.Value <= ulong.MaxValue - checked((ulong)Math.Max(0, relocation.Addend)))
+        if (!indexed.IsDynamic
+            && TlsStructuralAdapter.HasNoRelocationWriteOverlap(file, slotAddress, sizeof(ulong))
+            && sectionOwner is { SectionIndex: not 0 }
+            && sectionOwner.Value <= ulong.MaxValue - checked((ulong)Math.Max(0, relocation.Addend)))
         {
             target = sectionOwner.Value + checked((ulong)Math.Max(0, relocation.Addend));
             return true;
@@ -1493,7 +1509,7 @@ internal static class HostContextLinkRegisterRouteInventory
         }
     }
 
-    private static bool TryReadLifecycleArrayPointer(
+    internal static bool TryReadLifecycleArrayPointer(
         ElfFile file,
         ulong slotAddress,
         BoundedRelocationOffsetIndex relocations,
@@ -1512,7 +1528,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
             checked((int)offset.Value), sizeof(ulong)));
-        return relocations.TryResolve(slotAddress, rawTarget, out target);
+        return relocations.TryResolve(file, slotAddress, rawTarget, out target);
     }
 
     private static bool IsUnsafeReturn(
