@@ -248,6 +248,7 @@ public static class GenericRehydrationEngine
             }
         }
 
+        var terminalCalls = new List<TerminalCallSite>();
         SemanticPlanSnapshot? semanticSnapshot = null;
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
         if (document is not null && sourceFile is not null)
@@ -259,7 +260,8 @@ public static class GenericRehydrationEngine
                 options.IndirectCallOwnerEvidenceProviderFactory,
                 options.ExpectedProfile,
                 options.ExpectedEntrySymbol);
-            if (semanticSnapshot is not null && !diagnostics.HasErrors)
+            if (semanticSnapshot is not null && !diagnostics.HasErrors
+                && ValidateTerminalCalls(sourceFile, document, semanticSnapshot, terminalCalls, diagnostics))
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
                     sourceFile,
@@ -284,6 +286,7 @@ public static class GenericRehydrationEngine
                 && layoutResult.Plan is not null
                 && !diagnostics.HasErrors
                 && ValidateNativeImage(sourceFile, layoutResult.ParsedOutput, layoutResult.Bytes, layoutResult.Plan, diagnostics)
+                && ValidatePlacedCalls(layoutResult.ParsedOutput, layoutResult.Plan, terminalCalls, diagnostics)
                 && SemanticStaticFunctionPointerPublicationValidator.ValidateRehydratedImage(
                     sourceFile,
                     layoutResult.ParsedOutput,
@@ -1480,6 +1483,136 @@ public static class GenericRehydrationEngine
                     DiagnosticCode.SemanticPlanMalformed,
                     "A retained indirect-call target has no recognized source-revalidated owner contract.",
                     address.Value);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private readonly record struct TerminalCallSite(string Region, ulong Offset, ulong Target);
+
+    // Discover terminal calls from the bounded source regions, even if their
+    // instruction carriers were removed. Logical map addresses are relative
+    // to each function. Only the final placement gives the actual BL PC.
+    private static bool ValidateTerminalCalls(
+        ElfFile source,
+        ProtectedImageDocument document,
+        SemanticPlanSnapshot snapshot,
+        List<TerminalCallSite> terminalCalls,
+        DiagnosticBag diagnostics)
+    {
+        var decoder = new AsmStoneAdapter();
+        var proof = new NonReturningCallEvidenceProvider(source, decoder, new UnwindFdeOwnerEvidenceProvider(source));
+        var instructions = snapshot.Plan.Instructions.ToLookup(instruction => instruction.SourceVirtualAddress);
+        var functions = snapshot.AddressMap.Functions.ToLookup(function => function.SourceAddress);
+        var fixups = snapshot.Plan.Fixups.ToLookup(fixup => fixup.SourceAddress);
+        foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
+        {
+            // Source ranges have passed the aggregate bounded decode gate.
+            var address = new VirtualAddress(checked(region.SourceAddress.Value + (region.SourceSize - sizeof(uint))));
+            var retained = instructions[address];
+            if (!source.LoadMap.TryVirtualAddressToFileOffset(address, sizeof(uint), out var offset))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed, "Unmapped terminal BL site.", address.Value);
+                return false;
+            }
+
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(source.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            var decoded = decoder.Decode(word, address.Value);
+            if (decoded.Instruction?.ControlFlow != Aarch64ControlFlowKind.DirectCall
+                && !retained.Any(instruction => instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall))
+            {
+                continue;
+            }
+
+            var projection = Aarch64SemanticInstructionProjector.Project(
+                new Aarch64FunctionInstruction(offset.Value, address.Value, word, decoded));
+            if (!projection.IsSuccess || projection.Instruction is null
+                || retained.Count() != 1
+                || !SemanticDynamicImportCallContract.SameDecodedInstruction(projection.Instruction, retained.Single())
+                || decoded.Instruction?.DirectTarget is not { } target
+                || !proof.TryResolveCall(address.Value, target, out _))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks its exact source instruction or non-returning owner.", address.Value);
+                return false;
+            }
+
+            var calls = fixups[address];
+            if (calls.Count() != 1 || calls.Single().Kind != SemanticFixupKind.Call26
+                || calls.Single().SourceRange != projection.Instruction.SourceRange
+                || calls.Single().SourceFileOffset != offset || calls.Single().OriginalEncoding != word
+                || calls.Single().Target.SourceAddress?.Value != target)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks its exact CALL26 fixup.", address.Value);
+                return false;
+            }
+
+            // The preceding semantic owner validators bind function ranges
+            // to exact source ELF extents. Require that same emitted extent.
+            var owners = functions[region.SourceAddress];
+            var identity = RegionIdentity(region.RegionId);
+            if (owners.Count() != 1
+                || owners.Single().SourceRange.Size != region.SourceSize
+                || owners.Single().OutputRange.Size != (ulong)region.CodeBytes.Length
+                || !snapshot.AddressMap.TryGet(SemanticEntityId.Instruction(address), out var entry)
+                || entry.SourceRange != projection.Instruction.SourceRange
+                || entry.OutputRange.Size != sizeof(uint)
+                || !ContainsSemanticRange(owners.Single().OutputRange, entry.OutputRange))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks one bounded source/output map.", address.Value);
+                return false;
+            }
+
+            var owner = owners.Single();
+            var delta = entry.OutputAddress.Value - owner.OutputAddress.Value;
+            // The producer encodes at zero-based logical offsets. CALL26
+            // materialization overwrites this word, so check the template too.
+            var template = BinaryPrimitives.ReadUInt32LittleEndian(region.CodeBytes.AsSpan(checked((int)delta), sizeof(uint)));
+            if (entry.OutputAddress.Value < region.SourceAddress.Value
+                || decoder.Decode(template, entry.OutputAddress.Value - region.SourceAddress.Value).Instruction is not
+                    { ControlFlow: Aarch64ControlFlowKind.DirectCall, DirectTarget: { } templateTarget }
+                || templateTarget != target
+                || delta % sizeof(uint) != 0 || delta != entry.OutputFileOffset.Value - owner.OutputFileOffset.Value)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "The terminal BL template does not reach its proven target.", address.Value);
+                return false;
+            }
+
+            terminalCalls.Add(new TerminalCallSite(identity, delta, target));
+        }
+
+        return true;
+    }
+
+    private static bool ValidatePlacedCalls(
+        ElfFile output,
+        ElfLayoutPlan layout,
+        List<TerminalCallSite> terminalCalls,
+        DiagnosticBag diagnostics)
+    {
+        var placements = layout.Placements.ToLookup(placement => placement.Identity);
+        foreach (var (region, delta, target) in terminalCalls)
+        {
+            var locations = placements[region];
+            if (locations.Count() != 1 || locations.Single().SourceIdentity != region)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed, "A terminal BL has no unique output placement.");
+                return false;
+            }
+
+            var placement = locations.Single();
+            if (delta > placement.Size || sizeof(uint) > placement.Size - delta
+                || placement.VirtualAddress.Value > ulong.MaxValue - delta
+                || !TryDecodeSourceInstruction(output, placement.VirtualAddress.Value + delta, out var emitted)
+                || emitted.ControlFlow != Aarch64ControlFlowKind.DirectCall || emitted.DirectTarget != target)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "The emitted terminal BL does not reach its proven target.", placement.VirtualAddress.Value);
                 return false;
             }
         }

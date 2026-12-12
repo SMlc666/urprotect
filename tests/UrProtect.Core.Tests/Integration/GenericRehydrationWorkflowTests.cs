@@ -23,6 +23,93 @@ public sealed class GenericRehydrationTests
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("owner")]
+    [InlineData("output")]
+    [InlineData("omitted")]
+    [InlineData("both-omitted")]
+    [InlineData("extent")]
+    [InlineData("encoding")]
+    public void TerminalCallPublicationRechecksSourceAndOutput(string mutation)
+    {
+        var source = Cli.CliApplicationTests.StackFailureFixture();
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, 9) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var emitted = new ProtectedImageProducer().Emit(source, request, new ProtectedImageProducerOptions(
+            UnitId, ProtectedImageProfile.OuterExecveat, ProducerId, ProducerBuild, ConsumerId,
+            Sha256(source), requestHash));
+        Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var image = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, Sha256(source), requestHash).Image!;
+        var operation = Assert.Single(image.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes).Snapshot!;
+        var call = Assert.Single(snapshot.Plan.Instructions);
+        var region = Assert.Single(image.Operations.OfType<ProtectedImageEmitRegion>());
+        if (mutation == "owner")
+        {
+            source[0x340 + 0x33] = (byte)'X';
+            image = image with { SourceSha256 = Sha256(source) };
+        }
+        else if (mutation == "output")
+        {
+            Assert.True(snapshot.AddressMap.TryGet(SemanticEntityId.Instruction(call.SourceVirtualAddress), out var entry));
+            var relative = entry.OutputAddress.Value - Assert.Single(snapshot.AddressMap.Functions).OutputAddress.Value;
+            region.CodeBytes[checked((int)relative)] ^= 1;
+        }
+        else if (mutation == "extent")
+        {
+            // Strip only the selected dynamic symbol's extent (static alias
+            // has the same extent, so remove both size fields).
+            var file = ElfParser.Parse(source).File!;
+            foreach (var symbol in file.FunctionSymbols.Where(item => item.Value == region.SourceAddress.Value))
+            {
+                var table = file.SectionHeaders.Single(section => section.Type == (symbol.IsDynamic ? 11u : 2u));
+                BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(checked((int)(table.Offset
+                    + (ulong)symbol.TableIndex * 24 + 16))), 0);
+            }
+
+            image = image with { SourceSha256 = Sha256(source) };
+        }
+        else if (mutation is "omitted" or "both-omitted" or "encoding")
+        {
+            var fixup = Assert.Single(snapshot.Plan.Fixups);
+            var changed = new SemanticFixup(fixup.Kind, fixup.SourceAddress, fixup.SourceFileOffset,
+                fixup.OriginalEncoding ^ 1u, fixup.Target, fixup.SourceRange, fixup.Expression,
+                fixup.Relocation, fixup.Relaxation, fixup.RelaxationOptions);
+            var stripped = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+                snapshot.AddressMap,
+                mutation == "encoding" ? snapshot.Plan.Instructions : Array.Empty<SemanticInstruction>(),
+                mutation switch
+                {
+                    "encoding" => new[] { changed },
+                    "both-omitted" => Array.Empty<SemanticFixup>(),
+                    _ => snapshot.Plan.Fixups,
+                },
+                snapshot.Extensions, snapshot.Plan.Diagnostics));
+            Assert.True(stripped.IsSuccess, string.Join(Environment.NewLine, stripped.Diagnostics));
+            image = image with
+            {
+                Operations = image.Operations.Select(item => item == operation
+                    ? new ProtectedImageSemanticPlanSnapshot(stripped.Snapshot!) : item).ToArray(),
+            };
+        }
+
+        var encoded = ProtectedImageCodec.Encode(image);
+        Assert.True(encoded.IsSuccess, string.Join(Environment.NewLine, encoded.Diagnostics));
+        var result = GenericRehydrationEngine.Rehydrate(source, encoded.ArtifactBytes!, Options(source, requestHash));
+        if (mutation == "valid")
+        {
+            Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+            return;
+        }
+
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(mutation == "extent" ? "exact source ELF function" : "terminal BL", StringComparison.Ordinal));
+    }
+
 
     [Fact]
     [Trait("Category", "Rehydration")]
