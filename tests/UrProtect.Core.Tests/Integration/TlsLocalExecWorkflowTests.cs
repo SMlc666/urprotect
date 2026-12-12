@@ -3316,7 +3316,8 @@ public sealed class TlsLocalExecWorkflowTests
         switch (mutation)
         {
             case "unrelated-single-relr":
-                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                // DT_PLTGOT is 0x1030, so its three loader-owned words end at 0x1048.
+                WriteRelrWord(firstRelrTableOffset, 0x1050);
                 AppendDynamicEntries(
                     (ElfConstants.DtRelr, firstRelrTableOffset),
                     (ElfConstants.DtRelrSz, sizeof(ulong)),

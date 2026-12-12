@@ -768,12 +768,13 @@ public sealed class CliApplicationTests
     private static byte[] MutateStackFailureRelrMetadata(string mutation)
     {
         var bytes = StackFailureFixture();
-        // Unused .got[0..1] slots inside RW PT_LOAD 1 (file 0xffa0..0xffb0, VA 0x1ffa0..0x1ffb0) and unrelated 0x1ffb0.
-        const int firstRelrTableOffset = 0xffa0;
-        const ulong firstRelrTableAddress = 0x1ffa0;
-        const int secondRelrTableOffset = 0xffa8;
-        const ulong secondRelrTableAddress = 0x1ffa8;
-        const ulong unrelatedSlotAddress = 0x1ffb0;
+        // Store RELR words after DT_NULL, then target the writable .got gap at 0x1ffd8,
+        // outside DT_PLTGOT and the explicit PLT/dynamic relocation owners.
+        const int firstRelrTableOffset = 0xff90;
+        const ulong firstRelrTableAddress = 0x1ff90;
+        const int secondRelrTableOffset = 0xff98;
+        const ulong secondRelrTableAddress = 0x1ff98;
+        const ulong unrelatedSlotAddress = 0x1ffd8;
         const ulong competingStubAddress = 0x5a0;
         const int dynamicStart = 0xfdc0;
         const int spareSlotStart = 25;

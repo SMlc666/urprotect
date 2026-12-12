@@ -1269,3 +1269,50 @@ Run `#48981502183` is a hosted observation at the pre-fix `816e2bd` head and
 does not verify this round 6 work. Findings 1–4 are checkpointed in commits
 `b8c4cdf`, `022f86b`, `86ef808`, and `1b91286`; the local verification above
 applies to those commits and does not promote support claims.
+
+#### Round 6 hosted-regression follow-up — 2026-12-13 (run #48996086741 at `f1b2b3d`)
+
+Hosted run [#48996086741](https://github.com/SMlc666/urprotect/actions/runs/48996086741)
+reported two managed failures: the accepted `unrelated-single-relr` row in
+`TerminalImportRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata` and the
+same row in `TlsDescRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata`.
+The `protection-and-tls` runner stopped at its managed TLS semantic gate; its
+later missing-matrix and evidence errors followed from that early stop.
+
+These were stale accepted-control fixtures. In the terminal fixture,
+`DT_PLTGOT=0x1ffa0`; the old target `0x1ffb0` was GOT[2] in the protected
+three-word header. The replacement target `0x1ffd8` is the file-backed
+writable `.got` gap after the final PLT slot and before the first `.rela.dyn`
+GLOB_DAT slot. The RELR test words moved to post-`DT_NULL` dynamic padding at
+`0x1ff90` and `0x1ff98`, clear of the PLTGOT header. In the TLSDESC fixture,
+`DT_PLTGOT=0x1030` and old target `0x1040` was also GOT[2]; the accepted
+control now targets writable address `0x1050`, after the header end at
+`0x1048`. No ownership check or rejecting mutation was relaxed. The
+local-dynamic accepted control passed without a fixture change.
+
+The two affected controls were reproduced red before the fixture correction.
+Afterward, direct invocation passed all 31 rows in each of the terminal,
+TLSDESC, and local-dynamic RELR metadata matrices (93/93 total). Debug and
+Release test-project builds succeeded with zero warnings or errors. The exact
+Release managed semantic-gate filter was also attempted with VSTest; this
+container again timed out connecting to testhost after 90 seconds, so that
+filtered VSTest run has no pass result. The affected full theory matrices
+provide the local regression result for the reported failures.
+
+The five locked archive/member digest pairs were rechecked against
+`protection-policy.json`. Release CLI `protect`, Protected Image production,
+and separate `rehydrate-image` replay produced these outcomes:
+
+| Locked row | `protect` | Protected Image | Separate rehydration |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; candidate `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; artifact `c9962e9cb1b7722cda14541c49dd2cad8dfd0d0b861d3e97e25b2cab585b44af` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | rejected; three `IndirectTargetUnresolved` object imports; no candidate | rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; candidate `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; artifact `b5b47431f0bd7ad5aeb89607ea9b91ba4baafb77dff5cee2386bac1c5b43ec09` | passed; Native Image matches candidate |
+| tig `dynsym:197` | passed; candidate `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; artifact `f951be1ddfea3574e11189a3ce0849bff00ac9633e7fbd40acd0c309d7234787` | passed; Native Image matches candidate |
+| lua `dynsym:107` | passed; candidate `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; artifact `1eb1109ed012f9588fa5a5e76bbf5ae2a3ab03c4537492e8899f95ce29472b45` | passed; Native Image matches candidate |
+
+The current Release `UrProtect.Core.dll` binding is
+`52c2e5a8ee45901641c1086080e1d5c48c10c99050155d4ee21dc475dbe4fd82`.
+These local replays did not execute the AArch64 targets. They do not change
+hosted attribution, behavior evidence, or support classifications; the
+fixture correction is not present in hosted run #48996086741.
