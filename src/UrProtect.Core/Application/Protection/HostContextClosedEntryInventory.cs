@@ -582,20 +582,13 @@ internal static class HostContextClosedEntryInventory
             ElfConstants.DtAuxiliary,
             ElfConstants.DtFilter,
             ElfConstants.DtTextRel,
-            ElfConstants.DtRel,
-            ElfConstants.DtRelSz,
-            ElfConstants.DtRelEnt,
-            ElfConstants.DtAndroidRel,
-            ElfConstants.DtAndroidRelsz,
-            ElfConstants.DtAndroidRela,
-            ElfConstants.DtAndroidRelasz,
-            ElfConstants.DtAndroidRelr,
-            ElfConstants.DtAndroidRelrsz,
-            ElfConstants.DtAndroidRelrent,
         };
-        if (file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
-                || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0)
-            || file.AndroidPackedRelocations.Count != 0)
+        if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(
+                file,
+                relocations.DynamicNonPltCount,
+                relocations.DynamicPltCount)
+            || file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
+                || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0))
         {
             return true;
         }

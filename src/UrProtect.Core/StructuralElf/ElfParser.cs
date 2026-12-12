@@ -901,43 +901,25 @@ public static class ElfParser
         ElfParserWorkBudget? workBudget)
     {
         var result = new List<RelaRelocation>();
-        if (TryGetDynamicValue(dynamicEntries, ElfConstants.DtJmpRel, out _)
-            && TryGetDynamicValue(dynamicEntries, ElfConstants.DtPltRel, out var pltRel)
-            && pltRel != ElfConstants.DtRela)
-        {
-            diagnostics.Error(
-                DiagnosticCode.RelocationTableMalformed,
-                "The PLT relocation table is not an ELF64 RELA table.");
-        }
-
-        ParseRelaTable(ElfConstants.DtRela, ElfConstants.DtRelaSz, false);
-        ParseRelaTable(ElfConstants.DtJmpRel, ElfConstants.DtPltRelSz, true);
+        // ElfTlsParser.ParseRelocationTables reports structural RELA/JMPREL tag
+        // diagnostics; still validate uniqueness and completeness here so
+        // ambiguous first-match rows are never populated into ElfFile.
+        ParseRelaTable(RelaTableSpec, isPlt: false);
+        ParseRelaTable(PltRelaTableSpec, isPlt: true);
         return result;
 
-        void ParseRelaTable(ulong addressTag, ulong sizeTag, bool isPlt)
+        void ParseRelaTable(DynamicRelocationTableSpec spec, bool isPlt)
         {
-            if (!TryGetDynamicValue(dynamicEntries, addressTag, out var address)
-                || !TryGetDynamicValue(dynamicEntries, sizeTag, out var size)
-                || size == 0)
+            if (!TryReadDynamicRelocationTableMetadata(dynamicEntries, spec, out var table)
+                || !table.IsPresent
+                || table.Size == 0)
             {
                 return;
             }
 
-            ulong entrySize = ElfConstants.RelaEntrySize64;
-            if (TryGetDynamicValue(dynamicEntries, ElfConstants.DtRelaEnt, out var declaredEntrySize))
-            {
-                entrySize = declaredEntrySize;
-            }
-
-            if (entrySize != ElfConstants.RelaEntrySize64 || size % entrySize != 0)
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    "The RELA table has an unsupported entry size or a partial entry.",
-                    address);
-                return;
-            }
-
+            var address = table.Address;
+            var size = table.Size;
+            var entrySize = table.EntrySize;
             if (!TryResolveVirtualRange(reader, loadMap, address, size, out var fileOffset))
             {
                 diagnostics.Error(
@@ -1001,34 +983,18 @@ public static class ElfParser
         ElfParserWorkBudget? workBudget)
     {
         var result = new List<RelrWord>();
-        foreach (var tags in new[]
+        foreach (var spec in new[] { RelrTableSpec, AndroidRelrTableSpec })
         {
-            (Address: ElfConstants.DtRelr, Size: ElfConstants.DtRelrSz, Entry: ElfConstants.DtRelrEnt),
-            (Address: ElfConstants.DtAndroidRelr, Size: ElfConstants.DtAndroidRelrsz, Entry: ElfConstants.DtAndroidRelrent),
-        })
-        {
-            if (!TryGetDynamicValue(dynamicEntries, tags.Address, out var address)
-                || !TryGetDynamicValue(dynamicEntries, tags.Size, out var size)
-                || size == 0)
+            if (!TryReadDynamicRelocationTableMetadata(dynamicEntries, spec, out var table, diagnostics)
+                || !table.IsPresent
+                || table.Size == 0)
             {
                 continue;
             }
 
-            ulong entrySize = ElfConstants.RelrEntrySize64;
-            if (TryGetDynamicValue(dynamicEntries, tags.Entry, out var declaredEntrySize))
-            {
-                entrySize = declaredEntrySize;
-            }
-
-            if (entrySize != ElfConstants.RelrEntrySize64 || size % entrySize != 0)
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    "The RELR table has an unsupported entry size or a partial entry.",
-                    address);
-                continue;
-            }
-
+            var address = table.Address;
+            var size = table.Size;
+            var entrySize = table.EntrySize;
             if (!TryResolveVirtualRange(reader, loadMap, address, size, out var fileOffset))
             {
                 diagnostics.Error(
@@ -1087,43 +1053,30 @@ public static class ElfParser
         ElfParserWorkBudget? workBudget)
     {
         var result = new List<AndroidPackedRelocationTable>();
-        ParseTable(ElfConstants.DtAndroidRel, ElfConstants.DtAndroidRelsz, isRela: false);
-        ParseTable(ElfConstants.DtAndroidRela, ElfConstants.DtAndroidRelasz, isRela: true);
+        ParseTable(AndroidRelTableSpec, isRela: false);
+        ParseTable(AndroidRelaTableSpec, isRela: true);
         return result;
 
-        void ParseTable(ulong addressTag, ulong sizeTag, bool isRela)
+        void ParseTable(DynamicRelocationTableSpec spec, bool isRela)
         {
-            var hasAddress = TryGetDynamicValue(dynamicEntries, addressTag, out var address);
-            var hasSize = TryGetDynamicValue(dynamicEntries, sizeTag, out var size);
-            if (!hasAddress && !hasSize)
+            if (!TryReadDynamicRelocationTableMetadata(dynamicEntries, spec, out var table, diagnostics)
+                || !table.IsPresent
+                || table.Size == 0)
             {
                 return;
             }
 
-            if (!hasAddress || !hasSize || size == 0)
-            {
-                if (size != 0)
-                {
-                    diagnostics.Error(
-                        DiagnosticCode.RelocationTableMalformed,
-                        "The Android packed relocation table is missing an address or size tag.",
-                        address);
-                }
-
-                return;
-            }
-
-            if (!TryResolveVirtualRange(reader, loadMap, address, size, out var fileOffset)
-                || !reader.TrySlice(fileOffset, size, out var rawBytes))
+            if (!TryResolveVirtualRange(reader, loadMap, table.Address, table.Size, out var fileOffset)
+                || !reader.TrySlice(fileOffset, table.Size, out var rawBytes))
             {
                 diagnostics.Error(
                     DiagnosticCode.DynamicPointerUnmapped,
                     "The Android packed relocation table does not map to file-backed bytes.",
-                    address);
+                    table.Address);
                 return;
             }
 
-            result.Add(new AndroidPackedRelocationTable(address, size, isRela, rawBytes));
+            result.Add(new AndroidPackedRelocationTable(table.Address, table.Size, isRela, rawBytes));
         }
     }
 

@@ -650,6 +650,126 @@ public sealed class TlsLocalExecWorkflowTests
         }
     }
 
+    [Theory]
+    [InlineData("unrelated-single-relr", true, true)]
+    [InlineData("duplicate-dt-relr", false, false)]
+    [InlineData("duplicate-dt-relrsz", false, false)]
+    [InlineData("duplicate-dt-relrsz-zero-first", false, false)]
+    [InlineData("duplicate-dt-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relr", false, false)]
+    [InlineData("duplicate-dt-android-relrsz", false, false)]
+    [InlineData("duplicate-dt-android-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relrcount", false, false)]
+    [InlineData("partial-relr-addr-only", false, false)]
+    [InlineData("partial-relr-size-only", false, false)]
+    [InlineData("partial-relr-ent-only", false, false)]
+    [InlineData("partial-android-relr-addr-only", false, false)]
+    [InlineData("partial-android-relr-size-only", false, false)]
+    [InlineData("partial-android-relr-ent-only", false, false)]
+    [InlineData("partial-android-relrcount-only", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-addr", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-size", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relrcount", false, false)]
+    [InlineData("mixed-relr-plus-empty-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-competing-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-unrelated-android-relr", false, true)]
+    [InlineData("unrelated-android-relr", false, true)]
+    [InlineData("mixed-android-relr-plus-partial-relr-addr", false, false)]
+    [InlineData("mixed-android-relr-plus-empty-relr", false, true)]
+    [InlineData("relr-empty", false, true)]
+    [InlineData("duplicate-dt-rela", false, false)]
+    [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    [Trait("Category", "TlsDesc")]
+    public void TlsDescRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
+        string mutation,
+        bool accepted,
+        bool expectParseSuccess)
+    {
+        var bytes = MutateTlsDescRelrMetadataSource(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.Equal(expectParseSuccess, parsed.IsSuccess);
+        if (!expectParseSuccess)
+        {
+            Assert.Contains(parsed.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.RelocationTableMalformed);
+        }
+
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactTlsDescResolverStub(file, 0x1640UL, 0x1020UL, 0x1030UL));
+        var module = TlsStructuralAdapter.CreateImageModule(file);
+        Assert.True(module.IsSuccess, string.Join(Environment.NewLine, module.Diagnostics));
+        var fact = Assert.Single(file.TlsMetadata.StaticRelocations, item =>
+            item.Relocation.Type == ElfConstants.RArm64TlsDescAdrPage21);
+        var symbol = Assert.IsType<TlsSymbolIdentity>(TlsStructuralAdapter.ProjectSymbol(fact.Symbol));
+
+        var projected = TlsStructuralAdapter.ProjectDescriptorOwner(
+            file,
+            module.Value!,
+            symbol,
+            fact.Relocation.Addend);
+        Assert.Equal(accepted, projected.IsSuccess);
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tlsdesc_entry") },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Null(planning.Plan);
+            Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code ==
+                (expectParseSuccess ? DiagnosticCode.ProtectionUnsupportedInstruction : DiagnosticCode.RelocationTableMalformed));
+        }
+
+        var (exactSnapshot, _, artifactResult, rehydrationOptions) = BuildTlsDescRehydrationInputs(
+            bytes,
+            file,
+            module.Value!,
+            symbol,
+            0x1000UL,
+            0x1020UL,
+            0x1030UL);
+        Assert.Equal(accepted, GenericRehydrationEngine.IsValidatedTlsDescCall(
+            file,
+            exactSnapshot,
+            new VirtualAddress(0x160C)));
+
+        Assert.True(artifactResult.IsSuccess && artifactResult.ArtifactBytes is not null, string.Join(Environment.NewLine, artifactResult.Diagnostics));
+        if (accepted)
+        {
+            var emission = CreateEmission(
+                bytes,
+                "tls.desc.relr-metadata-control",
+                "tls.desc.relr-metadata-control.producer",
+                new[] { ProtectionPass.ControlFlowFlattening },
+                "tlsdesc_entry");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                emission.Source,
+                emission.Emission.ArtifactBytes!,
+                emission.RehydrationOptions);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.IndirectTargetUnresolved
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+        else
+        {
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                artifactResult.ArtifactBytes!,
+                rehydrationOptions);
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.DoesNotContain(rehydration.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.TlsLayoutMismatch);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.RelocationTableMalformed
+                or DiagnosticCode.RehydrationMalformed
+                or DiagnosticCode.SemanticPlanMalformed
+                or DiagnosticCode.TlsBindingUnresolved
+                or DiagnosticCode.TlsMetadataMalformed);
+        }
+    }
+
     [Fact]
     [Trait("Category", "TlsGeneralDynamic")]
     public void SelectedGeneralDynamicFunctionCarriesTypedOwnersThroughSnapshotAndRejectsMissingDtpRelOwner()
@@ -2405,6 +2525,110 @@ public sealed class TlsLocalExecWorkflowTests
         }
     }
 
+    [Theory]
+    [InlineData("unrelated-single-relr", true, true)]
+    [InlineData("duplicate-dt-relr", false, false)]
+    [InlineData("duplicate-dt-relrsz", false, false)]
+    [InlineData("duplicate-dt-relrsz-zero-first", false, false)]
+    [InlineData("duplicate-dt-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relr", false, false)]
+    [InlineData("duplicate-dt-android-relrsz", false, false)]
+    [InlineData("duplicate-dt-android-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relrcount", false, false)]
+    [InlineData("partial-relr-addr-only", false, false)]
+    [InlineData("partial-relr-size-only", false, false)]
+    [InlineData("partial-relr-ent-only", false, false)]
+    [InlineData("partial-android-relr-addr-only", false, false)]
+    [InlineData("partial-android-relr-size-only", false, false)]
+    [InlineData("partial-android-relr-ent-only", false, false)]
+    [InlineData("partial-android-relrcount-only", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-addr", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-size", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relrcount", false, false)]
+    [InlineData("mixed-relr-plus-empty-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-competing-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-unrelated-android-relr", false, true)]
+    [InlineData("unrelated-android-relr", false, true)]
+    [InlineData("mixed-android-relr-plus-partial-relr-addr", false, false)]
+    [InlineData("mixed-android-relr-plus-empty-relr", false, true)]
+    [InlineData("relr-empty", false, true)]
+    [InlineData("duplicate-dt-rela", false, false)]
+    [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    [Trait("Category", "TlsLocalDynamic")]
+    public void LocalDynamicResolverRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
+        string mutation,
+        bool accepted,
+        bool expectParseSuccess)
+    {
+        var bytes = MutateLocalDynamicRelrMetadataSource(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.Equal(expectParseSuccess, parsed.IsSuccess);
+        if (!expectParseSuccess)
+        {
+            Assert.Contains(parsed.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.RelocationTableMalformed);
+        }
+
+        var file = parsed.File!;
+        Assert.True(TlsStructuralAdapter.IsExactAarch64PltStub(file, 0x1640, 0x2A8));
+
+        var resolverRange = new SemanticSourceRange(
+            new FileOffset(0x608),
+            new VirtualAddress(0x1608),
+            sizeof(uint));
+        var projected = TlsStructuralAdapter.ProjectResolverCall(file, resolverRange);
+        Assert.Equal(accepted, projected.IsSuccess);
+
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByName("tls_fixture") },
+            new[] { ProtectionPass.RegisterPermutation });
+        var planning = new FunctionProtectionService().Plan(bytes, request);
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Null(planning.Plan);
+            Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code ==
+                (expectParseSuccess ? DiagnosticCode.ProtectionUnsupportedInstruction : DiagnosticCode.RelocationTableMalformed));
+        }
+
+        if (accepted)
+        {
+            var setup = CreateEmission(
+                bytes,
+                "tls.local-dynamic.relr-metadata-control",
+                "tls.local-dynamic.relr-metadata-control.producer");
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                setup.Source,
+                setup.Emission.ArtifactBytes!,
+                setup.RehydrationOptions);
+            Assert.True(rehydration.IsSuccess, string.Join(Environment.NewLine, rehydration.Diagnostics));
+            Assert.NotNull(rehydration.NativeImage);
+        }
+        else
+        {
+            var baselineSetup = CreateEmission(
+                ElfFixture.TlsLocalDynamicFunctionPie(),
+                "tls.local-dynamic.relr-metadata-negative",
+                "tls.local-dynamic.relr-metadata-negative.producer");
+            var mutatedHash = Sha256(bytes);
+            var originalImage = ProtectedImageCodec.Decode(
+                baselineSetup.Emission.ArtifactBytes!,
+                baselineSetup.SourceHash,
+                baselineSetup.RequestHash).Image!;
+            var mutatedArtifact = ProtectedImageCodec.Encode(originalImage with { SourceSha256 = mutatedHash });
+            Assert.True(mutatedArtifact.IsSuccess, string.Join(Environment.NewLine, mutatedArtifact.Diagnostics));
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                mutatedArtifact.ArtifactBytes!,
+                baselineSetup.RehydrationOptions with { ExpectedSourceSha256 = mutatedHash });
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+            Assert.Contains(rehydration.Diagnostics, diagnostic => diagnostic.Code is
+                DiagnosticCode.RelocationTableMalformed
+                or DiagnosticCode.RehydrationMalformed
+                or DiagnosticCode.TlsBindingUnresolved);
+        }
+    }
+
     private static byte[] MutateLocalDynamicResolverSource(string mutation)
     {
         var bytes = ElfFixture.TlsLocalDynamicFunctionPie();
@@ -3055,4 +3279,581 @@ public sealed class TlsLocalExecWorkflowTests
 
     private static string Sha256(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private static byte[] MutateTlsDescRelrMetadataSource(string mutation)
+    {
+        var bytes = ElfFixture.TlsDescriptorFunctionPie();
+        const int dynamicTableOffset = 0x200;
+        const int relaTableOffset = 0x1080;
+        const int secondRelaTableOffset = 0x1098;
+        const int firstRelrTableOffset = 0x10C0;
+        const int secondRelrTableOffset = 0x10D8;
+        const int relocatedDynamicOffset = 0x1100;
+        const int dynamicPhdrOffset = ElfFixture.DynamicProgramHeaderOffset;
+
+        switch (mutation)
+        {
+            case "unrelated-single-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelr, secondRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(firstRelrTableOffset + sizeof(ulong), 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrSz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz-zero-first":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrent":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrsz":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(firstRelrTableOffset + sizeof(ulong), 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrent":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrcount":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1),
+                    (ElfConstants.DtAndroidRelrCount, 2));
+                return bytes;
+            case "partial-relr-addr-only":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries((ElfConstants.DtRelr, firstRelrTableOffset));
+                return bytes;
+            case "partial-relr-size-only":
+                AppendDynamicEntries((ElfConstants.DtRelrSz, sizeof(ulong)));
+                return bytes;
+            case "partial-relr-ent-only":
+                AppendDynamicEntries((ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-addr-only":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries((ElfConstants.DtAndroidRelr, firstRelrTableOffset));
+                return bytes;
+            case "partial-android-relr-size-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-ent-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relrcount-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-addr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-size":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relrcount":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-empty-android-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, 0),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-competing-android-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-unrelated-android-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1048);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "unrelated-android-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-android-relr-plus-partial-relr-addr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableOffset));
+                return bytes;
+            case "mixed-android-relr-plus-empty-relr":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "relr-empty":
+                WriteRelrWord(firstRelrTableOffset, 0x1040);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-rela":
+                WriteRelaEntry(relaTableOffset, 0x1040, ElfConstants.RArm64Relative);
+                WriteRelaEntry(secondRelaTableOffset, 0x1640, ElfConstants.RArm64Relative);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRela, relaTableOffset),
+                    (ElfConstants.DtRela, secondRelaTableOffset),
+                    (ElfConstants.DtRelaSz, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64));
+                return bytes;
+            case "partial-dt-rela-with-jmprel":
+                WriteRelaEntry(relaTableOffset, 0x1640, ElfConstants.RArm64Relative);
+                AppendDynamicEntries((ElfConstants.DtRela, relaTableOffset));
+                return bytes;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        void WriteRelrWord(int offset, ulong value) =>
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+
+        void WriteRelaEntry(int offset, ulong targetOffset, ulong info)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), targetOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + 8), info);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(offset + 16), 0);
+        }
+
+        void AppendDynamicEntries(params (ulong Tag, ulong Value)[] added)
+        {
+            const int existingCountBeforeNull = 12;
+            bytes.AsSpan(dynamicTableOffset, existingCountBeforeNull * ElfConstants.DynamicEntrySize64)
+                .CopyTo(bytes.AsSpan(relocatedDynamicOffset));
+            for (var index = 0; index < added.Length; index++)
+            {
+                var entryOffset = relocatedDynamicOffset
+                    + ((existingCountBeforeNull + index) * ElfConstants.DynamicEntrySize64);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), added[index].Tag);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + 8), added[index].Value);
+            }
+
+            var nullOffset = relocatedDynamicOffset
+                + ((existingCountBeforeNull + added.Length) * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+
+            var totalSize = checked((ulong)((existingCountBeforeNull + added.Length + 1) * ElfConstants.DynamicEntrySize64));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileSize),
+                totalSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                totalSize);
+        }
+    }
+
+    private static byte[] MutateLocalDynamicRelrMetadataSource(string mutation)
+    {
+        var bytes = ElfFixture.TlsLocalDynamicFunctionPie();
+        const int dynamicTableOffset = 0x180;
+        const int staticRelaOldOffset = 0x4E0;
+        const int staticRelaNewOffset = 0x7A0;
+        const int staticRelaSize = 4 * ElfConstants.RelaEntrySize64;
+        const int staticRelaSectionHeaderOffset = 0x900 + (4 * ElfConstants.SectionHeaderSize64);
+        const int expandedRelaOffset = 0x2B0;
+        const int firstRelrTableOffset = 0x2C0;
+        const int secondRelrTableOffset = 0x2E0;
+        const int relocatedDynamicOffset = 0x3E0;
+        const int dynamicPhdrOffset = ElfConstants.HeaderSize64 + (2 * ElfConstants.ProgramHeaderSize64);
+        const ulong unrelatedSlot = 0x2B0;
+
+        // Move static .rela.text out of 0x4E0..0x540 so relocated PT_DYNAMIC has room for 26 entries at 0x3E0..0x580.
+        bytes.AsSpan(staticRelaOldOffset, staticRelaSize).CopyTo(bytes.AsSpan(staticRelaNewOffset));
+        bytes.AsSpan(staticRelaOldOffset, staticRelaSize).Clear();
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(staticRelaSectionHeaderOffset + 16), staticRelaNewOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(staticRelaSectionHeaderOffset + 24), staticRelaNewOffset);
+
+        switch (mutation)
+        {
+            case "unrelated-single-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelr, secondRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(firstRelrTableOffset + sizeof(ulong), 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrSz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz-zero-first":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrent":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrsz":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(firstRelrTableOffset + sizeof(ulong), 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrent":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrcount":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1),
+                    (ElfConstants.DtAndroidRelrCount, 2));
+                return bytes;
+            case "partial-relr-addr-only":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries((ElfConstants.DtRelr, firstRelrTableOffset));
+                return bytes;
+            case "partial-relr-size-only":
+                AppendDynamicEntries((ElfConstants.DtRelrSz, sizeof(ulong)));
+                return bytes;
+            case "partial-relr-ent-only":
+                AppendDynamicEntries((ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-addr-only":
+                WriteRelrWord(firstRelrTableOffset, 0x1640);
+                AppendDynamicEntries((ElfConstants.DtAndroidRelr, firstRelrTableOffset));
+                return bytes;
+            case "partial-android-relr-size-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-ent-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relrcount-only":
+                AppendDynamicEntries((ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-addr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-size":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relrcount":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-empty-android-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, 0),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-competing-android-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-unrelated-android-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x2B8);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "unrelated-android-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-android-relr-plus-partial-relr-addr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableOffset));
+                return bytes;
+            case "mixed-android-relr-plus-empty-relr":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                WriteRelrWord(secondRelrTableOffset, 0x1640);
+                AppendDynamicEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableOffset),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "relr-empty":
+                WriteRelrWord(firstRelrTableOffset, unrelatedSlot);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelr, firstRelrTableOffset),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-rela":
+                bytes.AsSpan(0x300, ElfConstants.RelaEntrySize64).CopyTo(bytes.AsSpan(expandedRelaOffset));
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64), 0x1640);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64 + 8), ElfConstants.RArm64Relative);
+                BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64 + 16), 0);
+                AppendDynamicEntries((ElfConstants.DtRela, (ulong)expandedRelaOffset + ElfConstants.RelaEntrySize64));
+                return bytes;
+            case "partial-dt-rela-with-jmprel":
+                AppendDynamicEntriesWithoutTag(ElfConstants.DtRelaSz);
+                return bytes;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        void WriteRelrWord(int offset, ulong value) =>
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+
+        void AppendDynamicEntries(params (ulong Tag, ulong Value)[] added)
+        {
+            const int existingCountBeforeNull = 12;
+            bytes.AsSpan(dynamicTableOffset, existingCountBeforeNull * ElfConstants.DynamicEntrySize64)
+                .CopyTo(bytes.AsSpan(relocatedDynamicOffset));
+            for (var index = 0; index < added.Length; index++)
+            {
+                var entryOffset = relocatedDynamicOffset
+                    + ((existingCountBeforeNull + index) * ElfConstants.DynamicEntrySize64);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), added[index].Tag);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + 8), added[index].Value);
+            }
+
+            var nullOffset = relocatedDynamicOffset
+                + ((existingCountBeforeNull + added.Length) * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+
+            var totalSize = checked((ulong)((existingCountBeforeNull + added.Length + 1) * ElfConstants.DynamicEntrySize64));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileSize),
+                totalSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                totalSize);
+        }
+
+        void AppendDynamicEntriesWithoutTag(ulong removedTag)
+        {
+            const int existingCountBeforeNull = 12;
+            var written = 0;
+            for (var index = 0; index < existingCountBeforeNull; index++)
+            {
+                var sourceOffset = dynamicTableOffset + (index * ElfConstants.DynamicEntrySize64);
+                var tag = BinaryPrimitives.ReadUInt64LittleEndian(bytes.AsSpan(sourceOffset));
+                if (tag == removedTag)
+                {
+                    continue;
+                }
+
+                var destinationOffset = relocatedDynamicOffset + (written * ElfConstants.DynamicEntrySize64);
+                bytes.AsSpan(sourceOffset, ElfConstants.DynamicEntrySize64)
+                    .CopyTo(bytes.AsSpan(destinationOffset));
+                written++;
+            }
+
+            var nullOffset = relocatedDynamicOffset + (written * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+
+            var totalSize = checked((ulong)((written + 1) * ElfConstants.DynamicEntrySize64));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileOffset),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.VirtualAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.PhysicalAddress),
+                relocatedDynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.FileSize),
+                totalSize);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicPhdrOffset + ElfProgramHeaderOffsets.MemorySize),
+                totalSize);
+        }
+    }
 }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using UrProtect.Core.Binary;
 using UrProtect.Core.Diagnostics;
@@ -202,18 +203,374 @@ internal static class ElfParserUtilities
 
     private const int MaximumRelrRelocationSlots = 1_048_576;
 
+    internal readonly record struct DynamicRelocationTableSpec(
+        ulong AddressTag,
+        ulong SizeTag,
+        ulong? EntrySizeTag,
+        ulong? FormatTag,
+        ulong? CountTag,
+        ulong? ExpectedEntrySize,
+        ulong? ExpectedFormat,
+        string TableLabel);
+
+    internal readonly record struct DynamicRelocationTableValues(
+        bool IsPresent,
+        ulong Address,
+        ulong Size,
+        ulong EntrySize);
+
+    internal static readonly DynamicRelocationTableSpec RelaTableSpec = new(
+        ElfConstants.DtRela,
+        ElfConstants.DtRelaSz,
+        ElfConstants.DtRelaEnt,
+        null,
+        null,
+        ElfConstants.RelaEntrySize64,
+        null,
+        "RELA");
+
+    internal static readonly DynamicRelocationTableSpec PltRelaTableSpec = new(
+        ElfConstants.DtJmpRel,
+        ElfConstants.DtPltRelSz,
+        null,
+        ElfConstants.DtPltRel,
+        null,
+        ElfConstants.RelaEntrySize64,
+        ElfConstants.DtRela,
+        "PLT RELA");
+
+    internal static readonly DynamicRelocationTableSpec RelrTableSpec = new(
+        ElfConstants.DtRelr,
+        ElfConstants.DtRelrSz,
+        ElfConstants.DtRelrEnt,
+        null,
+        null,
+        ElfConstants.RelrEntrySize64,
+        null,
+        "RELR");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelrTableSpec = new(
+        ElfConstants.DtAndroidRelr,
+        ElfConstants.DtAndroidRelrsz,
+        ElfConstants.DtAndroidRelrent,
+        null,
+        ElfConstants.DtAndroidRelrCount,
+        ElfConstants.RelrEntrySize64,
+        null,
+        "Android RELR");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelTableSpec = new(
+        ElfConstants.DtAndroidRel,
+        ElfConstants.DtAndroidRelsz,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "Android packed REL");
+
+    internal static readonly DynamicRelocationTableSpec AndroidRelaTableSpec = new(
+        ElfConstants.DtAndroidRela,
+        ElfConstants.DtAndroidRelasz,
+        null,
+        null,
+        null,
+        null,
+        null,
+        "Android packed RELA");
+
+    internal static bool TryReadDynamicRelocationTableMetadata(
+        IReadOnlyList<DynamicEntry> dynamicEntries,
+        DynamicRelocationTableSpec spec,
+        out DynamicRelocationTableValues values,
+        DiagnosticBag? diagnostics = null)
+    {
+        ArgumentNullException.ThrowIfNull(dynamicEntries);
+        values = default;
+
+        var addressMatches = CollectMatches(dynamicEntries, spec.AddressTag);
+        var sizeMatches = CollectMatches(dynamicEntries, spec.SizeTag);
+        var entrySizeMatches = spec.EntrySizeTag is { } entryTag
+            ? CollectMatches(dynamicEntries, entryTag)
+            : Array.Empty<DynamicEntry>();
+        var formatMatches = spec.FormatTag is { } formatTag
+            ? CollectMatches(dynamicEntries, formatTag)
+            : Array.Empty<DynamicEntry>();
+        var countMatches = spec.CountTag is { } countTag
+            ? CollectMatches(dynamicEntries, countTag)
+            : Array.Empty<DynamicEntry>();
+
+        var hasDuplicate = false;
+        CheckDuplicate(spec.AddressTag, addressMatches);
+        CheckDuplicate(spec.SizeTag, sizeMatches);
+        if (spec.EntrySizeTag is { } entrySizeTag)
+        {
+            CheckDuplicate(entrySizeTag, entrySizeMatches);
+        }
+
+        if (spec.FormatTag is { } fmtTag)
+        {
+            CheckDuplicate(fmtTag, formatMatches);
+        }
+
+        if (spec.CountTag is { } cntTag)
+        {
+            CheckDuplicate(cntTag, countMatches);
+        }
+
+        var totalMatches = addressMatches.Length
+            + sizeMatches.Length
+            + entrySizeMatches.Length
+            + formatMatches.Length
+            + countMatches.Length;
+        if (totalMatches == 0)
+        {
+            return true;
+        }
+
+        if (hasDuplicate)
+        {
+            return false;
+        }
+
+        if (addressMatches.Length != 1
+            || sizeMatches.Length != 1
+            || (spec.FormatTag.HasValue && formatMatches.Length != 1))
+        {
+            var firstValue = addressMatches.Length > 0 ? addressMatches[0].Value
+                : sizeMatches.Length > 0 ? sizeMatches[0].Value
+                : entrySizeMatches.Length > 0 ? entrySizeMatches[0].Value
+                : formatMatches.Length > 0 ? formatMatches[0].Value
+                : countMatches[0].Value;
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation metadata is partial or inconsistent.",
+                firstValue);
+            return false;
+        }
+
+        var address = addressMatches[0].Value;
+        var size = sizeMatches[0].Value;
+        var entrySize = entrySizeMatches.Length == 1
+            ? entrySizeMatches[0].Value
+            : (spec.ExpectedEntrySize ?? 0);
+
+        if (spec.ExpectedFormat is { } expectedFormat && formatMatches[0].Value != expectedFormat)
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation table does not use the required format.",
+                address);
+            return false;
+        }
+
+        if (spec.ExpectedEntrySize is { } expectedEntrySize
+            && (entrySize != expectedEntrySize || size % entrySize != 0))
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation table has an unsupported entry size or a partial entry.",
+                address);
+            return false;
+        }
+
+        if (countMatches.Length == 1 && size == 0 && countMatches[0].Value != 0)
+        {
+            diagnostics?.Error(
+                DiagnosticCode.RelocationTableMalformed,
+                $"The {spec.TableLabel} relocation count is non-zero for a zero-sized table.",
+                address);
+            return false;
+        }
+
+        values = new DynamicRelocationTableValues(true, address, size, entrySize);
+        return true;
+
+        void CheckDuplicate(ulong tag, DynamicEntry[] matches)
+        {
+            if (matches.Length > 1)
+            {
+                diagnostics?.Error(
+                    DiagnosticCode.RelocationTableMalformed,
+                    $"{spec.TableLabel} relocation metadata tag 0x{tag:X} is duplicated.",
+                    matches[1].Value);
+                hasDuplicate = true;
+            }
+        }
+
+        static DynamicEntry[] CollectMatches(IReadOnlyList<DynamicEntry> entries, ulong tag)
+        {
+            var list = new List<DynamicEntry>();
+            for (var index = 0; index < entries.Count; index++)
+            {
+                if (entries[index].Tag == tag)
+                {
+                    list.Add(entries[index]);
+                }
+            }
+
+            return list.ToArray();
+        }
+    }
+
+    internal static bool HasUnsupportedDynamicRelocationMetadata(
+        ElfFile file,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var dynamicHeaderCount = file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtDynamic);
+        if (dynamicHeaderCount > 1
+            || (dynamicHeaderCount == 1 && (file.DynamicEntries.Count == 0 || !file.DynamicEntries[^1].IsTerminator))
+            || (dynamicHeaderCount == 0 && file.DynamicEntries.Count != 0)
+            || file.AndroidPackedRelocations.Count != 0)
+        {
+            return true;
+        }
+
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            var entry = file.DynamicEntries[index];
+            if (entry.Tag is ElfConstants.DtRel
+                or ElfConstants.DtRelSz
+                or ElfConstants.DtRelEnt
+                or ElfConstants.DtRelCount
+                or ElfConstants.DtAndroidRel
+                or ElfConstants.DtAndroidRelsz
+                or ElfConstants.DtAndroidRela
+                or ElfConstants.DtAndroidRelasz
+                or ElfConstants.DtAndroidRelr
+                or ElfConstants.DtAndroidRelrsz
+                or ElfConstants.DtAndroidRelrent
+                or ElfConstants.DtAndroidRelrCount
+                || (entry.Tag == ElfConstants.DtPltRel && entry.Value != ElfConstants.DtRela))
+            {
+                return true;
+            }
+        }
+
+        return !TryValidateDynamicRelaTables(file, actualDynamicNonPltCount, actualDynamicPltCount);
+    }
+
+    internal static bool TryValidateDynamicRelaTables(
+        ElfFile file,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (!TryReadDynamicRelocationTableMetadata(file.DynamicEntries, RelaTableSpec, out var rela)
+            || !TryReadDynamicRelocationTableMetadata(file.DynamicEntries, PltRelaTableSpec, out var pltRela))
+        {
+            return false;
+        }
+
+        if (!IsMappedTable(rela) || !IsMappedTable(pltRela))
+        {
+            return false;
+        }
+
+        var expectedNonPlt = rela.IsPresent ? rela.Size / ElfConstants.RelaEntrySize64 : 0UL;
+        var expectedPlt = pltRela.IsPresent ? pltRela.Size / ElfConstants.RelaEntrySize64 : 0UL;
+        ulong actualNonPlt;
+        ulong actualPlt;
+        if (actualDynamicNonPltCount.HasValue && actualDynamicPltCount.HasValue)
+        {
+            actualNonPlt = actualDynamicNonPltCount.Value;
+            actualPlt = actualDynamicPltCount.Value;
+        }
+        else
+        {
+            actualNonPlt = 0UL;
+            actualPlt = 0UL;
+            foreach (var relocation in file.RelaRelocations)
+            {
+                if (relocation.IsPlt)
+                {
+                    actualPlt++;
+                }
+                else
+                {
+                    actualNonPlt++;
+                }
+            }
+        }
+
+        return actualNonPlt == expectedNonPlt && actualPlt == expectedPlt;
+
+        bool IsMappedTable(DynamicRelocationTableValues table) =>
+            !table.IsPresent
+            || table.Size == 0
+            || (file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(table.Address),
+                    table.Size,
+                    out var fileOffset)
+                && fileOffset.Value <= (ulong)file.Bytes.Length
+                && table.Size <= (ulong)file.Bytes.Length - fileOffset.Value);
+    }
+
     internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
     {
         ArgumentNullException.ThrowIfNull(file);
         slots = Array.Empty<ulong>();
-        if (file.RelrWords.Count == 0)
+        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtDynamic) > 1)
         {
-            return !file.DynamicEntries.Any(entry => entry.Tag is ElfConstants.DtRelr
-                or ElfConstants.DtRelrSz
-                or ElfConstants.DtRelrEnt
-                or ElfConstants.DtAndroidRelr
+            return false;
+        }
+
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            if (file.DynamicEntries[index].Tag is ElfConstants.DtAndroidRelr
                 or ElfConstants.DtAndroidRelrsz
-                or ElfConstants.DtAndroidRelrent);
+                or ElfConstants.DtAndroidRelrent
+                or ElfConstants.DtAndroidRelrCount)
+            {
+                return false;
+            }
+        }
+
+        if (!TryReadDynamicRelocationTableMetadata(file.DynamicEntries, RelrTableSpec, out var relr))
+        {
+            return false;
+        }
+
+        if (!relr.IsPresent)
+        {
+            return file.RelrWords.Count == 0;
+        }
+
+        if (relr.Size == 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(relr.Address),
+                relr.Size,
+                out var tableOffset)
+            || tableOffset.Value > (ulong)file.Bytes.Length
+            || relr.Size > (ulong)file.Bytes.Length - tableOffset.Value)
+        {
+            return false;
+        }
+
+        var expectedCount = relr.Size / ElfConstants.RelrEntrySize64;
+        if (expectedCount != (ulong)file.RelrWords.Count)
+        {
+            return false;
+        }
+
+        for (var index = 0; index < file.RelrWords.Count; index++)
+        {
+            var word = file.RelrWords[index];
+            var delta = (ulong)index * ElfConstants.RelrEntrySize64;
+            if (relr.Address > ulong.MaxValue - delta
+                || word.SourceAddress != relr.Address + delta)
+            {
+                return false;
+            }
+
+            var rawWord = BinaryPrimitives.ReadUInt64LittleEndian(
+                file.Bytes.Span.Slice(checked((int)(tableOffset.Value + delta)), ElfConstants.RelrEntrySize64));
+            if (word.Value != rawWord)
+            {
+                return false;
+            }
         }
 
         var result = new List<ulong>();

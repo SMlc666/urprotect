@@ -601,16 +601,7 @@ public static class TlsStructuralAdapter
             }
         }
 
-        if (file.AndroidPackedRelocations.Count != 0
-            || file.DynamicEntries.Any(entry => entry.Tag is
-                ElfConstants.DtRel
-                or ElfConstants.DtRelSz
-                or ElfConstants.DtRelEnt
-                or ElfConstants.DtAndroidRel
-                or ElfConstants.DtAndroidRelsz
-                or ElfConstants.DtAndroidRela
-                or ElfConstants.DtAndroidRelasz
-                || (entry.Tag == ElfConstants.DtPltRel && entry.Value != ElfConstants.DtRela))
+        if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(file)
             || !ElfParserUtilities.TryGetRelrRelocationSlots(file, out var relativeSlots)
             || relativeSlots.Any(address =>
                 RangesOverlap(address, sizeof(ulong), approvedRange.Start, approvedRange.Size)

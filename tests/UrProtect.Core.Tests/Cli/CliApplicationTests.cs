@@ -3,9 +3,11 @@ using System.Security.Cryptography;
 using System.Text.Json;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
+using UrProtect.Core.Application.Rehydration;
+using UrProtect.Core.ArtifactProtocol;
+using UrProtect.Core.Diagnostics;
 using UrProtect.Core.SemanticPlanning;
 using UrProtect.Cli.Commands;
-using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Tests.Cli;
@@ -586,6 +588,369 @@ public sealed class CliApplicationTests
         }
 
         void Write64(int offset, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+    }
+
+    [Theory]
+    [InlineData("unrelated-single-relr", true, true)]
+    [InlineData("duplicate-dt-relr", false, false)]
+    [InlineData("duplicate-dt-relrsz", false, false)]
+    [InlineData("duplicate-dt-relrsz-zero-first", false, false)]
+    [InlineData("duplicate-dt-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relr", false, false)]
+    [InlineData("duplicate-dt-android-relrsz", false, false)]
+    [InlineData("duplicate-dt-android-relrent", false, false)]
+    [InlineData("duplicate-dt-android-relrcount", false, false)]
+    [InlineData("partial-relr-addr-only", false, false)]
+    [InlineData("partial-relr-size-only", false, false)]
+    [InlineData("partial-relr-ent-only", false, false)]
+    [InlineData("partial-android-relr-addr-only", false, false)]
+    [InlineData("partial-android-relr-size-only", false, false)]
+    [InlineData("partial-android-relr-ent-only", false, false)]
+    [InlineData("partial-android-relrcount-only", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-addr", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relr-size", false, false)]
+    [InlineData("mixed-relr-plus-partial-android-relrcount", false, false)]
+    [InlineData("mixed-relr-plus-empty-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-competing-android-relr", false, true)]
+    [InlineData("mixed-relr-plus-unrelated-android-relr", false, true)]
+    [InlineData("unrelated-android-relr", false, true)]
+    [InlineData("mixed-android-relr-plus-partial-relr-addr", false, false)]
+    [InlineData("mixed-android-relr-plus-empty-relr", false, true)]
+    [InlineData("relr-empty", false, true)]
+    [InlineData("duplicate-dt-rela", false, false)]
+    [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    public void TerminalImportRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
+        string mutation,
+        bool accepted,
+        bool expectParseSuccess)
+    {
+        var bytes = MutateStackFailureRelrMetadata(mutation);
+        var parsed = ElfParser.Parse(bytes);
+        Assert.Equal(expectParseSuccess, parsed.IsSuccess);
+        if (!expectParseSuccess)
+        {
+            Assert.Contains(parsed.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.RelocationTableMalformed);
+        }
+
+        Assert.Equal(accepted, ProvesStackFailure(parsed.File!));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == "selected_unknown");
+        var selectedSelector = FunctionSelector.ByIdentity(selected.Table, selected.TableIndex);
+        var planning = new FunctionProtectionService().Plan(
+            bytes,
+            new FunctionProtectionOptions(
+                new[] { selectedSelector },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+        Assert.Equal(accepted, planning.IsSuccess);
+        if (!accepted)
+        {
+            Assert.Null(planning.Plan);
+            Assert.Contains(planning.Diagnostics, diagnostic => diagnostic.Code ==
+                (expectParseSuccess ? DiagnosticCode.ProtectionUnsupportedInstruction : DiagnosticCode.RelocationTableMalformed));
+        }
+
+        var cli = RunProtect(bytes, selected);
+        Assert.Equal(accepted, cli.OutputExists);
+        Assert.Equal((int)(accepted ? ProductExitCode.Success : ProductExitCode.Validation), cli.ExitCode);
+
+        var baseline = StackFailureFixture();
+        var baselineRequest = new FunctionProtectionOptions(
+            new[] { selectedSelector },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var baselineHash = Convert.ToHexString(SHA256.HashData(baseline)).ToLowerInvariant();
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(baselineRequest.Selectors, baselineRequest.Passes);
+        var baselineEmission = new ProtectedImageProducer().Emit(
+            baseline,
+            baselineRequest,
+            new ProtectedImageProducerOptions(
+                "cli.terminal-import.relr",
+                ProtectedImageProfile.OuterExecveat,
+                "cli.terminal-import.relr.producer",
+                new string('a', 64),
+                ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+                baselineHash,
+                requestHash));
+        Assert.True(baselineEmission.IsSuccess, string.Join(Environment.NewLine, baselineEmission.Diagnostics));
+
+        if (accepted)
+        {
+            var positiveHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var positiveEmission = new ProtectedImageProducer().Emit(
+                bytes,
+                baselineRequest,
+                new ProtectedImageProducerOptions(
+                    "cli.terminal-import.relr.positive",
+                    ProtectedImageProfile.OuterExecveat,
+                    "cli.terminal-import.relr.producer",
+                    new string('a', 64),
+                    ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+                    positiveHash,
+                    requestHash));
+            Assert.True(positiveEmission.IsSuccess, string.Join(Environment.NewLine, positiveEmission.Diagnostics));
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                positiveEmission.ArtifactBytes!,
+                new RehydrationOptions(
+                    positiveHash,
+                    requestHash,
+                    "cli.terminal-import.relr.positive",
+                    ProtectedImageProfile.OuterExecveat,
+                    "cli.terminal-import.relr.producer",
+                    new string('a', 64),
+                    ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+                    new string('b', 64)));
+            Assert.True(rehydration.IsSuccess, string.Join(Environment.NewLine, rehydration.Diagnostics));
+            Assert.NotNull(rehydration.NativeImage);
+        }
+        else
+        {
+            var mutatedHash = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+            var baselineImage = ProtectedImageCodec.Decode(
+                baselineEmission.ArtifactBytes!,
+                baselineHash,
+                requestHash).Image!;
+            var rebound = ProtectedImageCodec.Encode(baselineImage with { SourceSha256 = mutatedHash });
+            Assert.True(rebound.IsSuccess, string.Join(Environment.NewLine, rebound.Diagnostics));
+            var rehydration = GenericRehydrationEngine.Rehydrate(
+                bytes,
+                rebound.ArtifactBytes!,
+                new RehydrationOptions(
+                    mutatedHash,
+                    requestHash,
+                    "cli.terminal-import.relr",
+                    ProtectedImageProfile.OuterExecveat,
+                    "cli.terminal-import.relr.producer",
+                    new string('a', 64),
+                    ProtectedImageAbiV1.DefaultRehydratorConsumerId,
+                    new string('b', 64)));
+            Assert.False(rehydration.IsSuccess);
+            Assert.Null(rehydration.NativeImage);
+        }
+    }
+
+    private static byte[] MutateStackFailureRelrMetadata(string mutation)
+    {
+        var bytes = StackFailureFixture();
+        // Unused .got[0..1] slots inside RW PT_LOAD 1 (file 0xffa0..0xffb0, VA 0x1ffa0..0x1ffb0) and unrelated 0x1ffb0.
+        const int firstRelrTableOffset = 0xffa0;
+        const ulong firstRelrTableAddress = 0x1ffa0;
+        const int secondRelrTableOffset = 0xffa8;
+        const ulong secondRelrTableAddress = 0x1ffa8;
+        const ulong unrelatedSlotAddress = 0x1ffb0;
+        const ulong competingStubAddress = 0x5a0;
+        const int dynamicStart = 0xfdc0;
+        const int spareSlotStart = 25;
+
+        switch (mutation)
+        {
+            case "unrelated-single-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelr, secondRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(firstRelrTableOffset + sizeof(ulong), competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrSz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrsz-zero-first":
+                Write64(firstRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-relrent":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrsz":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(firstRelrTableOffset + sizeof(ulong), competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, 2 * sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrent":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, 2 * sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-android-relrcount":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1),
+                    (ElfConstants.DtAndroidRelrCount, 2));
+                return bytes;
+            case "partial-relr-addr-only":
+                Write64(firstRelrTableOffset, competingStubAddress);
+                AppendEntries((ElfConstants.DtRelr, firstRelrTableAddress));
+                return bytes;
+            case "partial-relr-size-only":
+                AppendEntries((ElfConstants.DtRelrSz, sizeof(ulong)));
+                return bytes;
+            case "partial-relr-ent-only":
+                AppendEntries((ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-addr-only":
+                Write64(firstRelrTableOffset, competingStubAddress);
+                AppendEntries((ElfConstants.DtAndroidRelr, firstRelrTableAddress));
+                return bytes;
+            case "partial-android-relr-size-only":
+                AppendEntries((ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relr-ent-only":
+                AppendEntries((ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "partial-android-relrcount-only":
+                AppendEntries((ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-addr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableAddress));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relr-size":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-partial-android-relrcount":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrCount, 1));
+                return bytes;
+            case "mixed-relr-plus-empty-android-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, 0));
+                return bytes;
+            case "mixed-relr-plus-competing-android-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "mixed-relr-plus-unrelated-android-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, 0x20000);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelr, secondRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)));
+                return bytes;
+            case "unrelated-android-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)));
+                return bytes;
+            case "mixed-android-relr-plus-partial-relr-addr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtAndroidRelrent, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableAddress));
+                return bytes;
+            case "mixed-android-relr-plus-empty-relr":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                Write64(secondRelrTableOffset, competingStubAddress);
+                AppendEntries(
+                    (ElfConstants.DtAndroidRelr, firstRelrTableAddress),
+                    (ElfConstants.DtAndroidRelrsz, sizeof(ulong)),
+                    (ElfConstants.DtRelr, secondRelrTableAddress),
+                    (ElfConstants.DtRelrSz, 0));
+                return bytes;
+            case "relr-empty":
+                Write64(firstRelrTableOffset, unrelatedSlotAddress);
+                AppendEntries(
+                    (ElfConstants.DtRelr, firstRelrTableAddress),
+                    (ElfConstants.DtRelrSz, 0),
+                    (ElfConstants.DtRelrEnt, sizeof(ulong)));
+                return bytes;
+            case "duplicate-dt-rela":
+                AppendEntries((ElfConstants.DtRela, 0x428));
+                return bytes;
+            case "partial-dt-rela-with-jmprel":
+                Write64(dynamicStart + (17 * 16), ElfConstants.DtRelCount);
+                Write64(dynamicStart + (17 * 16) + 8, 0);
+                return bytes;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
+        }
+
+        void Write64(int offset, ulong value) => BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+
+        void AppendEntries(params (ulong Tag, ulong Value)[] added)
+        {
+            for (var index = 0; index < added.Length; index++)
+            {
+                var entryOffset = dynamicStart + ((spareSlotStart + index) * 16);
+                Write64(entryOffset, added[index].Tag);
+                Write64(entryOffset + 8, added[index].Value);
+            }
+
+            var nullOffset = dynamicStart + ((spareSlotStart + added.Length) * 16);
+            Write64(nullOffset, ElfConstants.DtNull);
+            Write64(nullOffset + 8, 0);
+        }
     }
 
     private static bool ProvesStackFailure(ElfFile file) =>

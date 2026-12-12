@@ -625,6 +625,117 @@ public sealed class ElfParserTests
     }
 
     [Fact]
+    public void RejectsDuplicateAndPartialRelrAndAndroidPackedMetadata()
+    {
+        var duplicateRelr = BuildWithDynamic(
+            (ElfConstants.DtRelr, 0x1F0),
+            (ElfConstants.DtRelr, 0x1F8),
+            (ElfConstants.DtRelrSz, 8),
+            (ElfConstants.DtRelrEnt, 8));
+        AssertMalformed(duplicateRelr);
+
+        var duplicateRelrSize = BuildWithDynamic(
+            (ElfConstants.DtRelr, 0x1F0),
+            (ElfConstants.DtRelrSz, 0),
+            (ElfConstants.DtRelrSz, 8));
+        AssertMalformed(duplicateRelrSize);
+
+        var duplicateRelrEnt = BuildWithDynamic(
+            (ElfConstants.DtRelr, 0x1F0),
+            (ElfConstants.DtRelrSz, 8),
+            (ElfConstants.DtRelrEnt, 8),
+            (ElfConstants.DtRelrEnt, 16));
+        AssertMalformed(duplicateRelrEnt);
+
+        var partialRelr = BuildWithDynamic((ElfConstants.DtRelr, 0x1F0));
+        AssertMalformed(partialRelr);
+
+        var partialRelrSize = BuildWithDynamic((ElfConstants.DtRelrSz, 8));
+        AssertMalformed(partialRelrSize);
+
+        var partialRelrEnt = BuildWithDynamic((ElfConstants.DtRelrEnt, 8));
+        AssertMalformed(partialRelrEnt);
+
+        var duplicateAndroidRelr = BuildWithDynamic(
+            (ElfConstants.DtAndroidRelr, 0x1F0),
+            (ElfConstants.DtAndroidRelr, 0x1F8),
+            (ElfConstants.DtAndroidRelrsz, 8));
+        AssertMalformed(duplicateAndroidRelr);
+
+        var duplicateAndroidRelrCount = BuildWithDynamic(
+            (ElfConstants.DtAndroidRelr, 0x1F0),
+            (ElfConstants.DtAndroidRelrsz, 8),
+            (ElfConstants.DtAndroidRelrCount, 1),
+            (ElfConstants.DtAndroidRelrCount, 2));
+        AssertMalformed(duplicateAndroidRelrCount);
+
+        var partialAndroidRelrCount = BuildWithDynamic((ElfConstants.DtAndroidRelrCount, 1));
+        AssertMalformed(partialAndroidRelrCount);
+
+        var nonZeroCountEmptyAndroidRelr = BuildWithDynamic(
+            (ElfConstants.DtAndroidRelr, 0x1F0),
+            (ElfConstants.DtAndroidRelrsz, 0),
+            (ElfConstants.DtAndroidRelrCount, 1));
+        AssertMalformed(nonZeroCountEmptyAndroidRelr);
+
+        var mixedCompletePlusPartial = BuildWithDynamic(
+            (ElfConstants.DtRelr, 0x1F0),
+            (ElfConstants.DtRelrSz, 8),
+            (ElfConstants.DtAndroidRelr, 0x1F8));
+        AssertMalformed(mixedCompletePlusPartial);
+
+        var duplicateAndroidRel = BuildWithDynamic(
+            (ElfConstants.DtAndroidRel, 0x1F0),
+            (ElfConstants.DtAndroidRel, 0x1F8),
+            (ElfConstants.DtAndroidRelsz, 8));
+        AssertMalformed(duplicateAndroidRel, expectRelrRejected: false);
+
+        var partialAndroidRel = BuildWithDynamic((ElfConstants.DtAndroidRel, 0x1F0));
+        AssertMalformed(partialAndroidRel, expectRelrRejected: false);
+
+        static byte[] BuildWithDynamic(params (ulong Tag, ulong Value)[] entries)
+        {
+            var bytes = ElfFixture.MinimalPie();
+            Array.Resize(ref bytes, 0x400);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.FirstProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize), 0x400);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.FirstProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize), 0x400);
+            const int dynamicOffset = 0x200;
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.DynamicProgramHeaderOffset + ElfProgramHeaderOffsets.FileOffset), dynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.DynamicProgramHeaderOffset + ElfProgramHeaderOffsets.VirtualAddress), dynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.DynamicProgramHeaderOffset + ElfProgramHeaderOffsets.PhysicalAddress), dynamicOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.DynamicProgramHeaderOffset + ElfProgramHeaderOffsets.FileSize), checked((ulong)((entries.Length + 1) * ElfConstants.DynamicEntrySize64)));
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(ElfFixture.DynamicProgramHeaderOffset + ElfProgramHeaderOffsets.MemorySize), checked((ulong)((entries.Length + 1) * ElfConstants.DynamicEntrySize64)));
+            for (var index = 0; index < entries.Length; index++)
+            {
+                var offset = dynamicOffset + (index * ElfConstants.DynamicEntrySize64);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), entries[index].Tag);
+                BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + 8), entries[index].Value);
+            }
+
+            var nullOffset = dynamicOffset + (entries.Length * ElfConstants.DynamicEntrySize64);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset), ElfConstants.DtNull);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(nullOffset + 8), 0);
+            return bytes;
+        }
+
+        static void AssertMalformed(byte[] bytes, bool expectRelrRejected = true)
+        {
+            var result = ElfParser.Parse(bytes);
+            Assert.False(result.IsSuccess);
+            Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.RelocationTableMalformed);
+            Assert.NotNull(result.File);
+            if (expectRelrRejected)
+            {
+                Assert.False(ElfParserUtilities.TryGetRelrRelocationSlots(result.File!, out _));
+            }
+            else
+            {
+                Assert.True(ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(result.File!));
+            }
+        }
+    }
+
+    [Fact]
     public void RejectsSectionOwnedTlsRelocationWithUnboundedSymbolTableLink()
     {
         var bytes = ElfFixture.TlsStaticRelocationPie();

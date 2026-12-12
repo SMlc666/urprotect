@@ -20,15 +20,23 @@ internal sealed class BoundedRelocationOffsetIndex
         Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity,
         Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset,
         HashSet<ulong> ambiguousOffsets,
-        int rowsExamined)
+        int rowsExamined,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
     {
         this.rowsByIdentity = rowsByIdentity;
         this.uniqueIdentityByOffset = uniqueIdentityByOffset;
         this.ambiguousOffsets = ambiguousOffsets;
         RowsExamined = rowsExamined;
+        DynamicNonPltCount = dynamicNonPltCount;
+        DynamicPltCount = dynamicPltCount;
     }
 
     internal int RowsExamined { get; }
+
+    internal ulong DynamicNonPltCount { get; }
+
+    internal ulong DynamicPltCount { get; }
 
     internal IEnumerable<IndexedRelocation> Rows => rowsByIdentity.Values;
 
@@ -56,8 +64,19 @@ internal sealed class BoundedRelocationOffsetIndex
         var uniqueIdentityByOffset = new Dictionary<ulong, RelocationIdentity>();
         var ambiguousOffsets = new HashSet<ulong>();
         var rowsExamined = 0;
+        var dynamicNonPltCount = 0UL;
+        var dynamicPltCount = 0UL;
         foreach (var relocation in dynamicRelocations)
         {
+            if (relocation.IsPlt)
+            {
+                dynamicPltCount++;
+            }
+            else
+            {
+                dynamicNonPltCount++;
+            }
+
             if (!Add(relocation, null, isDynamic: true))
             {
                 return false;
@@ -76,7 +95,9 @@ internal sealed class BoundedRelocationOffsetIndex
             rowsByIdentity,
             uniqueIdentityByOffset,
             ambiguousOffsets,
-            rowsExamined);
+            rowsExamined,
+            dynamicNonPltCount,
+            dynamicPltCount);
         return true;
 
         bool Add(
