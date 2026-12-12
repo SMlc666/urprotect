@@ -179,8 +179,9 @@ public sealed record TlsDtpRelOwnerBinding(
 /// <remarks>
 /// <see cref="DescriptorRange"/> is the complete 16-byte descriptor, while
 /// <see cref="Relocation"/> describes only the loader-owned first eight-byte
-/// word. <see cref="ResolverGotRange"/> is the distinct DT_TLSDESC_GOT
-/// resolver slot and is never treated as the per-symbol descriptor.
+/// word. <see cref="ResolverGotRange"/> represents the DT_TLSDESC_GOT resolver
+/// slot, never the per-symbol descriptor. It may intentionally alias GOT[2] of
+/// <see cref="PltGot"/>; GOT[0], GOT[1], and partial aliases remain invalid.
 /// </remarks>
 public sealed record TlsDescriptorOwnerBinding(
     SemanticEntityId SourceIdentity,

@@ -611,7 +611,11 @@ public static class TlsStructuralAdapter
             && pltAddress % sizeof(uint) == 0
             && TryGetWritablePltGotRange(file, out var declaredPltGot)
             && declaredPltGot == pltGotAddress
-            && AreRangesPairwiseDisjoint(pltRange, resolverGotRange, pltGotRange)
+            && AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(descriptor, 2 * sizeof(ulong)),
+                pltRange,
+                resolverGotRange,
+                pltGotRange)
             && HasExclusiveRelocationOwnership(
                 file,
                 approved,
@@ -715,7 +719,7 @@ public static class TlsStructuralAdapter
             && owner.ResolverGotRange.FileOffset.Value % sizeof(ulong) == 0
             && owner.ResolverGotRange.VirtualAddress.Value % sizeof(ulong) == 0
             && owner.PltGot.Value % sizeof(ulong) == 0
-            && AreRangesPairwiseDisjoint(
+            && AreTlsDescriptorOwnershipRangesDisjoint(
                 new ProtectedAddressRange(owner.DescriptorRange.VirtualAddress.Value, owner.DescriptorRange.Size),
                 new ProtectedAddressRange(owner.ResolverPltRange.VirtualAddress.Value, owner.ResolverPltRange.Size),
                 new ProtectedAddressRange(owner.ResolverGotRange.VirtualAddress.Value, owner.ResolverGotRange.Size),
@@ -725,6 +729,21 @@ public static class TlsStructuralAdapter
                 new ProtectedAddressRange(owner.ResolverPltRange.FileOffset.Value, owner.ResolverPltRange.Size),
                 new ProtectedAddressRange(owner.ResolverGotRange.FileOffset.Value, owner.ResolverGotRange.Size));
     }
+
+    private static bool AreTlsDescriptorOwnershipRangesDisjoint(
+        ProtectedAddressRange descriptorRange,
+        ProtectedAddressRange resolverPltRange,
+        ProtectedAddressRange resolverGotRange,
+        ProtectedAddressRange pltGotRange) =>
+        AreRangesPairwiseDisjoint(descriptorRange, resolverPltRange, pltGotRange)
+        && AreRangesPairwiseDisjoint(descriptorRange, resolverPltRange, resolverGotRange)
+        // DT_TLSDESC_GOT may name the AArch64 resolver slot at PLTGOT[2].
+        && (IsTlsDescResolverGotAtPltGotGOT2(resolverGotRange.Start, pltGotRange.Start)
+            || AreRangesPairwiseDisjoint(resolverGotRange, pltGotRange));
+
+    private static bool IsTlsDescResolverGotAtPltGotGOT2(ulong resolverGot, ulong pltGot) =>
+        TryAdd(pltGot, 2 * sizeof(ulong), out var got2Address)
+        && resolverGot == got2Address;
 
     private static bool AreRangesPairwiseDisjoint(params ProtectedAddressRange[] ranges)
     {
@@ -895,7 +914,12 @@ public static class TlsStructuralAdapter
             || !IsWritableFileBackedRange(file, fact.Relocation.Offset, 2 * sizeof(ulong))
             || !IsWritableFileBackedRange(file, descriptorGot, sizeof(ulong))
             || !IsWritableFileBackedRange(file, pltGot, PltGotHeaderSize)
-            || !AreRangesPairwiseDisjoint(
+            || !AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(fact.Relocation.Offset, 2 * sizeof(ulong)),
+                new ProtectedAddressRange(descriptorPlt, 6 * sizeof(uint)),
+                new ProtectedAddressRange(descriptorGot, sizeof(ulong)),
+                new ProtectedAddressRange(pltGot, PltGotHeaderSize))
+            || !AreTlsDescriptorOwnershipRangesDisjoint(
                 new ProtectedAddressRange(descriptorFileOffset.Value, 2 * sizeof(ulong)),
                 new ProtectedAddressRange(resolverPltOffset.Value, 6 * sizeof(uint)),
                 new ProtectedAddressRange(resolverGotOffset.Value, sizeof(ulong)),

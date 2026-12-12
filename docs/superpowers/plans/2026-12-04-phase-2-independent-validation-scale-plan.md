@@ -1316,3 +1316,65 @@ The current Release `UrProtect.Core.dll` binding is
 These local replays did not execute the AArch64 targets. They do not change
 hosted attribution, behavior evidence, or support classifications; the
 fixture correction is not present in hosted run #48996086741.
+
+#### Round 6 TLSDESC GOT[2] regression correction — 2026-12-13 (run #49001250985 at `c13275f`)
+
+Hosted run [#49001250985](https://github.com/SMlc666/urprotect/actions/runs/49001250985)
+passed managed tests but failed the native `protection-and-tls` lane because
+`tlsdesc.host-context-entry.glibc.current-thread` did not publish
+`protected-image.bin`. The retained producer report failed at source offset
+596 after the guard rejected the TLSDESC resolver slot. The fixture has
+`DT_PLTGOT=0x1ffd0`, `DT_TLSDESC_GOT=0x1ffe0` (exactly PLTGOT[2]), and its
+16-byte descriptor starts at `0x1ffe8`, immediately after the 24-byte PLTGOT
+header. Its source SHA-256 is
+`15005cfb08f9780f361496e69d2fbd6f2ab8242ae631d70115508411a75ded37`; the
+successful hosted run #48981502183 retained the identical source digest and
+passed this row with one transformed function. This identifies the fixture as
+valid and the new ownership guard as over-restrictive. The AArch64 ABI reserves
+`.got.plt` entries one and two for dynamic-linker use, and the TLSDESC resolver
+sequence consumes its resolver slot through the paired GOT metadata
+([AArch64 ELF ABI](https://github.com/ARM-software/abi-aa/blob/main/sysvabi64/sysvabi64.rst)).
+
+The regression was reproduced red before the code correction:
+`TlsDescResolverCannotOverlapDescriptorOrGotSlots` rejected the valid
+`resolver-got-is-pltgot-got2` control. The range predicate now permits only the
+exact `DT_PLTGOT + 2 * sizeof(ulong)` resolver-slot alias; it still requires the
+descriptor and resolver PLT to be pairwise disjoint from the full 24-byte
+header, requires the resolver GOT slot to be disjoint from the descriptor and
+resolver PLT, rejects GOT[0], GOT[1], and partial aliases, and leaves the full
+header in the competing RELA/RELR writer exclusion. The predicate is applied
+to both virtual-address and file-offset projections. No relocation-writer or
+header exclusion was relaxed.
+
+After the correction, the direct focused managed invocation passed 80/80 cases:
+the TLSDESC snapshot/producer flow, the 18-case range matrix, the 27-case
+competing-writer/addend matrix, the 31-case duplicate/partial RELR and Android
+RELR matrix (including the unrelated-single-RELR accepted control), and the
+three PLT-import full-header cases. Debug test-project and Release CLI builds
+completed with zero warnings or errors. Replaying the exact failed hosted
+Source Image with the Release producer passed and published a Protected Image:
+source SHA-256
+`15005cfb08f9780f361496e69d2fbd6f2ab8242ae631d70115508411a75ded37`, artifact
+SHA-256
+`55424bc983495d32dc93f513c74422c1274d742623592ba9b92b49e7afbe4462`, one
+transformed function. This is a local producer replay, not a new hosted
+observation or AArch64 runtime result.
+
+All five policy-locked archive/member digest pairs were rechecked, and the
+Release CLI `protect`, Protected Image, and separate rehydration commands were
+replayed with the locked selectors and `outer-execveat` profile:
+
+| Locked row | `protect` candidate | Protected Image | Separate rehydration |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `69aca787b1780d23ae9216c1ed1ba060e5aa13f1d028d69972cbe074c83a8a07` | passed; Native Image matches candidate |
+| graphviz `dynsym:46` | rejected; three `IndirectTargetUnresolved` object imports; no candidate | rejected; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `8906b0388b19361dc1261b197a713c5b3d87509fb46154ac2b1a84c1407408e5` | passed; Native Image matches candidate |
+| tig `dynsym:197` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `3a037cbc3dd5726000d806d1b2b9d27fa80af1041bef0a841c67277a521b6196` | passed; Native Image matches candidate |
+| lua `dynsym:107` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `b5ac47ee3cc6714dd49d481e4d6858e6adbf1003849d1a86a5c129bbbe10214b` | passed; Native Image matches candidate |
+
+The four accepted locked rows produced candidate and rehydrated Native Image
+files with matching SHA-256 values. Graphviz remains an expected local
+`IndirectTargetUnresolved` rejection. These x86-64 local replays do not execute
+the AArch64 targets, establish runtime behavior, or change support
+classifications. Hosted run #49001250985 remains the recorded pre-fix failure;
+no push or new hosted run was made for this correction.

@@ -449,7 +449,7 @@ public sealed class TlsLocalExecWorkflowTests
     [InlineData("plt-got-overlaps-stub", false)]
     [InlineData("resolver-got-overlaps-plt-got", false)]
     [InlineData("resolver-got-overlaps-plt-got-header-word1", false)]
-    [InlineData("resolver-got-overlaps-plt-got-header-word2", false)]
+    [InlineData("resolver-got-is-pltgot-got2", true)]
     [Trait("Category", "TlsDesc")]
     public void TlsDescResolverCannotOverlapDescriptorOrGotSlots(string mutation, bool accepted)
     {
@@ -2844,7 +2844,7 @@ public sealed class TlsLocalExecWorkflowTests
             case "resolver-got-overlaps-plt-got-header-word1":
                 resolverGotAddress = 0x1038UL;
                 break;
-            case "resolver-got-overlaps-plt-got-header-word2":
+            case "resolver-got-is-pltgot-got2":
                 resolverGotAddress = 0x1040UL;
                 break;
             default:
