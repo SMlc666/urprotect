@@ -256,6 +256,14 @@ internal static class SemanticDynamicImportCallContract
                 Error(diagnostics, "The typed dynamic-import RELA tuple does not match exactly one independently parsed non-PLT dynamic RELA row.", import.RelocationOffset);
                 valid = false;
             }
+            else if (!TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                         source,
+                         sourceRelocations[0],
+                         GotPointerSize))
+            {
+                Error(diagnostics, "The non-PLT GLOB_DAT import owner overlaps another loader write, the reserved PLTGOT header, or incomplete relocation metadata.", import.RelocationOffset);
+                valid = false;
+            }
 
             // DynamicSymbols and DynamicMetadata.StringTable are parsed from DT_SYMTAB/DT_STRTAB,
             // not section-header symbol/string tables; compare the complete exact row and name.

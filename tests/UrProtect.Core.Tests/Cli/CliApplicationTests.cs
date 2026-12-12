@@ -524,7 +524,9 @@ public sealed class CliApplicationTests
 
     [Theory]
     [InlineData("ordinary", true)]
-    [InlineData("pltgot-overlaps-slot", false)]
+    [InlineData("pltgot-overlaps-got0-slot", false)]
+    [InlineData("pltgot-overlaps-got1-slot", false)]
+    [InlineData("pltgot-overlaps-got2-slot", false)]
     [InlineData("pltgot-overlaps-stub", false)]
     public void TerminalImportReservesAllThreeLoaderWrittenPltGotWords(string mutation, bool accepted)
     {
@@ -540,8 +542,14 @@ public sealed class CliApplicationTests
         {
             case "ordinary":
                 break;
-            case "pltgot-overlaps-slot":
+            case "pltgot-overlaps-got0-slot":
                 WriteDynamicTagValue(bytes, ElfConstants.DtPltGot, approved.Offset);
+                break;
+            case "pltgot-overlaps-got1-slot":
+                WriteDynamicTagValue(bytes, ElfConstants.DtPltGot, approved.Offset - sizeof(ulong));
+                break;
+            case "pltgot-overlaps-got2-slot":
+                WriteDynamicTagValue(bytes, ElfConstants.DtPltGot, approved.Offset - (2 * sizeof(ulong)));
                 break;
             case "pltgot-overlaps-stub":
                 bytes[0x44] |= (byte)ElfConstants.PfW;

@@ -557,6 +557,43 @@ public static class GenericRehydrationEngine
                         valid = false;
                     }
                 }
+
+                if (binding.AccessModel == TlsAccessModel.LocalDynamic && binding.ModuleOwner is { } localDynamicOwner)
+                {
+                    var moduleProjection = TlsStructuralAdapter.ProjectModuleOwner(source, sourceModule.Value);
+                    diagnostics.AddRange(moduleProjection.Diagnostics);
+                    if (!moduleProjection.IsSuccess || moduleProjection.Value != localDynamicOwner)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed TLSLD module owner does not match one source-preserved exclusive DTPMOD64 writer.",
+                            localDynamicOwner.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
+
+                if (binding.AccessModel == TlsAccessModel.GeneralDynamic
+                    && binding.ModuleOwner is { } generalDynamicModuleOwner
+                    && binding.DtpRelOwner is { } generalDynamicDtpRelOwner
+                    && binding.Symbol is { } generalDynamicSymbol)
+                {
+                    var ownerProjection = TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+                        source,
+                        sourceModule.Value,
+                        generalDynamicSymbol,
+                        generalDynamicDtpRelOwner.Relocation.Addend);
+                    diagnostics.AddRange(ownerProjection.Diagnostics);
+                    if (!ownerProjection.IsSuccess
+                        || ownerProjection.Value!.ModuleOwner != generalDynamicModuleOwner
+                        || ownerProjection.Value.DtpRelOwner != generalDynamicDtpRelOwner)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed TLSGD module/symbol owners do not match two source-preserved exclusive 64-bit writers.",
+                            generalDynamicModuleOwner.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
             }
 
             if (binding.AccessModel == TlsAccessModel.InitialExec)
@@ -571,19 +608,17 @@ public static class GenericRehydrationEngine
                 }
                 else
                 {
-                    var gotFacts = source.TlsMetadata.StaticRelocations
-                        .Concat(source.TlsMetadata.Dynamic.Relocations)
-                        .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsTprel64
-                            && fact.Relocation.Offset == binding.GotEntry.SourceRange.VirtualAddress.Value
-                            && fact.Relocation.Addend == binding.GotEntry.Addend
-                            && fact.Symbol is not null
-                            && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, binding.GotEntry.Symbol))
-                        .ToArray();
-                    if (gotFacts.Length != 1)
+                    var gotProjection = TlsStructuralAdapter.ProjectGotEntry(
+                        source,
+                        sourceModule.Value,
+                        binding.GotEntry.Symbol,
+                        binding.GotEntry.Addend);
+                    diagnostics.AddRange(gotProjection.Diagnostics);
+                    if (!gotProjection.IsSuccess || gotProjection.Value != binding.GotEntry)
                     {
                         diagnostics.Error(
                             DiagnosticCode.TlsBindingUnresolved,
-                            "The transformed initial-exec binding does not match exactly one source-preserved TLSIE GOT relocation.",
+                            "The transformed initial-exec binding does not match one source-preserved exclusive TLSIE GOT writer.",
                             binding.GotEntry.SourceRange.FileOffset.Value);
                         valid = false;
                     }

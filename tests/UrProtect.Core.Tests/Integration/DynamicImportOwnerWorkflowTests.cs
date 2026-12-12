@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.Application.Rehydration;
 using UrProtect.Core.ArtifactProtocol;
@@ -17,6 +18,106 @@ public sealed class DynamicImportOwnerWorkflowTests
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+
+    [Fact]
+    [Trait("Category", "Protection")]
+    public void NonObjectGlobDatImportOwnerRejectsPltGotHeaderOverlap()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var owner = Assert.Single(file.RelaRelocations, relocation =>
+            relocation.Type == ElfConstants.RArm64GlobDat && !relocation.IsPlt);
+        var dynamicHeader = Assert.Single(file.ProgramHeaders, header => header.Type == ElfConstants.PtDynamic);
+        var terminatorIndex = file.DynamicEntries.Count - 1;
+        Assert.True(terminatorIndex >= 0 && file.DynamicEntries[terminatorIndex].IsTerminator);
+        var tagFileOffset = checked((int)(dynamicHeader.Offset
+            + ((ulong)terminatorIndex * ElfConstants.DynamicEntrySize64)));
+        Assert.Equal(ElfConstants.DtNull,
+            BinaryPrimitives.ReadUInt64LittleEndian(source.AsSpan(tagFileOffset)));
+
+        var pltGot = owner.Offset - 2 * sizeof(ulong);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pltGot),
+            3 * sizeof(ulong),
+            out _));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(tagFileOffset), ElfConstants.DtPltGot);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(tagFileOffset + sizeof(ulong)), pltGot);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(tagFileOffset + ElfConstants.DynamicEntrySize64),
+            ElfConstants.DtNull);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(tagFileOffset + ElfConstants.DynamicEntrySize64 + sizeof(ulong)),
+            0);
+        var dynamicHeaderIndex = Array.FindIndex(file.ProgramHeaders.ToArray(), header => header == dynamicHeader);
+        Assert.True(dynamicHeaderIndex >= 0);
+        var headerOffset = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)dynamicHeaderIndex * file.Header.ProgramHeaderEntrySize)));
+        var expandedSize = checked((ulong)(file.DynamicEntries.Count + 1) * ElfConstants.DynamicEntrySize64);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(headerOffset + ElfProgramHeaderOffsets.FileSize),
+            expandedSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(headerOffset + ElfProgramHeaderOffsets.MemorySize),
+            expandedSize);
+
+        var mutated = ElfParser.Parse(source);
+        Assert.True(mutated.IsSuccess, string.Join(Environment.NewLine, mutated.Diagnostics));
+        var mutatedFile = mutated.File!;
+        var mutatedOwner = Assert.Single(mutatedFile.RelaRelocations, relocation =>
+            relocation.Type == ElfConstants.RArm64GlobDat && !relocation.IsPlt);
+        Assert.Equal(pltGot, Assert.Single(mutatedFile.DynamicEntries, entry => entry.Tag == ElfConstants.DtPltGot).Value);
+        Assert.False(TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+            mutatedFile,
+            mutatedOwner,
+            sizeof(ulong)));
+        Assert.False(Aarch64IndirectCallProofAnalyzer.TryResolveImportOwner(
+            mutatedFile,
+            mutatedOwner,
+            mutatedOwner.Offset,
+            mutatedOwner.Offset & ~0xFFFUL,
+            0x1000,
+            0x1008,
+            out _,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void NonObjectGlobDatSourceRevalidationRejectsPltGotHeaderOverlap()
+    {
+        var scenario = CreateScenario();
+        var image = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+
+        var parsed = ElfParser.Parse(scenario.Source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var source = parsed.File!;
+        var owner = Assert.Single(source.RelaRelocations, relocation =>
+            relocation.Type == ElfConstants.RArm64GlobDat && !relocation.IsPlt);
+        var pltGot = owner.Offset - (2 * sizeof(ulong));
+        Assert.True(source.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pltGot),
+            3 * sizeof(ulong),
+            out _));
+        var mutated = WithPltGotAddress(source, pltGot);
+        var diagnostics = new DiagnosticBag();
+
+        Assert.False(SemanticDynamicImportCallContract.ValidateSourceElf(
+            mutated,
+            snapshot.Snapshot!,
+            diagnostics));
+        Assert.Contains(diagnostics.ToArray(), diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
+            && diagnostic.Message.Contains("PLTGOT", StringComparison.Ordinal));
+    }
 
     [Fact]
     [Trait("Category", "Rehydration")]
@@ -978,6 +1079,42 @@ public sealed class DynamicImportOwnerWorkflowTests
             IndirectCallOwnerEvidenceProviderFactory = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
         };
         return new Scenario(source, sourceHash, requestHash, artifact, rehydrationOptions);
+    }
+
+    private static ElfFile WithPltGotAddress(ElfFile file, ulong address)
+    {
+        var dynamicEntries = file.DynamicEntries.ToList();
+        var indices = dynamicEntries.Select((entry, index) => (entry, index))
+            .Where(row => row.entry.Tag == ElfConstants.DtPltGot)
+            .Select(row => row.index)
+            .ToArray();
+        Assert.True(indices.Length <= 1);
+        if (indices.Length == 1)
+        {
+            dynamicEntries[indices[0]] = new DynamicEntry(ElfConstants.DtPltGot, address);
+        }
+        else
+        {
+            dynamicEntries.Insert(dynamicEntries.Count - 1, new DynamicEntry(ElfConstants.DtPltGot, address));
+        }
+
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            dynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
     }
 
     private static byte[] CreateVersionedObjectImportSource(

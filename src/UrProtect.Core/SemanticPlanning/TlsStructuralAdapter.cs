@@ -104,6 +104,7 @@ public static class TlsStructuralAdapter
         if (fact.Relocation.IsPlt
             || fact.WriteSize != sizeof(ulong)
             || fact.Relocation.Offset % sizeof(ulong) != 0
+            || !HasExclusiveTlsGotOwnership(file, fact, sizeof(ulong))
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
@@ -183,6 +184,7 @@ public static class TlsStructuralAdapter
             || fact.Symbol is not null
             || fact.Relocation.SymbolIndex != 0
             || fact.Relocation.Addend != 0
+            || !HasExclusiveRelocationWriteRange(file, fact.Relocation, sizeof(ulong))
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
@@ -306,7 +308,8 @@ public static class TlsStructuralAdapter
         if (!file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
-                out fileOffset))
+                out fileOffset)
+            || !HasExclusiveRelocationWriteRange(file, fact.Relocation, sizeof(ulong)))
         {
             return false;
         }
@@ -588,6 +591,82 @@ public static class TlsStructuralAdapter
     }
 
     /// <summary>
+    /// Verifies that the source pointer range has no possible loader writer.
+    /// This shares relocation widths, RELR decoding, unsupported metadata, and
+    /// PLTGOT-header exclusion with exclusive relocation-owner proofs.
+    /// </summary>
+    internal static bool HasNoRelocationWriteOverlap(ElfFile file, ulong address, ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (writeSize == 0)
+        {
+            return false;
+        }
+
+        return HasExclusiveRelocationOwnership(
+            file,
+            approved: null,
+            new ProtectedAddressRange(address, writeSize),
+            Array.Empty<ProtectedAddressRange>(),
+            requireZeroAddend: false);
+    }
+
+    /// <summary>
+    /// Verifies the loader-write range for a TLS GOT owner whether its source
+    /// record was retained in PT_DYNAMIC or only in a section RELA table. A
+    /// section-only owner is checked against the same dynamic writer, RELR,
+    /// unsupported metadata, and PLTGOT exclusions; it contributes no dynamic
+    /// writer of its own.
+    /// </summary>
+    internal static bool HasExclusiveTlsGotOwnership(
+        ElfFile file,
+        TlsRelocationFacts fact,
+        ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(fact);
+        if (writeSize == 0
+            || fact.WriteSize != writeSize
+            || !TryGetRelocationWriteSize(file, fact.Relocation, out var relocationWriteSize)
+            || relocationWriteSize != writeSize)
+        {
+            return false;
+        }
+
+        return fact.IsDynamic
+            ? HasExclusiveRelocationWriteRange(file, fact.Relocation, writeSize)
+            : HasExclusiveRelocationOwnership(
+                file,
+                approved: null,
+                new ProtectedAddressRange(fact.Relocation.Offset, writeSize),
+                Array.Empty<ProtectedAddressRange>(),
+                requireZeroAddend: false);
+    }
+
+    /// <summary>Returns the bounded loader-effective width of one RELA write.</summary>
+    internal static bool TryGetRelocationWriteSize(
+        ElfFile file,
+        RelaRelocation relocation,
+        out ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        writeSize = 0;
+        if (relocation.Kind == Aarch64RelocationKind.None)
+        {
+            return true;
+        }
+
+        writeSize = relocation.Type switch
+        {
+            ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
+            ElfConstants.RArm64Copy when relocation.SymbolIndex < (uint)file.DynamicSymbols.Count =>
+                file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Size,
+            _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
+        };
+        return writeSize != 0 && writeSize <= ulong.MaxValue - relocation.Offset;
+    }
+
+    /// <summary>
     /// Verifies that the approved zero-addend <c>R_AARCH64_TLSDESC</c> 16-byte
     /// descriptor, the 24-byte resolver PLT stub, <c>DT_TLSDESC_GOT</c>, and
     /// <c>DT_PLTGOT</c> are pairwise disjoint, free of RELR/Android packed
@@ -625,19 +704,22 @@ public static class TlsStructuralAdapter
 
     private static bool HasExclusiveRelocationOwnership(
         ElfFile file,
-        RelaRelocation approved,
+        RelaRelocation? approved,
         ProtectedAddressRange approvedRange,
         IReadOnlyList<ProtectedAddressRange> forbiddenRanges,
         bool requireZeroAddend = true)
     {
-        if ((requireZeroAddend && approved.Addend != 0)
+        if ((approved is { } approvedRelocation
+                && requireZeroAddend
+                && approvedRelocation.Addend != 0)
             || approvedRange.Size == 0
-            || approvedRange.Start != approved.Offset
+            || (approved is { } owner && approvedRange.Start != owner.Offset)
             || approvedRange.Size > ulong.MaxValue - approvedRange.Start)
         {
             return false;
         }
 
+        var effectiveForbiddenRanges = new List<ProtectedAddressRange>(forbiddenRanges.Count + 1);
         foreach (var forbidden in forbiddenRanges)
         {
             if (forbidden.Size == 0
@@ -646,6 +728,38 @@ public static class TlsStructuralAdapter
             {
                 return false;
             }
+
+            effectiveForbiddenRanges.Add(forbidden);
+        }
+
+        var pltGotEntries = file.DynamicEntries
+            .Where(entry => entry.Tag == ElfConstants.DtPltGot)
+            .ToArray();
+        if (pltGotEntries.Length > 1)
+        {
+            return false;
+        }
+
+        if (pltGotEntries.Length == 1)
+        {
+            var pltGotAddress = pltGotEntries[0].Value;
+            if (pltGotAddress % sizeof(ulong) != 0
+                || !IsWritableFileBackedRange(file, pltGotAddress, PltGotHeaderSize))
+            {
+                return false;
+            }
+
+            var pltGotHeader = new ProtectedAddressRange(pltGotAddress, PltGotHeaderSize);
+            if (RangesOverlap(
+                approvedRange.Start,
+                approvedRange.Size,
+                pltGotHeader.Start,
+                pltGotHeader.Size))
+            {
+                return false;
+            }
+
+            effectiveForbiddenRanges.Add(pltGotHeader);
         }
 
         if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(file)
@@ -660,41 +774,36 @@ public static class TlsStructuralAdapter
         var writers = 0;
         foreach (var relocation in file.RelaRelocations)
         {
-            var size = relocation.Type switch
-            {
-                ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
-                ElfConstants.RArm64Copy when relocation.SymbolIndex < file.DynamicSymbols.Count =>
-                    file.DynamicSymbols[(int)relocation.SymbolIndex].Size,
-                _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
-            };
             if (relocation.Kind == Aarch64RelocationKind.None)
             {
                 continue;
             }
 
-            if (size == 0 || size > ulong.MaxValue - relocation.Offset)
+            if (!TryGetRelocationWriteSize(file, relocation, out var size))
             {
                 return false;
             }
 
-            if (relocation == approved && size != approvedRange.Size)
+            if (approved is { } approvedOwner
+                && relocation == approvedOwner
+                && size != approvedRange.Size)
             {
                 return false;
             }
 
             if (OverlapsAnyForbidden(relocation.Offset, size)
                 || (RangesOverlap(relocation.Offset, size, approvedRange.Start, approvedRange.Size)
-                    && (relocation != approved || ++writers > 1)))
+                    && (approved is null || relocation != approved.Value || ++writers > 1)))
             {
                 return false;
             }
         }
 
-        return writers == 1;
+        return approved is null ? writers == 0 : writers == 1;
 
         bool OverlapsAnyForbidden(ulong address, ulong size)
         {
-            foreach (var forbidden in forbiddenRanges)
+            foreach (var forbidden in effectiveForbiddenRanges)
             {
                 if (RangesOverlap(address, size, forbidden.Start, forbidden.Size))
                 {

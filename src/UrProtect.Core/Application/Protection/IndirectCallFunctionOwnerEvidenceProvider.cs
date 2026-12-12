@@ -1,4 +1,5 @@
 using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Application.Protection;
@@ -115,7 +116,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         ArgumentNullException.ThrowIfNull(file);
         evidence = null;
         if (!TryGetRelocationIndex(file, out var indexedRelocations)
-            || !indexedRelocations.TryGetUnique(slotAddress, out var indexedRelocation)
+            || !indexedRelocations.TryGetUniqueForRange(file, slotAddress, sizeof(ulong), out var indexedRelocation)
             || indexedRelocation is null
             || !indexedRelocation.IsDynamic
             || indexedRelocation.Relocation != relocation
@@ -124,6 +125,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             || relocation.IsPlt
             || relocation.Addend < 0
             || slotAddress % sizeof(ulong) != 0
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
             || !IsExactWritableFileBackedRange(file, slotAddress, sizeof(ulong))
             || !IsLoaderRelroProtectedRange(file, slotAddress, sizeof(ulong)))
         {

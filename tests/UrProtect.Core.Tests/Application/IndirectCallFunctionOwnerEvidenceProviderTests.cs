@@ -38,6 +38,40 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerOwnerRejectsPltGotHeaderOverlap()
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend: 0x1200,
+            relroCovered: true);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(0x800), 0x2010);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(0x300 + (6 * ElfConstants.SectionHeaderSize64) + 16),
+            0x2010);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(0x300 + (6 * ElfConstants.SectionHeaderSize64) + 24),
+            0x1010);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var relocation = Assert.Single(file.RelaRelocations);
+        var pltGot = relocation.Offset - (2 * sizeof(ulong));
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pltGot),
+            3 * sizeof(ulong),
+            out _));
+        var mutated = WithPltGotAddress(file, pltGot);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(mutated));
+
+        Assert.False(provider.TryResolveRelativeFunctionPointerOwner(
+            mutated,
+            relocation.Offset,
+            relocation,
+            out var owner));
+        Assert.Null(owner);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RepeatedRelativeOwnerLookupsEnumerateRelocationTablesOnce()
     {
         var source = ElfFixture.RelativeGotAddressReferencePie(
@@ -144,6 +178,42 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var parsed = GoPclntabFunctionTable.TryParse(CreateGoPclntabElf(bytes), 64 * 1024 * 1024, 2_000_000);
 
         Assert.Null(parsed);
+    }
+
+    private static ElfFile WithPltGotAddress(ElfFile file, ulong address)
+    {
+        var entries = file.DynamicEntries.ToList();
+        var indices = entries.Select((entry, index) => (entry, index))
+            .Where(row => row.entry.Tag == ElfConstants.DtPltGot)
+            .Select(row => row.index)
+            .ToArray();
+        Assert.True(indices.Length <= 1);
+        if (indices.Length == 1)
+        {
+            entries[indices[0]] = new DynamicEntry(ElfConstants.DtPltGot, address);
+        }
+        else
+        {
+            entries.Insert(entries.Count - 1, new DynamicEntry(ElfConstants.DtPltGot, address));
+        }
+
+        return new ElfFile(
+            file.Bytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            entries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
     }
 
     private static ElfFile CreateGoPclntabElf(byte[]? source = null)

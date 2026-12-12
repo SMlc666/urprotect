@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Diagnostics;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.UnwindMetadata;
 
@@ -776,7 +777,7 @@ internal static class HostContextClosedEntryInventory
             var slotAddress = checked(arrayAddress + relative);
             var slotOffset = checked((int)(fileOffset.Value + relative));
             var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(slotOffset, sizeof(ulong)));
-            if (!lifecycleRelocations.TryResolve(slotAddress, rawTarget, out var target))
+            if (!lifecycleRelocations.TryResolve(file, slotAddress, rawTarget, out var target))
             {
                 return false;
             }
