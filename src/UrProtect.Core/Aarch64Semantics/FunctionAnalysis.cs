@@ -73,6 +73,9 @@ public sealed record Aarch64FunctionAnalysis(
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
     IReadOnlyList<Diagnostic> Diagnostics)
 {
+    internal static bool IsLocalTarget(ulong address, ulong start, ulong end) =>
+        address >= start && address < end && address % sizeof(uint) == 0;
+
     // A null continuation is meaningful only for the final word. Keep the
     // call target edge even when the callee is proven not to return.
     internal static bool TryGetCallContinuation(
@@ -90,7 +93,7 @@ public sealed record Aarch64FunctionAnalysis(
         var last = block.Instructions[^1];
         if (last.Decode.Instruction is not
             { ControlFlow: Aarch64ControlFlowKind.DirectCall, DirectTarget: { } target }
-            || last.Address < function.Value || last.Address >= end || end - last.Address < sizeof(uint))
+            || !IsLocalTarget(last.Address, function.Value, end) || end - last.Address < sizeof(uint))
         {
             return false;
         }

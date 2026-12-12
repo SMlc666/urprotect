@@ -996,7 +996,7 @@ public sealed partial class FunctionProtectionTests
         Assert.Contains(analysis.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
             && diagnostic.Message.Contains(
-                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                "direct transfer enters the B.LS guarded interval without a fresh bounds guard",
                 StringComparison.Ordinal));
 
         File.WriteAllBytes(inputPath, source);
@@ -1014,7 +1014,7 @@ public sealed partial class FunctionProtectionTests
         Assert.Contains(result.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
             && diagnostic.Message.Contains(
-                "resolved dispatch destination can reach the indexed load without a fresh bounds guard",
+                "direct transfer enters the B.LS guarded interval without a fresh bounds guard",
                 StringComparison.Ordinal));
     }
 
