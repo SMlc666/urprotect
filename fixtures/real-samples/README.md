@@ -899,8 +899,9 @@ Each lacks the required non-global version and unique provider binding.
 These three `IndirectTargetUnresolved` diagnostics are local CLI observations
 for those object owners.
 
-The dated local replay table above (and post-round-1 local replay after PR #62
-fixes `H1`/`H2`/`M1`/`M2`) records local CLI/rehydration outputs only. The
+The dated local replay table above (and post-fix local replays after PR #62
+fixes `H1`/`H2`/`M1`/`M2`, `H-S1`/`M-S1`, and `H-S2`) records local
+CLI/rehydration outputs only. The
 current hosted PR-tier evidence of record is director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status): **18 validated positives / 16
@@ -920,4 +921,5 @@ mismatch is supported). **Graphviz** records `CandidateUnavailable` /
 on `986bec0` and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 on `a424d30`. Nightly, release, and support promotion remain open, and the
-post-`6dc68f7` PR #62 round-1 fixes await a fresh hosted CI run.
+post-`6dc68f7` PR #62 fixes (`H1`, `H2`, `M1`, `M2`, `H-S1`, `M-S1`, and
+`H-S2`) verified locally await a fresh hosted CI run.

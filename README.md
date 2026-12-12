@@ -911,8 +911,8 @@ remains at
 (`986bec0`) and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 (`a424d30`). Nightly, release, and support promotion remain open, and the
-PR #62 round-1 fixes (`H1`, `H2`, `M1`, `M2`) verified locally after `6dc68f7`
-await a fresh hosted run.
+PR #62 post-`6dc68f7` review fixes (`H1`, `H2`, `M1`, `M2`, `H-S1`, `M-S1`,
+and `H-S2`) verified locally await a fresh hosted run.
 
 ## CI Cache Policy
 
