@@ -1036,3 +1036,30 @@ Hosted run [#48735300773](https://github.com/SMlc666/urprotect/actions/runs/4873
 The applicability scan had treated every decoded BLR as a possible HostContext callback. It now excludes only a BLR accepted by the same complete `IsValidatedTlsDescCall` source/snapshot check already used by the common publication gate. That validator binds the unique TLSDESC relocation and descriptor owner, validates the ordered static relocation markers, re-decodes and re-projects source instructions, and compares them with the retained snapshot. A changed or ambiguous BLR still enters callback revalidation and receives no general BLR exemption. Regression `HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr` pins the exact valid fixture and a source-mutated BLR X2 case; it failed with the prior unconditional BLR rule and passes with the narrow predicate.
 
 Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` is the current confirmation; this documentation commit's CI verifies documentation and does not re-verify the matrix.
+
+### Elimination slice 9 — terminal BL inventory before implementation (ced1f1e)
+
+The policy archive and member digests matched on local replay. Each exact control-flow-flattening request failed with ProtectionUnsupportedInstruction at the last word, “The direct call does not have one in-function fallthrough successor.” The BL destinations are PLT stubs for a zero-addend JUMP_SLOT for __stack_chk_fail@GLIBC_2.17. A disassembler label alone cannot authorize this edge.
+
+| Project | dynsym and reviewed identity | VA + size (hex) | BL VA → PLT VA | Diagnostic file offset |
+|---|---|---|---|---|
+| gawk | 316 error | 4667e0 + d0 | 4668ac → 4057e0 | 420012 |
+| graphviz | 46 main | 1340 + 2e4 | 1620 → 1300 | 5664 |
+| irssi | 483 main | 20600 + 558 | 20b54 → 1eda0 | 133972 |
+| tig | 197 warn | f120 + f0 | f20c → c290 | 61964 |
+| lua | 107 lua_pushfstring@@LUA_5.4 | 9d34 + d0 | 9e00 → 6ee0 | 40448 |
+
+| Walk or entry route | Disposition and acceptance boundary |
+|---|---|
+| protect, protect-image, service Plan and PlanWithExternalProvider, normal and HostContext profiles, all selectors and pass combinations | Covered through PlanCore → SelectedFunctionProtectionPlanner. Validate-only observations grant no emission authority. |
+| FunctionAnalysis block starts, target validation and successor construction | Covered. Preserve BL call edge and nullable continuation at exact end. Ordinary sequential, taken/untaken conditional and returning call edges require real local successors. No synthesized next word. |
+| Planner terminal selection, FunctionProtectionCodeEmitter.HasClosedBoundedControlFlow and block emission | Gap. Reconcile source, exact end, edge pair, decoded target and nonempty proof through shared checks, including functions with an ordinary RET elsewhere. Stable direct encoding remains mandatory. |
+| NonReturningCallEvidenceProvider target recursion and reachable block worklist | Gap. Share BL shape and exact import proof, including uniqueness before contract filtering. Preserve depth, count, cycle, STT_FUNC/FDE extent, return and reachable successor checks. |
+| Slice 4 external B, recursive tail edge, local B and RET | Covered by separate tail owner and target proof or local block checks. A tail transfer alone cannot prove a caller terminal. |
+| Jump-table unsigned guards, out-of-range continuation, unexpected entry and CanReachOnlyAfterRechecking | Separate proof. Audit local BL targets and missing continuations alongside direct/conditional entry into CMP, conditional, intervening instructions and load. No exemption for unknown calls. |
+| Jump-table graph, base dominance, reachability, call/clobber, fresh guard and X30 walks | Covered by conservative unresolved edges, local call target plus continuation, call invalidation, function entry and dispatch target seeds. Keep indirect BR, alternate table targets, out-of-range re-entry and unknown exits fail-closed. |
+| BLR successor/predecessor graph, merged ownership, TLSLD/TLSDESC, static pointers, dynamic imports and callbacks | Separate returning-call proofs. Audit local BL entry bypassing producer state. No terminal BLR authority. |
+| HostContextClosedEntryInventory and HostContextLinkRegisterRouteInventory | Out of scope for relaxation. Preserve direct branches/calls, fallthrough, entry aliases, lifecycle, pointer/relocation routes and LR return tracking. No global scan or child.general-ownership closure. |
+| Independent GenericRehydrationEngine publication, both profiles and provider path | Gap. Start from selected source extents even if retained claims disappear. Re-decode terminal BL, re-prove owner and compare retained semantics before publication. |
+
+Ordered checkpoints are inventory with five locked failures, test-first proof and publication checks with isolated negative controls, then locked replay, full checks and documentation. Keep each later blocker explicit. Only behavior evidence can promote candidates.
