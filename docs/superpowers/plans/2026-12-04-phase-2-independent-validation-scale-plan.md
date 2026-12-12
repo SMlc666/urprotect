@@ -1102,3 +1102,97 @@ At `6dc68f7`, address H1, H2, M1, M2, then M3. Reproduce each independently befo
 | PLT and version owners | TLS resolver discovery and terminal imports share canonical stub recognition. H2 must separate the approved write from the executable stub, including both aligned halves. M1 must check normalized need and definition indices, raw aliases and the auxiliary ELF hash. |
 | Artifact and native publication | The zero-based encoder and logical map are distinct producers. ProtectionPlan and ProtectedImageCommandWorkflow publish the artifact. FunctionProtectionWorkflow publishes final bytes after ExecuteFinal. RehydrationCommandWorkflow handles native publication and failure records. Independently check source owners, retained projection, fixup presence, template, physical map, FDE edits, materialized native layout and placed BL before downstream pointer, provider and profile checks. |
 | CFI and behavior | M2 must contain ordinary, coincident and exact-end transitions before selecting compact width or consuming decoded padding. Preserve record length and effect boundaries. M3 must separate the five local replays from the hosted behavior oracle and retain historical run attribution. |
+
+#### PR #62 round 5 — loader-effective relocation writers and `DT_RELACOUNT`
+
+**Scope:** Close the remaining high ownership-proof finding at `0b96ee0` on
+`feat/bl-no-fallthrough`. Keep the public APIs and snapshot formats unchanged.
+The shared gate is `TlsStructuralAdapter.HasExclusiveRelocationOwnership`,
+used for terminal PLT imports, `__tls_get_addr` PLT calls, and TLSDESC
+descriptor ownership.
+
+**Loader-effective writer inventory (complete for this proof):**
+
+1. `DT_RELA` / `DT_RELASZ` / `DT_RELAENT` selects the ordinary bounded RELA
+   table. The parser/guard require a unique complete mapped tuple and reconcile
+   its declared row count with parsed rows.
+2. `DT_RELACOUNT` independently selects a prefix of that `DT_RELA` table for
+   glibc's relative-relocation handler. The prefix handler writes a 64-bit word
+   at every row's `r_offset` without first requiring `R_AARCH64_RELATIVE`;
+   therefore even an `R_AARCH64_NONE` row can write. The current proof does not
+   account for this tag. Validate that it is unique, no larger than the bounded
+   `DT_RELA` row count, and that every selected row is `R_AARCH64_RELATIVE`;
+   otherwise reject the ownership proof. This preserves valid relative-prefix
+   inputs such as the existing locked terminal-import fixture.
+3. `DT_JMPREL` / `DT_PLTRELSZ` / `DT_PLTREL` selects the separate PLT table.
+   The supported tuple is bounded RELA; its rows are still scanned by type.
+4. `DT_RELR` / `DT_RELRSZ` / `DT_RELRENT` selects compact relative writes.
+   The proof validates unique complete metadata, derives slots from exact mapped
+   table bytes, and checks every expanded 64-bit target. Android RELR tags are
+   rejected by the ownership proof.
+5. Android packed `DT_ANDROID_REL` / `DT_ANDROID_RELA` tables are parsed as
+   metadata but rejected by the proof because their encoded writer set is not
+   modeled.
+6. RELA row handlers write according to relocation kind: `RELATIVE`,
+   `GLOB_DAT`, `JUMP_SLOT`, and `IRELATIVE` write 8 bytes; `TLSDESC` owns a
+   16-byte descriptor; `COPY` uses the referenced dynamic symbol's `st_size`;
+   known instruction relocations use their modeled 4-byte/8-byte width; unknown
+   or zero-width rows fail closed. `NONE` is skipped as a no-write row only
+   after the unmodeled `DT_RELACOUNT` prefix is excluded.
+
+The glibc behavior is described in [`do-rel.h`](https://codebrowser.dev/glibc/glibc/elf/do-rel.h.html),
+the [dynamic relocation table setup](https://codebrowser.dev/glibc/glibc/elf/dynamic-link.h.html),
+and the [AArch64 relative handler](https://codebrowser.dev/glibc/glibc/sysdeps/aarch64/dl-machine.h.html).
+
+**Implementation and acceptance:**
+
+- [x] Add isolated NONE-prefix, duplicate-count, and overlarge-count cases.
+      The malformed sources must parse successfully, then fail the owner proof,
+      protection planning, and rehydration without a Native Image. Exercise all
+      three shared-proof entry paths: terminal imports, dynamic TLS PLT calls,
+      and TLSDESC descriptors; retain a valid relative-prefix positive control.
+- [x] Run the three focused ownership workflow methods and confirm their new
+      cases fail for the missing ownership rejection before changing production
+      code.
+- [x] Validate `DT_RELACOUNT` at the shared dynamic-table proof boundary.
+      Reject duplicate tags, values exceeding the bounded RELA row count, and
+      any counted row whose type is not `R_AARCH64_RELATIVE`. Keep the parser's
+      bounded table read and normal valid-prefix behavior intact.
+- [x] Rerun the three focused ownership methods and Release builds. Direct
+      invocation passed all 93 cases across the three methods; test-project and
+      CLI Release builds completed with zero warnings or errors. The filtered
+      VSTest attempts could not connect to testhost within 90 seconds, so no
+      conventional VSTest suite pass is claimed.
+- [x] Replay the five locked rows locally (`gawk`, `graphviz`, `irssi`, `tig`,
+      `lua`) and bind each run to its policy-locked archive/member digests.
+- [x] Record actual local outcomes separately from the existing hosted behavior
+      record. This round does not promote or revise row support claims.
+
+**Round 5 local verification (2026-12-12):** Release CLI `protect` and
+`protect-image` runs used the locked Debian archives and selected members; all
+five archive and member SHA-256 values matched `fixtures/real-samples/protection-policy.json`.
+The four emitted Protected Images were separately rehydrated with the role's
+source/request/producer bindings and the Release Core build digest. Candidate
+and Native Image hashes for gawk, irssi, tig and lua match their preceding local
+records. Graphviz stays a local rejection at `IndirectTargetUnresolved` for
+`Agdirected`, `GvExitOnUsage`, and `MemTest`; no candidate or Protected Image
+was published, so rehydration was not run for that row.
+
+| Locked row | `protect` | Protected Image | Separate rehydration Native Image |
+|---|---|---|---|
+| gawk `dynsym:316` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` | passed; `d0ae8cb926ace5608e1573cd5f2ec2c7824540f4f69f60f2ec75b6d5eed37bc8` | passed; `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz `dynsym:46` | rejected; `IndirectTargetUnresolved` for the three object imports | failed; no artifact | not run; no artifact |
+| irssi `dynsym:483` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` | passed; `490251bdd8d82df59c4ee82c593188f73f1ee5bb562bb8410d7b1e852642ea95` | passed; `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig `dynsym:197` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `9be3a3a540ff9d7b9db019cf718fc9527f7cdb04305b02d3554af094f326bd89` | passed; `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua `dynsym:107` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `2e05f365fc0b5dde48ec66b093e3dbb58e6b21dca082d04949b029783b1ae235` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` |
+
+These are local managed observations on the current host. The AArch64 targets
+were not executed, and the hosted behavior record and support claims are
+unchanged.
+
+**Acceptance:** Ownership succeeds only when each loader-selected RELACOUNT
+prefix row is a modeled `R_AARCH64_RELATIVE` write; the NONE-prefix regression
+is observed red before the fix and green after it; malformed counts fail in all
+three planning and rehydration paths without publication; the valid relative
+prefix stays accepted; and the five locked local replays and focused checks are
+recorded with their actual status.

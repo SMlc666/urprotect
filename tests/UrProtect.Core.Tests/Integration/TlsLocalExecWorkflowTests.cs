@@ -679,6 +679,9 @@ public sealed class TlsLocalExecWorkflowTests
     [InlineData("relr-empty", false, true)]
     [InlineData("duplicate-dt-rela", false, false)]
     [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    [InlineData("relacount-none-prefix", false, true)]
+    [InlineData("duplicate-dt-relacount", false, true)]
+    [InlineData("overlarge-dt-relacount", false, true)]
     [Trait("Category", "TlsDesc")]
     public void TlsDescRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
         string mutation,
@@ -2554,6 +2557,9 @@ public sealed class TlsLocalExecWorkflowTests
     [InlineData("relr-empty", false, true)]
     [InlineData("duplicate-dt-rela", false, false)]
     [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    [InlineData("relacount-none-prefix", false, true)]
+    [InlineData("duplicate-dt-relacount", false, true)]
+    [InlineData("overlarge-dt-relacount", false, true)]
     [Trait("Category", "TlsLocalDynamic")]
     public void LocalDynamicResolverRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
         string mutation,
@@ -3497,6 +3503,31 @@ public sealed class TlsLocalExecWorkflowTests
                 WriteRelaEntry(relaTableOffset, 0x1640, ElfConstants.RArm64Relative);
                 AppendDynamicEntries((ElfConstants.DtRela, relaTableOffset));
                 return bytes;
+            case "relacount-none-prefix":
+                WriteRelaEntry(relaTableOffset, 0x1000, ElfConstants.RArm64None);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRela, relaTableOffset),
+                    (ElfConstants.DtRelaSz, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaCount, 1));
+                return bytes;
+            case "duplicate-dt-relacount":
+                WriteRelaEntry(relaTableOffset, 0x1040, ElfConstants.RArm64Relative);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRela, relaTableOffset),
+                    (ElfConstants.DtRelaSz, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaCount, 1),
+                    (ElfConstants.DtRelaCount, 1));
+                return bytes;
+            case "overlarge-dt-relacount":
+                WriteRelaEntry(relaTableOffset, 0x1040, ElfConstants.RArm64Relative);
+                AppendDynamicEntries(
+                    (ElfConstants.DtRela, relaTableOffset),
+                    (ElfConstants.DtRelaSz, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaEnt, ElfConstants.RelaEntrySize64),
+                    (ElfConstants.DtRelaCount, 2));
+                return bytes;
             default:
                 throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
         }
@@ -3769,6 +3800,18 @@ public sealed class TlsLocalExecWorkflowTests
                 BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(expandedRelaOffset + ElfConstants.RelaEntrySize64 + 16), 0);
                 AppendDynamicEntries((ElfConstants.DtRela, (ulong)expandedRelaOffset + ElfConstants.RelaEntrySize64));
                 return bytes;
+            case "relacount-none-prefix":
+                AddRelacountNonePrefix();
+                AppendDynamicEntries((ElfConstants.DtRelaCount, 2));
+                return bytes;
+            case "duplicate-dt-relacount":
+                AppendDynamicEntries(
+                    (ElfConstants.DtRelaCount, 1),
+                    (ElfConstants.DtRelaCount, 1));
+                return bytes;
+            case "overlarge-dt-relacount":
+                AppendDynamicEntries((ElfConstants.DtRelaCount, 2));
+                return bytes;
             case "partial-dt-rela-with-jmprel":
                 AppendDynamicEntriesWithoutTag(ElfConstants.DtRelaSz);
                 return bytes;
@@ -3778,6 +3821,30 @@ public sealed class TlsLocalExecWorkflowTests
 
         void WriteRelrWord(int offset, ulong value) =>
             BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), value);
+
+        void AddRelacountNonePrefix()
+        {
+            WriteRelaEntry(expandedRelaOffset, 0x1040, ElfConstants.RArm64Relative);
+            var noneRowOffset = expandedRelaOffset + ElfConstants.RelaEntrySize64;
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(noneRowOffset), 0x2A8);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(noneRowOffset + 8), ElfConstants.RArm64None);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(noneRowOffset + 16), 0);
+            bytes.AsSpan(0x300, ElfConstants.RelaEntrySize64)
+                .CopyTo(bytes.AsSpan(expandedRelaOffset + (2 * ElfConstants.RelaEntrySize64)));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicTableOffset + (5 * ElfConstants.DynamicEntrySize64) + 8),
+                expandedRelaOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                bytes.AsSpan(dynamicTableOffset + (6 * ElfConstants.DynamicEntrySize64) + 8),
+                3 * ElfConstants.RelaEntrySize64);
+        }
+
+        void WriteRelaEntry(int offset, ulong targetOffset, ulong info)
+        {
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset), targetOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(offset + 8), info);
+            BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(offset + 16), 0);
+        }
 
         void AppendDynamicEntries(params (ulong Tag, ulong Value)[] added)
         {

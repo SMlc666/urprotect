@@ -495,6 +495,55 @@ internal static class ElfParserUtilities
             }
         }
 
+        ulong? relaRelativeCount = null;
+        for (var index = 0; index < file.DynamicEntries.Count; index++)
+        {
+            var entry = file.DynamicEntries[index];
+            if (entry.Tag != ElfConstants.DtRelaCount)
+            {
+                continue;
+            }
+
+            if (relaRelativeCount.HasValue)
+            {
+                return false;
+            }
+
+            relaRelativeCount = entry.Value;
+        }
+
+        if (relaRelativeCount is { } relativeCount)
+        {
+            if (relativeCount > expectedNonPlt || relativeCount > actualNonPlt)
+            {
+                return false;
+            }
+
+            // glibc dispatches this prefix to its relative handler without
+            // consulting r_info. The ownership scan may treat those rows as
+            // ordinary RELATIVE writers only after proving each type.
+            ulong prefixIndex = 0;
+            foreach (var relocation in file.RelaRelocations)
+            {
+                if (relocation.IsPlt || prefixIndex >= relativeCount)
+                {
+                    continue;
+                }
+
+                if (relocation.Type != ElfConstants.RArm64Relative)
+                {
+                    return false;
+                }
+
+                prefixIndex++;
+            }
+
+            if (prefixIndex != relativeCount)
+            {
+                return false;
+            }
+        }
+
         return actualNonPlt == expectedNonPlt && actualPlt == expectedPlt;
 
         bool IsMappedTable(DynamicRelocationTableValues table) =>

@@ -619,6 +619,9 @@ public sealed class CliApplicationTests
     [InlineData("relr-empty", false, true)]
     [InlineData("duplicate-dt-rela", false, false)]
     [InlineData("partial-dt-rela-with-jmprel", false, false)]
+    [InlineData("relacount-none-prefix", false, true)]
+    [InlineData("duplicate-dt-relacount", false, true)]
+    [InlineData("overlarge-dt-relacount", false, true)]
     public void TerminalImportRejectsDuplicateAndPartialRelrAndAndroidRelrMetadata(
         string mutation,
         bool accepted,
@@ -931,6 +934,17 @@ public sealed class CliApplicationTests
             case "partial-dt-rela-with-jmprel":
                 Write64(dynamicStart + (17 * 16), ElfConstants.DtRelCount);
                 Write64(dynamicStart + (17 * 16) + 8, 0);
+                return bytes;
+            case "relacount-none-prefix":
+                Write64(0x428, 0x1ffd0);
+                Write64(0x430, ElfConstants.RArm64None);
+                Write64(0x438, 0);
+                return bytes;
+            case "duplicate-dt-relacount":
+                AppendEntries((ElfConstants.DtRelaCount, 3));
+                return bytes;
+            case "overlarge-dt-relacount":
+                Write64(dynamicStart + (24 * 16) + 8, 8);
                 return bytes;
             default:
                 throw new ArgumentOutOfRangeException(nameof(mutation), mutation, null);
