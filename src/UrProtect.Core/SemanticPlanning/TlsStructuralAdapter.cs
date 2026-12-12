@@ -564,6 +564,30 @@ public static class TlsStructuralAdapter
     }
 
     /// <summary>
+    /// Verifies one source relocation as the exclusive writer of its complete
+    /// loader-effective write range. Unlike the PLT/TLSDESC owner checks, this
+    /// accepts nonzero addends for relocations such as <c>R_AARCH64_RELATIVE</c>.
+    /// </summary>
+    internal static bool HasExclusiveRelocationWriteRange(
+        ElfFile file,
+        RelaRelocation approved,
+        ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (writeSize == 0)
+        {
+            return false;
+        }
+
+        return HasExclusiveRelocationOwnership(
+            file,
+            approved,
+            new ProtectedAddressRange(approved.Offset, writeSize),
+            Array.Empty<ProtectedAddressRange>(),
+            requireZeroAddend: false);
+    }
+
+    /// <summary>
     /// Verifies that the approved zero-addend <c>R_AARCH64_TLSDESC</c> 16-byte
     /// descriptor, the 24-byte resolver PLT stub, <c>DT_TLSDESC_GOT</c>, and
     /// <c>DT_PLTGOT</c> are pairwise disjoint, free of RELR/Android packed
@@ -599,9 +623,10 @@ public static class TlsStructuralAdapter
         ElfFile file,
         RelaRelocation approved,
         ProtectedAddressRange approvedRange,
-        IReadOnlyList<ProtectedAddressRange> forbiddenRanges)
+        IReadOnlyList<ProtectedAddressRange> forbiddenRanges,
+        bool requireZeroAddend = true)
     {
-        if (approved.Addend != 0
+        if ((requireZeroAddend && approved.Addend != 0)
             || approvedRange.Size == 0
             || approvedRange.Start != approved.Offset
             || approvedRange.Size > ulong.MaxValue - approvedRange.Start)
@@ -644,6 +669,11 @@ public static class TlsStructuralAdapter
             }
 
             if (size == 0 || size > ulong.MaxValue - relocation.Offset)
+            {
+                return false;
+            }
+
+            if (relocation == approved && size != approvedRange.Size)
             {
                 return false;
             }

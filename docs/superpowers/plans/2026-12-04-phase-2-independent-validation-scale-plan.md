@@ -1229,10 +1229,14 @@ historical evidence, and support-promotion boundaries unchanged.
       failing / 24 skipped PR checks, 1216/1216 managed tests, and the PR-tier
       100-project/all-layers matrix result. The older 18-positive/16-rejection
       behavior result remains attributed to run `#48914386014` at `6dc68f7`.
-- [ ] Route `SemanticGlobDatObjectImportOwnerContract` and
+- [x] Route `SemanticGlobDatObjectImportOwnerContract` and
       `SemanticRelativeRelocationOwnerContract` through the same bounded,
       width-aware loader-writer ownership check used by TLS/PLT contracts.
       Regressions cover a writer beginning before an approved 8-byte slot.
+      Both tests failed before the change and pass afterward; relative-owner
+      positive controls passed 2/2, versioned object-import workflow and
+      revalidation controls passed, and the eight-row version-ownership matrix
+      passed.
 - [ ] Run the focused parser, PLT/TLSDESC, object-import, and relative-owner
       suites; then replay all five locked rows (`gawk`, `graphviz`, `irssi`,
       `tig`, `lua`) against the policy-locked archive/member digests and record

@@ -457,6 +457,81 @@ public sealed class DynamicImportOwnerWorkflowTests
         }
     }
 
+    [Fact]
+    [Trait("Category", "Protection")]
+    public void ObjectImportOwnerRejectsSpanningCopyWriterBeforeItsSlot()
+    {
+        var source = CreateVersionedObjectImportSource();
+        var baseline = ElfParser.Parse(source);
+        Assert.True(baseline.IsSuccess, string.Join(Environment.NewLine, baseline.Diagnostics));
+        var file = baseline.File!;
+        var relocation = Assert.Single(file.RelaRelocations, candidate =>
+            candidate.Type == ElfConstants.RArm64GlobDat);
+        var relaAddress = Assert.Single(file.DynamicEntries, entry => entry.Tag == ElfConstants.DtRela).Value;
+        var relaSize = Assert.Single(file.DynamicEntries, entry => entry.Tag == ElfConstants.DtRelaSz).Value;
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(relaAddress),
+            relaSize,
+            out var relaFileOffset));
+        var addedRelaFileOffset = checked((int)(relaFileOffset.Value + relaSize));
+        var newRelaSize = relaSize + ElfConstants.RelaEntrySize64;
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(addedRelaFileOffset), relocation.Offset - 4);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(addedRelaFileOffset + sizeof(ulong)),
+            ((ulong)relocation.SymbolIndex << 32) | ElfConstants.RArm64Copy);
+        BinaryPrimitives.WriteInt64LittleEndian(source.AsSpan(addedRelaFileOffset + (2 * sizeof(ulong))), 0);
+        WriteDynamicTagValue(source, file, ElfConstants.DtRelaSz, newRelaSize);
+
+        var relaSection = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)), row =>
+            row.section.Type == ElfConstants.ShtRela && row.section.Address == relaAddress);
+        var relaSectionOffset = checked((int)(file.Header.SectionHeaderOffset
+            + ((ulong)relaSection.index * file.Header.SectionHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(relaSectionOffset + 32), newRelaSize);
+
+        var firstLoad = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtLoad
+            && row.header.Offset == 0
+            && row.header.VirtualAddress == 0);
+        var firstLoadOffset = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)firstLoad.index * file.Header.ProgramHeaderEntrySize)));
+        var extendedLoadSize = relaAddress + newRelaSize;
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(firstLoadOffset + ElfProgramHeaderOffsets.FileSize),
+            extendedLoadSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(firstLoadOffset + ElfProgramHeaderOffsets.MemorySize),
+            extendedLoadSize);
+
+        var symbolTableAddress = Assert.Single(file.DynamicEntries, entry => entry.Tag == ElfConstants.DtSymTab).Value;
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(symbolTableAddress
+                + ((ulong)relocation.SymbolIndex * ElfConstants.SymbolEntrySize64)),
+            ElfConstants.SymbolEntrySize64,
+            out var symbolFileOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)symbolFileOffset.Value + 16)),
+            16);
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var mutatedFile = parsed.File!;
+        var selected = Assert.Single(mutatedFile.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var analysis = FixtureClosedEntryInventoryEvidenceProvider.CreateAnalyzer(mutatedFile)
+            .Analyze(mutatedFile, selected);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        var owner = Assert.Single(mutatedFile.RelaRelocations, candidate =>
+            candidate.Type == ElfConstants.RArm64GlobDat);
+        var reference = Assert.Single(analysis.AddressReferences, candidate => candidate.RelocationOwner == owner);
+
+        Assert.False(SemanticGlobDatObjectImportOwnerContract.TryCreateSourceOwner(
+            mutatedFile,
+            reference,
+            owner,
+            out _,
+            out _));
+    }
+
     [Theory]
     [InlineData("ordinary", true)]
     [InlineData("unrelated-definition", true)]
@@ -1147,6 +1222,17 @@ public sealed class DynamicImportOwnerWorkflowTests
         var entryOffset = checked(dynamicOffset + (index * ElfConstants.DynamicEntrySize64));
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), tag);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset + sizeof(ulong)), value);
+    }
+
+    private static void WriteDynamicTagValue(byte[] bytes, ElfFile file, ulong tag, ulong value)
+    {
+        var dynamicHeader = Assert.Single(file.ProgramHeaders, header => header.Type == ElfConstants.PtDynamic);
+        var dynamicIndex = file.DynamicEntries.ToList().FindIndex(entry => entry.Tag == tag);
+        Assert.True(dynamicIndex >= 0);
+        var entryOffset = checked((int)dynamicHeader.Offset
+            + (dynamicIndex * ElfConstants.DynamicEntrySize64)
+            + sizeof(ulong));
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(entryOffset), value);
     }
 
     private static uint ElfVersionHash(string value)
