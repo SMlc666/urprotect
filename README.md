@@ -894,25 +894,36 @@ The proof requires a versioned libc symbol, exclusive relocation slot and
 exact PLT instructions. Rehydration checks the source call, retained map and
 fixup, and final branch target. No selector or function extent changed.
 
-Director-verified
+The latest hosted PR-tier CI record is director-verified
+[#48981502183](https://github.com/SMlc666/urprotect/actions/runs/48981502183):
+PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
+`816e2bdccc2279421026656c22cf99ec9ef52089`, completed with `success`.
+`gh pr checks 62` reported 18 successful, 0 failing, and 24 skipped checks;
+`managed-tests` passed 1216/1216, and `real-sample-matrix` reported
+`PASS real-sample evidence gate: tier=pr; checked 100 projects and all layers`.
+This hosted head includes `H-R4` (`0b96ee0`) and the `DT_RELACOUNT` fix
+(`816e2bd`), along with the earlier PR #62 review fixes (`H1`, `H2`, `M1`,
+`M2`, `H-S1`, `M-S1`, and `H-S2`). It predates the round 6 local changes in
+this branch, so it does not verify them.
+
+The row-level **18 validated positives / 16 rejections** outcome remains
+attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
-at `6dc68f7` (green CI and CLEAN PR status) is the current hosted PR-tier
-record: **18 validated positives / 16 rejections** across the 34 selected rows,
-adding **gawk, irssi, tig, and perl** with none of the prior 14 positives lost.
-**Lua** passed candidate, protected-image, and rehydration, and recorded
-`BehaviorValidationFailed` at `baseline-target-behavior` (equal stdout/stderr
-streams and both exit statuses 1, so no stream mismatch is claimed).
-**Graphviz** recorded `CandidateUnavailable` with hosted `producerOutcome`
-`Unknown` / `ProducerOutcomeUnavailable`; its three unversioned
-`R_AARCH64_GLOB_DAT` `IndirectTargetUnresolved` diagnostics remain local CLI
-observations. The historical **14 validated positives / 20 rejections** record
-remains at
+at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
+perl** with none of the prior 14 positives lost. **Lua** passed candidate,
+protected-image, and rehydration, and
+recorded `BehaviorValidationFailed` at `baseline-target-behavior` (equal
+stdout/stderr streams and both exit statuses 1, so no stream mismatch is
+claimed). **Graphviz** recorded `CandidateUnavailable` with hosted
+`producerOutcome` `Unknown` / `ProducerOutcomeUnavailable`; its three
+unversioned `R_AARCH64_GLOB_DAT` `IndirectTargetUnresolved` diagnostics remain
+local CLI observations. The historical **14 validated positives / 20
+rejections** record remains at
 [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
 (`986bec0`) and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-(`a424d30`). Nightly, release, and support promotion remain open, and the
-PR #62 post-`6dc68f7` review fixes (`H1`, `H2`, `M1`, `M2`, `H-S1`, `M-S1`,
-and `H-S2`) verified locally await a fresh hosted run.
+(`a424d30`). Nightly, release, and support promotion remain open; no support
+classification is promoted by these PR-tier records.
 
 ## CI Cache Policy
 

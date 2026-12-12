@@ -1220,12 +1220,15 @@ historical evidence, and support-promotion boundaries unchanged.
       writer cases were red before the change; afterward the focused PLT and
       TLSDESC matrices passed 3/3, 18/18, and 27/27. Local-dynamic resolver
       writer/stub and existing TLS owner controls passed 19/19.
-- [ ] Update `README.md` and `fixtures/real-samples/README.md` with the hosted
+- [x] Update `README.md` and `fixtures/real-samples/README.md` with the hosted
       PR-tier record attributed to run `#48981502183`, full head SHA
       `816e2bdccc2279421026656c22cf99ec9ef52089`, PR #62, and branch
       `feat/bl-no-fallthrough`; preserve the `6dc68f7`, `986bec0`, and
       `a424d30` historical records and keep hosted observations separate from
-      local replays and support claims.
+      local replays and support claims. Recorded success, 18 successful / 0
+      failing / 24 skipped PR checks, 1216/1216 managed tests, and the PR-tier
+      100-project/all-layers matrix result. The older 18-positive/16-rejection
+      behavior result remains attributed to run `#48914386014` at `6dc68f7`.
 - [ ] Route `SemanticGlobDatObjectImportOwnerContract` and
       `SemanticRelativeRelocationOwnerContract` through the same bounded,
       width-aware loader-writer ownership check used by TLS/PLT contracts.
