@@ -432,6 +432,20 @@ public static class TlsStructuralAdapter
 
             var word = BinaryPrimitives.ReadUInt32LittleEndian(
                 file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            // Require the canonical ADRP/LDR/ADD/BR forms. In particular,
+            // rounding an ADR target down to a page can hide a different base.
+            var canonical = index switch
+            {
+                0 => (word & 0x9f00001fu) == 0x90000010u,
+                1 => (word & 0xffc003ffu) == 0xf9400211u,
+                2 => (word & 0xffc003ffu) == 0x91000210u,
+                _ => word == 0xd61f0220u,
+            };
+            if (!canonical)
+            {
+                return false;
+            }
+
             instructions[index] = adapter.Decode(word, address);
             if (!instructions[index].IsSuccess)
             {

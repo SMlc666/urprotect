@@ -613,7 +613,7 @@ internal static class HostContextClosedEntryInventory
                 or ElfConstants.ShtAndroidRelr);
     }
 
-    private static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
+    internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
     {
         slots = Array.Empty<ulong>();
         if (file.RelrWords.Count == 0)

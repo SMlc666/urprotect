@@ -342,8 +342,7 @@ internal sealed class NonReturningCallEvidenceProvider
             .ToArray();
         // Count competing writers even when their symbol or addend is not approved.
         if (owners.Length != 1
-            || file.RelaRelocations.Count(relocation =>
-                relocation.Offset == owners[0].Relocation.Offset) != 1)
+            || !HasExclusiveImportBinding(targetAddress, owners[0].Relocation.Offset))
         {
             return false;
         }
@@ -351,6 +350,48 @@ internal sealed class NonReturningCallEvidenceProvider
         var owner = owners[0];
         evidence = $"exact R_AARCH64_JUMP_SLOT PLT ownership for {owner.Name}@{owner.Version} from {owner.Provider} at 0x{targetAddress:X}";
         return true;
+    }
+
+    private bool HasExclusiveImportBinding(ulong stub, ulong slot)
+    {
+        if (slot % sizeof(ulong) != 0 || file.AndroidPackedRelocations.Count != 0
+            || !HostContextClosedEntryInventory.TryGetRelrRelocationSlots(file, out var relativeSlots)
+            || relativeSlots.Any(address => OverlapsBinding(address, sizeof(ulong))))
+        {
+            return false;
+        }
+
+        var writers = 0;
+        foreach (var relocation in file.RelaRelocations)
+        {
+            var size = relocation.Type switch
+            {
+                ElfConstants.RArm64TlsDesc => 2UL * sizeof(ulong),
+                ElfConstants.RArm64Copy when relocation.SymbolIndex < file.DynamicSymbols.Count =>
+                    file.DynamicSymbols[(int)relocation.SymbolIndex].Size,
+                _ => SemanticFixup.GetRelocationWriteSize(relocation.Kind),
+            };
+            if (relocation.Kind == Aarch64RelocationKind.None)
+            {
+                continue;
+            }
+
+            if (size == 0 || size > ulong.MaxValue - relocation.Offset)
+            {
+                return false;
+            }
+
+            if (OverlapsBinding(relocation.Offset, size) && ++writers > 1)
+            {
+                return false;
+            }
+        }
+
+        return writers == 1;
+
+        bool OverlapsBinding(ulong address, ulong size) =>
+            (address < slot ? slot - address < size : address - slot < sizeof(ulong))
+            || (address < stub ? stub - address < size : address - stub < 4 * sizeof(uint));
     }
 
     private bool TryGetApprovedImport(

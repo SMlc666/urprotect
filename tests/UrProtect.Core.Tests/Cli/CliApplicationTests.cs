@@ -461,6 +461,8 @@ public sealed class CliApplicationTests
     [InlineData("addend", false)]
     [InlineData("competing-slot", false)]
     [InlineData("stub", false)]
+    [InlineData("adr", false)]
+    [InlineData("overlap", false)]
     public void TerminalStackFailureRequiresExactImport(string mutation, bool accepted)
     {
         var input = StackFailureFixture();
@@ -474,6 +476,13 @@ public sealed class CliApplicationTests
                 BinaryPrimitives.WriteUInt64LittleEndian(input.AsSpan(0x500), 0x1ffd0);
                 break;
             case "stub": input[0x5ac] ^= 0x20; break;
+            case "adr":
+                // ADR X16, 0x1f004 has the expected page but the wrong base.
+                BinaryPrimitives.WriteUInt32LittleEndian(input.AsSpan(0x5a0), 0x100f5330);
+                break;
+            case "overlap":
+                BinaryPrimitives.WriteUInt64LittleEndian(input.AsSpan(0x500), 0x1ffcc);
+                break;
         }
 
         var parsed = ElfParser.Parse(input);
