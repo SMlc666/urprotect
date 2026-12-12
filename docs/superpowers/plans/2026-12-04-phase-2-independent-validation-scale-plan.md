@@ -860,7 +860,7 @@ The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.j
 
 ## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
 
-**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation is run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0`; it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
+**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation at that checkpoint was run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0` (later superseded by Slice 9 run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7`); it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
 
 The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
 
@@ -943,10 +943,12 @@ LDXP, and LDAXP destinations plus LDP/scalar writeback aliases. Four of the
 seven review regression cases were red before the fix; RMW pair forms and the
 scalar writeback load were already fail-closed.
 
-The current hosted PR-tier record is run
+The Slice 8 hosted PR-tier record at that checkpoint was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-green and PR-clean at code/evidence head `986bec0`. It records 14 validated
-positives / 20 rejections across 34 selected rows and confirms re-review 9
+green and PR-clean at code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`). It recorded 14 validated
+positives / 20 rejections across 34 selected rows and confirmed re-review 9
 code fix `de2561b`. The six Slice 8 rows remain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` with no candidate:
 aria2 dynsym:27 at 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at
@@ -993,10 +995,12 @@ post-call load recover a stack spill and reach an external return; it now
 rejects. The other three regressions were also red before their corresponding
 restore/writeback fixes.
 
-The current hosted PR-tier record is run
+The Slice 8 hosted PR-tier record at that checkpoint was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-green and PR-clean at code/evidence head `986bec0`. It records 14 validated
-positives / 20 rejections across 34 selected rows; all six Slice 8 rows remain
+green and PR-clean at code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`). It recorded 14 validated
+positives / 20 rejections across 34 selected rows; all six Slice 8 rows remained
 `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local
 outcomes, with no candidate.
 The original 14/20 baseline remains attributed to run
@@ -1035,7 +1039,7 @@ Hosted run [#48735300773](https://github.com/SMlc666/urprotect/actions/runs/4873
 
 The applicability scan had treated every decoded BLR as a possible HostContext callback. It now excludes only a BLR accepted by the same complete `IsValidatedTlsDescCall` source/snapshot check already used by the common publication gate. That validator binds the unique TLSDESC relocation and descriptor owner, validates the ordered static relocation markers, re-decodes and re-projects source instructions, and compares them with the retained snapshot. A changed or ambiguous BLR still enters callback revalidation and receives no general BLR exemption. Regression `HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr` pins the exact valid fixture and a source-mutated BLR X2 case; it failed with the prior unconditional BLR rule and passes with the narrow predicate.
 
-Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` is the current confirmation; this documentation commit's CI verifies documentation and does not re-verify the matrix.
+Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` was the Slice 8 confirmation at that checkpoint (later superseded by Slice 9 run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7`); this documentation commit's CI verifies documentation and does not re-verify the matrix.
 
 ### Elimination slice 9 — terminal BL inventory before implementation (ced1f1e)
 
@@ -1075,17 +1079,17 @@ The pre-implementation inventory above records the original gaps. Their disposit
 - **Covered at independent publication.** Both profiles use the selected source regions to rediscover terminal calls. A fresh provider rederives the proof. The instruction projection, CALL26 fixup, function and instruction map, zero-based template and final placed call must agree. Re-encoded tamper cases replace the source owner with an updated digest, edit the template or original fixup encoding, remove the exact extent, or omit the instruction alone or with the fixup. No new snapshot format or whole-code scan is required.
 - **Additional bounded unwind work discovered on replay.** At gawk, tig and Lua's last word the four-byte block and instruction maps coincide. The CFI lookup accepts exactly those two matching ranges within the FDE and its output, leaving general ambiguous lookups unchanged. Irssi's advance from `0x20968` to `0x20a5c` grew from 244 to 296 bytes (61 to 74 code-alignment units). With no CFI effects, a compact advance may widen to `DW_CFA_advance_loc1` using one decoded trailing `DW_CFA_nop`. An interior NOP, zero operand or insufficient padding cannot fund a wider encoding. The record length stays fixed.
 
-| Project | Layer and local oracle | Result and expected next evidence |
+| Project | Layer and local oracle | Local replay and hosted status (`#48914386014` at `6dc68f7`) |
 |---|---|---|
-| gawk | Native image, BL `0x4d0314` → `0x4057e0`, slot `0x4c04d0` | Candidate, native behavior pending |
-| graphviz | Semantic plan, PLT slot `0x200b8` | No candidate. `IndirectTargetUnresolved` for GLOB_DAT objects `Agdirected` (130976), `GvExitOnUsage` (131016), `MemTest` (131024). Each lacks the required non-global DT_VERSYM and exact DT_VERNEED provider/version. This remains an open object-owner gap. |
-| irssi | Native image, BL `0x130914` → `0x1eda0`, slot `0x11ef98` | Candidate, native behavior pending |
-| tig | Native image, BL `0xd0334` → `0xc290`, slot `0xb22b8` | Candidate, native behavior pending |
-| lua | Native image, BL `0x60324` → `0x6ee0`, slot `0x50178` | Candidate, native behavior pending |
+| gawk | Native image, BL `0x4d0314` → `0x4057e0`, slot `0x4c04d0` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `050d21d0cf15995a99236ce151810997a53cf4af6420e3661bdd74d9414e93a8` |
+| graphviz | Semantic plan, PLT slot `0x200b8` | Hosted `CandidateUnavailable` / `status=rejected` with `producerOutcome` `Unknown` / `ProducerOutcomeUnavailable`. Locally `IndirectTargetUnresolved` for `GLOB_DAT` objects `Agdirected` (130976 / `0x1ffa0`), `GvExitOnUsage` (131016 / `0x1ffc8`), `MemTest` (131024 / `0x1ffd0`) because each lacks the required non-global `DT_VERSYM` and exact `DT_VERNEED` provider/version (local-only diagnostics; open object-owner gap). |
+| irssi | Native image, BL `0x130914` → `0x1eda0`, slot `0x11ef98` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `5f629302bcd389c51a1a183f863bf3242bd3d5b7a0b652df8b373b6114bcd868` |
+| tig | Native image, BL `0xd0334` → `0xc290`, slot `0xb22b8` | Hosted `validatedPassed=1` (`behavioral-oracle` passed, status `0`, equal streams); local post-fix native SHA-256 matches hosted `bd483c01de8a54a0d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` |
+| lua | Native image, BL `0x60324` → `0x6ee0`, slot `0x50178` | Hosted candidate/protected-image/rehydration passed (same native SHA-256 `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696`), `validatedFailed=1` with `BehaviorValidationFailed` at `baseline-target-behavior` (`behavioral-oracle.json` reports equal stdout/stderr streams and `baselineStatus=1`, `targetStatus=1`; a stream mismatch is unsupported) |
 
 Local verification used matching archive and member digests, Release `protect`, `protect-image` and a separate `rehydrate-image` invocation for each emitted artifact. The four native hashes and artifact hashes matched their records. Independent instruction decoding confirmed the targets above. GNU readelf confirmed the selected FDE lengths and ordered non-location unwind rules. Release solution build passed with zero warnings/errors. The xUnit assembly runner passed 1,026 tests with zero skips after the VSTest host connection timed out. Architecture self-test, PR registry and runtime closure checks passed.
 
-The native AArch64 GitHub Actions behavior oracle must still compare the locked baseline and candidate, including status and output streams, under `.artifacts/protected-image/pr/glibc/real-sample.<project>/` with `stage.json`, `rehydration.json` and `behavioral-oracle.json`. This x86_64 replay promotes no row and proves no fundamental impossibility. Hosted PR evidence remains **14 validated positives / 20 rejections** from [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at `986bec0`. The baseline is [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`. Nightly and release remain open.
+The current hosted PR-tier evidence of record is director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014) at `6dc68f7` (green CI and CLEAN PR status). Summing `validatedPassed` across the 100 function reports gives **18 validated positives / 16 rejections** among the 34 selected rows: **gawk, irssi, tig, and perl** are added as validated positives (`perl` passed `behavioral-oracle` with status `0` and equal streams), with none of the prior 14 positives lost. Keep **14 validated positives / 20 rejections** as historical at [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) (`986bec0`) and the original baseline at [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) (`a424d30`). Nightly, release, and automatic support promotion remain open, and the post-`6dc68f7` PR #62 round-1 fixes (`H1`, `H2`, `M1`, `M2`) verified locally await a fresh hosted CI run.
 
 #### PR #62 formal review follow-up — inventory and acceptance
 

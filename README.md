@@ -782,10 +782,12 @@ run. Nightly and release remain open.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier evidence of record is run
+Historical Slice 8 PR-tier evidence of record was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-bound to code/evidence head `986bec0`. Its green, PR-clean artifact records
-**14 validated positives / 20 rejections among 34 selected rows**. All six
+bound to code/evidence head `986bec0` (superseded by run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`, recorded under Slice 9 below). Its green, PR-clean artifact
+recorded **14 validated positives / 20 rejections among 34 selected rows**. All six
 Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
 no candidate, matching local outcomes: `aria2` `dynsym:27` at 4,740; `cpio`
 `dynsym:141` at 92,644; `gnu-tar` `dynsym:240` at 262,292; `git`
@@ -847,8 +849,9 @@ Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
 All six locked Release CLI rows still reject before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
 offsets. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
-run #48896046842 is the current hosted record through code/evidence head
-`986bec0` and confirms re-review 9 code fix `de2561b`.
+run #48896046842 was the Slice 8 hosted record through code/evidence head
+`986bec0` (confirming re-review 9 code fix `de2561b`), now superseded by run
+#48914386014 at `6dc68f7`.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
@@ -891,12 +894,25 @@ The proof requires a versioned libc symbol, exclusive relocation slot and
 exact PLT instructions. Rehydration checks the source call, retained map and
 fixup, and final branch target. No selector or function extent changed.
 
-Native behavior validation remains open. The current hosted PR result is
-**14 validated positives / 20 rejections** from
+Director-verified
+[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7` (green CI and CLEAN PR status) is the current hosted PR-tier
+record: **18 validated positives / 16 rejections** across the 34 selected rows,
+adding **gawk, irssi, tig, and perl** with none of the prior 14 positives lost.
+**Lua** passed candidate, protected-image, and rehydration, and recorded
+`BehaviorValidationFailed` at `baseline-target-behavior` (equal stdout/stderr
+streams and both exit statuses 1, so no stream mismatch is claimed).
+**Graphviz** recorded `CandidateUnavailable` with hosted `producerOutcome`
+`Unknown` / `ProducerOutcomeUnavailable`; its three unversioned
+`R_AARCH64_GLOB_DAT` `IndirectTargetUnresolved` diagnostics remain local CLI
+observations. The historical **14 validated positives / 20 rejections** record
+remains at
 [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
-at `986bec0`. The baseline is
+(`986bec0`) and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-at `a424d30`. Neither run covers Slice 9.
+(`a424d30`). Nightly, release, and support promotion remain open, and the
+PR #62 round-1 fixes (`H1`, `H2`, `M1`, `M2`) verified locally after `6dc68f7`
+await a fresh hosted run.
 
 ## CI Cache Policy
 

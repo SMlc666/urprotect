@@ -678,9 +678,11 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier evidence of record is run
+The historical Slice 8 hosted PR-tier evidence of record was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-bound to code/evidence head `986bec0`. Its green, PR-clean artifact records
+bound to code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`, recorded below). Its green, PR-clean artifact recorded
 **14 validated positives / 20 rejections across all 34 selected rows**. All
 six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`,
 with no candidate and matching the local outcomes; locked local CLI results
@@ -781,9 +783,9 @@ Release CLI rows exit 4 without a candidate and retain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the offsets in the
 table; the diagnostic says symbol/FDE and relocation evidence do not
 establish the source-digest-bound closed-entry inventory. These x86_64 replays
-do not execute AArch64 target behavior. Run #48896046842 is the current hosted
-record for code/evidence head `986bec0` and confirms re-review 9 code fix
-`de2561b`.
+do not execute AArch64 target behavior. Run #48896046842 was the Slice 8 hosted
+record for code/evidence head `986bec0` and confirmed re-review 9 code fix
+`de2561b`; it is superseded by run #48914386014 at `6dc68f7`.
 No Slice 8 row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
@@ -894,11 +896,28 @@ and exact dynamic symbol indices. Each final BL reaches a PLT stub owned by
 Graphviz's `dot_builtins` imports `Agdirected` at `0x1ffa0`, `GvExitOnUsage`
 at `0x1ffc8` and `MemTest` at `0x1ffd0` through `R_AARCH64_GLOB_DAT`.
 Each lacks the required non-global version and unique provider binding.
-`IndirectTargetUnresolved` remains open for those object owners.
+These three `IndirectTargetUnresolved` diagnostics are local CLI observations
+for those object owners.
 
-Native behavior is pending for all four candidates. Current hosted PR totals
-remain **14 validated positives / 20 rejections** at
+The dated local replay table above (and post-round-1 local replay after PR #62
+fixes `H1`/`H2`/`M1`/`M2`) records local CLI/rehydration outputs only. The
+current hosted PR-tier evidence of record is director-verified
+[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7` (green CI, CLEAN PR status): **18 validated positives / 16
+rejections** across the 34 selected rows, adding **gawk, irssi, tig, and perl**
+with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and `perl`
+all pass candidate, protected-image, rehydration, and behavioral-oracle checks
+with status 0 and equal streams). **Lua** passes candidate, protected-image,
+and rehydration and records `BehaviorValidationFailed` at stage
+`baseline-target-behavior` (`behavioral-oracle.json` reports equal stdout and
+stderr streams with `baselineStatus: 1` and `targetStatus: 1`, so no stream
+mismatch is supported). **Graphviz** records `CandidateUnavailable` /
+`status=rejected` at stage `candidate`, with hosted `producerOutcome`
+`Unknown` / `ProducerOutcomeUnavailable`; its three `R_AARCH64_GLOB_DAT`
+`IndirectTargetUnresolved` diagnostics remain local-only. Keep the historical
+**14 validated positives / 20 rejections** record at
 [run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
-on `986bec0`. The baseline is
+on `986bec0` and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
-on `a424d30`. The local results do not change either observation.
+on `a424d30`. Nightly, release, and support promotion remain open, and the
+post-`6dc68f7` PR #62 round-1 fixes await a fresh hosted CI run.
