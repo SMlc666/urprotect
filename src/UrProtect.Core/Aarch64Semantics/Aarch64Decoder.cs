@@ -153,6 +153,9 @@ public sealed record Aarch64Instruction(
 
     public IReadOnlyList<Aarch64SemanticOperand> Operands { get; init; } =
         Array.Empty<Aarch64SemanticOperand>();
+
+    public bool IsIndirectCall => ControlFlow == Aarch64ControlFlowKind.IndirectBranch
+        && Properties.HasFlag(Aarch64InstructionProperties.Call);
 }
 
 public readonly record struct Aarch64DecodeResult(
@@ -425,6 +428,21 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
                 : Aarch64MemoryEffect.None;
         }
 
+        var normalizedMnemonic = mnemonic.ToUpperInvariant();
+        if (normalizedMnemonic is "STP" or "STNP")
+        {
+            return HasWellFormedGeneralRegisterPairMemoryEffect(memoryOperands, operands, isStore: true)
+                ? Aarch64MemoryEffect.PlainWrite
+                : Aarch64MemoryEffect.Unclassified;
+        }
+
+        if (normalizedMnemonic is "LDP" or "LDNP")
+        {
+            return HasWellFormedGeneralRegisterPairMemoryEffect(memoryOperands, operands, isStore: false)
+                ? Aarch64MemoryEffect.Read
+                : Aarch64MemoryEffect.Unclassified;
+        }
+
         if (memoryOperands.Length != 1)
         {
             return Aarch64MemoryEffect.Unclassified;
@@ -437,7 +455,6 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
             return Aarch64MemoryEffect.Unclassified;
         }
 
-        var normalizedMnemonic = mnemonic.ToUpperInvariant();
         if (normalizedMnemonic.StartsWith("SWP", StringComparison.Ordinal))
         {
             if (!IsSwapMnemonic(normalizedMnemonic)
@@ -476,6 +493,88 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
 
         return Aarch64MemoryEffect.Unclassified;
     }
+
+    private static bool HasWellFormedGeneralRegisterPairMemoryEffect(
+        IReadOnlyList<Aarch64SemanticOperand> memoryOperands,
+        IReadOnlyList<Aarch64SemanticOperand> operands,
+        bool isStore)
+    {
+        var expectedRegisterDirection = isStore
+            ? Aarch64OperandDirection.Input
+            : Aarch64OperandDirection.Output;
+        var registers = operands
+            .Where(operand => operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
+            .SelectMany(operand => operand.Register is { } register
+                ? new[] { register }
+                : operand.Registers)
+            .ToArray();
+        if (registers.Length != 2
+            || registers.Any(register => register.Class != Aarch64RegisterClass.General
+                || register.Role == Aarch64RegisterRole.StackPointer)
+            || registers[0].Width is not (32 or 64)
+            || registers[1].Width != registers[0].Width)
+        {
+            return false;
+        }
+
+        var registerOperands = operands
+            .Where(operand => operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
+            .ToArray();
+        if (registerOperands.Length == 0
+            || registerOperands.Any(operand => operand.Direction != expectedRegisterDirection))
+        {
+            return false;
+        }
+
+        var memoryRows = memoryOperands
+            .Where(operand => operand.Memory is not null)
+            .ToArray();
+        if (memoryRows.Length == 0 || memoryRows.Length > 2)
+        {
+            return false;
+        }
+
+        var reference = memoryRows[0].Memory!;
+        if (reference.Base.Class != Aarch64RegisterClass.General
+            || reference.Base.Width != 64
+            || reference.Index is not null
+            || reference.AccessSize != registers[0].Width / 8
+            || string.IsNullOrEmpty(reference.AddressingMode))
+        {
+            return false;
+        }
+
+        if (!isStore
+            && (SameArchitecturalRegister(registers[0], registers[1])
+                || reference.WritesBack
+                    && registers.Any(register => SameArchitecturalRegister(register, reference.Base))))
+        {
+            // Pair-load destinations must be distinct from one another and
+            // from a writeback base. A constrained-unpredictable duplicate
+            // destination cannot carry trusted per-lane register provenance.
+            // Compare architectural register identity, not W/X operand views:
+            // Wn and Xn name the same register even though their widths differ.
+            return false;
+        }
+
+        if (reference.WritesBack)
+        {
+            return memoryRows.Length == 2
+                && memoryRows.Count(operand => operand.Direction == Aarch64OperandDirection.Input) == 1
+                && memoryRows.Count(operand => operand.Direction == Aarch64OperandDirection.Output) == 1
+                && memoryRows.All(operand => operand.Memory == reference);
+        }
+
+        return memoryRows.Length == 1
+            && memoryRows[0].Direction == Aarch64OperandDirection.Input;
+    }
+
+    private static bool SameArchitecturalRegister(
+        Aarch64RegisterView left,
+        Aarch64RegisterView right) =>
+        left.Class == right.Class
+        && left.Index == right.Index
+        && left.Role == right.Role;
 
     private static bool HasUnclassifiedImplicitMemoryEffect(
         string mnemonic,
@@ -615,7 +714,7 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
     private static bool IsProvenReadMnemonic(string mnemonic) => mnemonic is
         "LDR" or "LDRB" or "LDRH" or "LDRSB" or "LDRSH" or "LDRSW"
         or "LDUR" or "LDURB" or "LDURH" or "LDURSB" or "LDURSH" or "LDURSW"
-        or "LDP" or "LDNP" or "LDPSW"
+        or "LDPSW"
         or "LDTR" or "LDTRB" or "LDTRH" or "LDTRSB" or "LDTRSH" or "LDTRSW"
         or "LDAR" or "LDARB" or "LDARH"
         or "LDAPR" or "LDAPRB" or "LDAPRH"
@@ -625,7 +724,6 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
     private static bool IsPlainStoreMnemonic(string mnemonic) => mnemonic is
         "STR" or "STRB" or "STRH"
         or "STUR" or "STURB" or "STURH"
-        or "STP" or "STNP"
         or "STLR" or "STLRB" or "STLRH"
         or "STLUR" or "STLURB" or "STLURH";
 

@@ -485,6 +485,104 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
                 self.assertNotIn("=", outcome["diagnostic"]["message"])
                 self.assertNotIn("/", outcome["diagnostic"]["message"])
 
+    def test_closed_entry_indirect_target_diagnostic_is_projected_and_ambiguous_reports_stay_unknown(self) -> None:
+        identity = {
+            "table": "dynsym",
+            "index": 27,
+            "name": "_ZN5aria210OutputFile6printfEPKcz",
+            "address": "0x1200",
+            "size": 176,
+        }
+        producer_message = (
+            "BLR target provenance requires a source-digest-bound closed-entry inventory covering "
+            "incoming direct-control-flow and exception/unwind landing-pad transfers for the selected "
+            "extent; current symbol/FDE and relocation evidence does not establish that inventory."
+        )
+        function = {
+            "table": identity["table"],
+            "tableIndex": identity["index"],
+            "name": identity["name"],
+            "address": int(identity["address"], 16),
+            "size": identity["size"],
+            "selected": True,
+            "transformed": False,
+            "outcome": "CandidateNeedsValidation",
+            "diagnostics": [{
+                "severity": "Error",
+                "code": "IndirectTargetUnresolved",
+                "message": producer_message,
+                "offset": 4740,
+            }],
+        }
+        producer_report = {
+            "success": False,
+            "firstFailureStage": "SemanticPlan",
+            "output": {"published": False},
+            "functions": [function],
+            "diagnostics": [dict(function["diagnostics"][0])],
+        }
+        matching_functions = [
+            item for item in producer_report["functions"]
+            if isinstance(item, dict) and E2E._identity_in_report(item, identity)
+        ]
+        expected = {
+            "classification": "CandidateNeedsValidation",
+            "diagnostic": {
+                "code": "IndirectTargetUnresolved",
+                "message": (
+                    "BLR target provenance requires a source-bound closed-entry inventory "
+                    "for direct-control-flow, exception, and unwind transfers."
+                ),
+                "offset": 4740,
+            },
+        }
+
+        self.assertEqual(1, len(matching_functions))
+        self.assertEqual(expected, E2E._normalized_producer_outcome(matching_functions[0], producer_report))
+
+        ambiguous_functions = (
+            {**function, "diagnostics": [*function["diagnostics"], dict(function["diagnostics"][0])]},
+            {**function, "outcome": "PassUnsupported"},
+            {**function, "selected": False},
+            {**function, "transformed": True},
+            {**function, "diagnostics": [{**function["diagnostics"][0], "offset": True}]},
+            {
+                **function,
+                "diagnostics": [{
+                    **function["diagnostics"][0],
+                    "message": producer_message + " /tmp/private",
+                }],
+            },
+        )
+        for changed in ambiguous_functions:
+            with self.subTest(function=changed):
+                self.assertEqual(
+                    E2E.UNKNOWN_PRODUCER_OUTCOME,
+                    E2E._normalized_producer_outcome(changed, producer_report),
+                )
+
+        ambiguous_reports = (
+            {**producer_report, "firstFailureStage": "CandidateGeneration"},
+            {**producer_report, "output": {"published": True}},
+            {
+                **producer_report,
+                "diagnostics": [
+                    *producer_report["diagnostics"],
+                    dict(producer_report["diagnostics"][0]),
+                ],
+            },
+            {
+                **producer_report,
+                "diagnostics": [{**producer_report["diagnostics"][0], "code": "SemanticPlanMalformed"}],
+            },
+        )
+        for changed in ambiguous_reports:
+            with self.subTest(producer_report=changed):
+                self.assertEqual(
+                    E2E.UNKNOWN_PRODUCER_OUTCOME,
+                    E2E._normalized_producer_outcome(function, changed),
+                )
+
     def test_malformed_or_unsafe_producer_diagnostics_remain_generic_unknown(self) -> None:
         unsafe_message = "raw producer path /tmp/private/target with digest " + ("a" * 64)
         malformed_functions = (

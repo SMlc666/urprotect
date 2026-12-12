@@ -10,11 +10,23 @@ using UrProtect.Core.Application.Protection;
 
 namespace UrProtect.Core.Tests.Application;
 
-public sealed class FunctionProtectionTests
+public sealed partial class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
 
     private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
+    private static readonly uint[] RelativePointerRegisterClobberSuffix =
+        [0xAA0003E2, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerCallClobberSuffix =
+        [0x97FFFFFE, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerMergeSuffix =
+        [0xB4000040, 0xAA0103E2, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerSameOwnerMergeSuffix =
+        [0xB4000040, 0xF9400142, 0xD63F0040, 0xD65F03C0];
+    private static readonly uint[] RelativePointerCallCycleSuffix =
+        [0xD63F03C0, 0xB5FFFFE0, 0xD65F03C0];
+    private static readonly uint[] RelativePointerLinkRegisterTargetSuffix =
+        [0xD63F03C0, 0xD65F03C0];
     private static readonly string[] DuplicateSelectorDisplayValues =
     [
         "name=urp_api_v2, table=symtab, index=21",
@@ -173,6 +185,300 @@ public sealed class FunctionProtectionTests
             result.Functions,
             function => function.Transformed && function.Function.Value == 0x1200);
         Assert.All(result.Functions, function => Assert.Null(ProtectionOutcome(function)));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeRelocationPointerBlrFailsClosedWithoutClosedEntryInventory()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var selected = Assert.Single(parsed.File!.FunctionSymbols, symbol => symbol.Value == 0x1200);
+
+        var result = new ProtectionWorkflow().ExecuteFinal(
+            source,
+            new FunctionProtectionOptions(
+                new[] { FunctionSelector.ByIdentity(selected.Table, selected.TableIndex) },
+                new[] { ProtectionPass.ControlFlowFlattening }));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.OutputBytes);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void WRegisterAddCannotRetainAnUntruncatedElfAddressForBlr()
+    {
+        var (file, selected) = CreateWRegisterTruncatingIndirectCallElf();
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
+        var analysis = new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selected);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerToFunctionInteriorIsNotAnExactBlrOwner()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie(relativeAddend: 0x1204);
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsSelfRecursionThatTheCfgDoesNotModel()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPie(relativeAddend: 0x1200);
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("recursive", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAfterExplicitTargetRegisterClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerRegisterClobberSuffix); // MOV X2, X0; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAfterCallerSavedCallClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerCallClobberSuffix); // BL function entry; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsAControlFlowMergeWithAnUnknownTarget()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerMergeSuffix); // CBZ X0,+8; MOV X2,X1; BLR X2; RET
+        var analysis = AnalyzeRelativeFunctionPointerCall(source);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Contains(analysis.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrAcceptsAMergeOnlyWhenEveryArmLoadsTheSameExactOwner()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerSameOwnerMergeSuffix); // prior LDR; CBZ X0,+8; LDR same slot; BLR X2; RET
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        var resolution = Assert.Single(proof.Resolutions.Values);
+        Assert.Equal(0x1210UL, resolution.SourceAddress);
+        Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.InImageFunction, resolution.OwnerKind);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerBlrRejectsCallCycleReentryAfterLinkRegisterAndTargetClobber()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerCallCycleSuffix, // BLR X30; CBNZ X0,-4; RET
+            targetRegister: 30);
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        Assert.Empty(proof.Resolutions);
+        Assert.Contains(proof.Failures, pair => pair.Key == 0x1208);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ExactRelativeFunctionPointerMayBeTheLinkRegisterCallTargetBeforeTheCall()
+    {
+        var source = ElfFixture.RelativeGotFunctionPointerCallPieWithSuffix(
+            RelativePointerLinkRegisterTargetSuffix,
+            targetRegister: 30);
+        var proof = AnalyzeRelativeFunctionPointerProof(source);
+
+        var resolution = Assert.Single(proof.Resolutions.Values);
+        Assert.Equal(0x1208UL, resolution.SourceAddress);
+        Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.InImageFunction, resolution.OwnerKind);
+    }
+
+    private static Aarch64FunctionAnalysis AnalyzeRelativeFunctionPointerCall(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x1200);
+        Assert.True(selected.TryGetEnd(out var functionEnd));
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            functionEnd,
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
+        return new Aarch64FunctionAnalyzer(new AsmStoneAdapter(), unwindProvider, ownerProvider)
+            .Analyze(file, selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateWRegisterTruncatingIndirectCallElf()
+    {
+        const ulong selectedStart = 0x1_0000_0200;
+        const ulong targetStart = 0x1_0000_0220;
+        const int codeFileOffset = 0x200;
+        const int codeSize = 0x24;
+        var bytes = new byte[codeFileOffset + codeSize];
+        var adrp = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            Address: selectedStart,
+            TargetOrImmediate: selectedStart & ~0xFFFUL,
+            DestinationRegister: 2));
+        if (!adrp.IsSuccess)
+        {
+            throw new InvalidOperationException(adrp.Diagnostic);
+        }
+
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset), adrp.Encoding);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 4), 0x11088042); // ADD W2, W2, #0x220
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 8), 0xD63F0040); // BLR X2
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(codeFileOffset + 12), 0xD65F03C0); // RET
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(0x220), 0xD65F03C0); // owner RET
+
+        var programHeaders = new[]
+        {
+            new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfX,
+                codeFileOffset,
+                selectedStart,
+                0,
+                codeSize,
+                codeSize,
+                4),
+        };
+        var sectionHeaders = new[]
+        {
+            default,
+            new SectionHeader(
+                0,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc | ElfConstants.ShfExecInstr,
+                selectedStart,
+                codeFileOffset,
+                codeSize,
+                0,
+                0,
+                sizeof(uint),
+                0),
+        };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            1,
+            0,
+            1,
+            selectedStart,
+            16);
+        var target = new ElfFunctionSymbol(
+            "owner",
+            ElfSymbolTableKind.Static,
+            2,
+            1,
+            0,
+            1,
+            targetStart,
+            sizeof(uint));
+        var file = new ElfFile(
+            bytes,
+            new ElfHeader(
+                ElfConstants.TypeDyn,
+                ElfConstants.MachineAarch64,
+                ElfConstants.HeaderVersionCurrent,
+                selectedStart,
+                0,
+                0,
+                0,
+                ElfConstants.HeaderSize64,
+                ElfConstants.ProgramHeaderSize64,
+                checked((ushort)programHeaders.Length),
+                ElfConstants.SectionHeaderSize64,
+                checked((ushort)sectionHeaders.Length),
+                0),
+            programHeaders,
+            sectionHeaders,
+            LoadMap.Create(programHeaders),
+            Array.Empty<ElfNote>(),
+            ElfDynamicMetadata.Empty,
+            ElfSymbolVersionMetadata.Empty,
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<ElfSectionRelocation>(),
+            Array.Empty<RelrWord>(),
+            Array.Empty<AndroidPackedRelocationTable>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected, target },
+            ElfTlsMetadata.Empty);
+        return (file, selected);
+    }
+
+    private static Aarch64IndirectCallProofResult AnalyzeRelativeFunctionPointerProof(byte[] source)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x1200);
+        Assert.True(selected.TryGetEnd(out var functionEnd));
+        var decoder = new AsmStoneAdapter();
+        var instructions = new List<Aarch64FunctionInstruction>(checked((int)(selected.Size / sizeof(uint))));
+        for (ulong index = 0; index < selected.Size / sizeof(uint); index++)
+        {
+            var address = selected.Value + (index * sizeof(uint));
+            Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(uint), out var offset));
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            instructions.Add(new Aarch64FunctionInstruction(offset.Value, address, encoding, decoder.Decode(encoding, address)));
+        }
+
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+        var ownerProvider = CreateTestClosedEntryEvidenceProvider(
+            file,
+            selected,
+            selected.Value,
+            functionEnd,
+            new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
+        return Aarch64IndirectCallProofAnalyzer.Analyze(
+            file,
+            instructions,
+            selected,
+            selected.Value,
+            functionEnd,
+            proofContext: null,
+            functionOwnerEvidenceProvider: ownerProvider);
     }
 
     [Fact]
@@ -1518,7 +1824,7 @@ public sealed class FunctionProtectionTests
         var source = ElfFixture.HostContextJoinCallbackIntactPie();
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
-        var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
+        var entry = HostContextEntryFunction(parse.File!, 22 * sizeof(uint));
 
         var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, entry);
 
@@ -1530,7 +1836,7 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void IntactHostContextEntryCallbackUsesApplicationMappedProofContext()
+    public void HostContextEntryCallbackPublishesWithVerifiedClosedEntryInventory()
     {
         using var temporary = new TemporaryDirectory();
         var sourcePath = temporary.Path("input.elf");
@@ -1542,7 +1848,7 @@ public sealed class FunctionProtectionTests
         File.WriteAllBytes(sourcePath, source);
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
-        var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
+        var entry = HostContextEntryFunction(parse.File!, 22 * sizeof(uint));
         var proofContext = CreateHostContextProofContext(parse.File!);
         var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, entry, proofContext);
 
@@ -1565,13 +1871,17 @@ public sealed class FunctionProtectionTests
             Array.Empty<string>(),
             "test"));
 
-        Assert.Equal(Aarch64FunctionAnalysisStatus.Complete, analysis.Status);
+        Assert.True(
+            analysis.Status == Aarch64FunctionAnalysisStatus.Complete,
+            string.Join(Environment.NewLine, analysis.Diagnostics));
         var callback = Assert.Single(analysis.RuntimeIndirectCallResolutions);
         Assert.Equal(Aarch64RuntimeIndirectCallOwnerKind.HostContextCallback, callback.OwnerKind);
         Assert.Equal(HostContextContract.JoinImageThreadCallbackOffset, callback.HostContextFieldOffset);
         Assert.True(command.IsSuccess, string.Join(Environment.NewLine, command.Diagnostics));
         Assert.True(command.Published);
+        Assert.NotNull(command.Role);
         Assert.True(File.Exists(artifactPath));
+        Assert.True(File.Exists(rolePath));
     }
 
     [Theory]
@@ -1583,9 +1893,9 @@ public sealed class FunctionProtectionTests
         var source = ElfFixture.HostContextJoinCallbackCmpBranchPie(conditionCode);
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
-        var entry = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
+        var entry = HostContextEntryFunction(parse.File!, 22 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File!,
             entry,
             CreateHostContextProofContext(parse.File!));
@@ -1627,7 +1937,7 @@ public sealed class FunctionProtectionTests
             && function.Size == entry.Size);
         var proofContext = CreateHostContextProofContext(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, nonEntry, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, nonEntry, proofContext);
         var command = ProtectedImageCommandWorkflow.Execute(new ProtectedImageCommandRequest(
             sourcePath,
             artifactPath,
@@ -1675,7 +1985,7 @@ public sealed class FunctionProtectionTests
         var entry = HostContextEntryFunction(changedParse.File!);
         Assert.Equal(proofContext.EntryFunction, entry);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(changedParse.File!, entry, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(changedParse.File!, entry, proofContext);
 
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Empty(analysis.RuntimeIndirectCallResolutions);
@@ -1692,7 +2002,7 @@ public sealed class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 20 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1720,9 +2030,9 @@ public sealed class FunctionProtectionTests
         var source = ElfFixture.HostContextJoinCallbackAddressBearingMutationPie(swapEncoding);
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
-        var function = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
+        var function = HostContextEntryFunction(parse.File!, 22 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1735,7 +2045,7 @@ public sealed class FunctionProtectionTests
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         var diagnostic = Assert.Single(analysis.Diagnostics, candidate =>
             candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
-        Assert.Equal((ulong?)0x1238, diagnostic.Offset);
+        Assert.Equal((ulong?)0x1240, diagnostic.Offset);
         Assert.Contains("lacks dominating", diagnostic.Message, StringComparison.Ordinal);
         Assert.Empty(analysis.RuntimeIndirectCallResolutions);
         Assert.False(result.IsSuccess);
@@ -1750,9 +2060,9 @@ public sealed class FunctionProtectionTests
         var source = ElfFixture.HostContextJoinCallbackAddressBearingMutationPie(dcZvaX9);
         var parsed = ElfParser.Parse(source);
         Assert.NotNull(parsed.File);
-        var function = HostContextEntryFunction(parsed.File!, 18 * sizeof(uint));
+        var function = HostContextEntryFunction(parsed.File!, 22 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parsed.File,
             function,
             CreateHostContextProofContext(parsed.File));
@@ -1765,7 +2075,7 @@ public sealed class FunctionProtectionTests
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         var diagnostic = Assert.Single(analysis.Diagnostics, candidate =>
             candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
-        Assert.Equal((ulong?)0x1238, diagnostic.Offset);
+        Assert.Equal((ulong?)0x1240, diagnostic.Offset);
         Assert.Contains("lacks dominating", diagnostic.Message, StringComparison.Ordinal);
         Assert.False(result.IsSuccess);
         Assert.Null(result.OutputBytes);
@@ -1780,7 +2090,7 @@ public sealed class FunctionProtectionTests
         var decoder = new AsmStoneAdapter((encoding, address) =>
         {
             var decoded = backend.Decode(encoding, address);
-            return address == 0x1230 && decoded.Instruction is { } instruction
+            return address == 0x1238 && decoded.Instruction is { } instruction
                 ? new Aarch64DecodeResult(
                     decoded.Status,
                     instruction with { MemoryEffect = Aarch64MemoryEffect.Unclassified },
@@ -1789,12 +2099,13 @@ public sealed class FunctionProtectionTests
         });
         var parsed = ElfParser.Parse(source);
         Assert.NotNull(parsed.File);
-        var function = HostContextEntryFunction(parsed.File!, 18 * sizeof(uint));
+        var function = HostContextEntryFunction(parsed.File!, 22 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer(decoder).Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parsed.File,
             function,
-            CreateHostContextProofContext(parsed.File));
+            CreateHostContextProofContext(parsed.File),
+            decoder);
         var result = new ProtectionWorkflow(new FunctionProtectionService(decoder)).ExecuteFinal(
             source,
             new FunctionProtectionOptions(
@@ -1804,7 +2115,7 @@ public sealed class FunctionProtectionTests
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Contains(analysis.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Offset == 0x1238);
+            && diagnostic.Offset == 0x1240);
         Assert.False(result.IsSuccess);
         Assert.Null(result.OutputBytes);
     }
@@ -1816,9 +2127,9 @@ public sealed class FunctionProtectionTests
         var source = ElfFixture.HostContextJoinClearedByReleaseStorePie();
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
-        var function = HostContextEntryFunction(parse.File!, 18 * sizeof(uint));
+        var function = HostContextEntryFunction(parse.File!, 22 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1831,7 +2142,7 @@ public sealed class FunctionProtectionTests
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Contains(analysis.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Offset == 0x1238);
+            && diagnostic.Offset == 0x1240);
         Assert.False(result.IsSuccess);
         Assert.Null(result.OutputBytes);
         Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
@@ -1846,7 +2157,7 @@ public sealed class FunctionProtectionTests
         var function = HostContextEntryFunction(parse.File!);
         var proofContext = CreateHostContextProofContext(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(parse.File!, function, proofContext);
+        var analysis = AnalyzeWithTestClosedEntryEvidence(parse.File!, function, proofContext);
 
         Assert.Equal(Aarch64FunctionAnalysisStatus.IncompleteControlFlow, analysis.Status);
         Assert.Contains(analysis.Diagnostics, candidate =>
@@ -1863,7 +2174,7 @@ public sealed class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1889,7 +2200,7 @@ public sealed class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1910,14 +2221,14 @@ public sealed class FunctionProtectionTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void UnknownCallInvalidatesEarlierHostContextGuardsForReloadedCallback()
+    public void UnknownCallInvalidatesX19HostContextProvenanceBeforeReloadedCallback()
     {
         var source = ElfFixture.HostContextCallbackAfterUnknownCallPie();
         var parse = ElfParser.Parse(source);
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, 19 * sizeof(uint));
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));
@@ -1934,7 +2245,7 @@ public sealed class FunctionProtectionTests
             analysis.Diagnostics,
             candidate => candidate.Code == DiagnosticCode.IndirectTargetUnresolved);
         Assert.Equal((ulong?)0x123C, diagnostic.Offset);
-        Assert.Contains("lacks dominating table-size", diagnostic.Message, StringComparison.Ordinal);
+        Assert.Contains("target provenance is missing", diagnostic.Message, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1946,7 +2257,7 @@ public sealed class FunctionProtectionTests
         Assert.NotNull(parse.File);
         var function = HostContextEntryFunction(parse.File!, functionSize);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(
+        var analysis = AnalyzeWithTestClosedEntryEvidence(
             parse.File,
             function,
             CreateHostContextProofContext(parse.File));

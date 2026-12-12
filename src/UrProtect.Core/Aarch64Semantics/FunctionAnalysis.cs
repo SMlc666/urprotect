@@ -260,6 +260,7 @@ public sealed class Aarch64FunctionAnalyzer
     };
     private readonly AsmStoneAdapter decoder;
     private readonly IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider;
+    private readonly IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider;
 
     public Aarch64FunctionAnalyzer(AsmStoneAdapter? decoder = null)
     {
@@ -268,11 +269,13 @@ public sealed class Aarch64FunctionAnalyzer
 
     internal Aarch64FunctionAnalyzer(
         AsmStoneAdapter? decoder,
-        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider)
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
         : this(decoder)
     {
         this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
             ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
+        this.indirectCallFunctionOwnerEvidenceProvider = indirectCallFunctionOwnerEvidenceProvider;
     }
 
     public Aarch64FunctionAnalysis Analyze(
@@ -377,7 +380,8 @@ public sealed class Aarch64FunctionAnalyzer
             function,
             function.Value,
             functionEnd,
-            establishedProofContext);
+            establishedProofContext,
+            indirectCallFunctionOwnerEvidenceProvider);
         for (var instructionIndex = 0; instructionIndex < instructions.Count; instructionIndex++)
         {
             var instruction = instructions[instructionIndex];
@@ -455,14 +459,23 @@ public sealed class Aarch64FunctionAnalyzer
                         && externalConsumer is not null:
                     externalJumpTableConsumers.Add(instruction.Address, externalConsumer);
                     break;
-                case Aarch64ControlFlowKind.IndirectBranch
-                    when decoded.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase):
-                    diagnostics.Error(
-                        DiagnosticCode.IndirectTargetUnresolved,
-                        indirectCallProof.Failures.TryGetValue(instruction.Address, out var proofFailure)
-                            ? proofFailure
-                            : "The indirect-call target has no complete register, stack, HostContext, or relocation-owner proof.",
-                        instruction.Address);
+                case Aarch64ControlFlowKind.IndirectBranch when decoded.IsIndirectCall:
+                    if (indirectCallProof.FailureDiagnostics.TryGetValue(
+                            instruction.Address,
+                            out var proofDiagnostic))
+                    {
+                        diagnostics.Add(proofDiagnostic);
+                    }
+                    else
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.IndirectTargetUnresolved,
+                            indirectCallProof.Failures.TryGetValue(instruction.Address, out var proofFailure)
+                                ? proofFailure
+                                : "The indirect-call target has no complete register, stack, HostContext, or relocation-owner proof.",
+                            instruction.Address);
+                    }
+
                     return Failure(
                         function,
                         Aarch64FunctionAnalysisStatus.IncompleteControlFlow,
@@ -1111,7 +1124,7 @@ public sealed class Aarch64FunctionAnalyzer
             instructions ?? Array.Empty<Aarch64FunctionInstruction>(),
             diagnostics.ToArray());
 
-    private static bool IsTlsDescCallMarker(
+    internal static bool IsTlsDescCallMarker(
         ElfFile file,
         Aarch64FunctionInstruction instruction,
         ulong functionStart,

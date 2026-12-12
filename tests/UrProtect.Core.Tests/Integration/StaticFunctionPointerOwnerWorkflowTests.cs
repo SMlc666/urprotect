@@ -129,7 +129,7 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
     [Trait("Category", "Protect")]
     public void StaticLocalCallbackProofRejectsEachNearestUnsafeInputBeforePublication(string mutation)
     {
-        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var bytes = ReadClosedEntryFixture();
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
         var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
@@ -141,11 +141,16 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
             symbol.Table == function.Table && symbol.TableIndex == function.TableIndex);
         AssertMutationReachedItsNamedBoundary(mutated, mutatedParse.File, mutatedFunction, mutation);
 
-        var analysis = new Aarch64FunctionAnalyzer().Analyze(mutatedParse.File, mutatedFunction);
+        var analysis = FixtureClosedEntryInventoryEvidenceProvider.CreateAnalyzer(mutatedParse.File)
+            .Analyze(mutatedParse.File, mutatedFunction);
         Assert.Empty(analysis.StaticFunctionPointerCallResolutions);
         Assert.False(analysis.IsComplete);
         var proofFailure = Assert.Single(analysis.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved);
+        // Removing the section map or executable PT_LOAD mapping invalidates
+        // the closed-entry inventory before callback-owner validation runs.
+        // The correct fail-closed result is therefore the entry prerequisite,
+        // while the assertions below still require no artifact publication.
         Assert.Contains(ExpectedProofFailure(mutation), proofFailure.Message, StringComparison.Ordinal);
 
         // The selected-function producer is the publication boundary for this source proof.
@@ -162,7 +167,7 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
     [Trait("Category", "Protect")]
     public void OutputStaticCallbackAdrpEncodeFailurePreventsProtectedImagePublication()
     {
-        var bytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var bytes = ReadClosedEntryFixture();
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
         var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
@@ -170,7 +175,9 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         var callback = Assert.Single(parsed.File.FunctionSymbols, symbol =>
             !symbol.IsDynamic && symbol.Name == "urp_static_callback");
         var rejectingEncoder = new RejectCallbackAdrpEncoder(new Aarch64InstructionEncoder(), callback.Value);
-        var service = new FunctionProtectionService(encoder: rejectingEncoder);
+        var service = new FunctionProtectionService(
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
+            encoder: rejectingEncoder);
         var request = CreateRequest(function);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
         var emitted = new ProtectedImageProducer(new ProtectionWorkflow(service)).Emit(
@@ -270,8 +277,141 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
         Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("without exactly one carried typed owner", StringComparison.Ordinal));
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(
+                "no recognized source-revalidated owner contract",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsOmittedStaticOwnerWithExactIndirectTargetRetained()
+    {
+        var scenario = CreateScenario();
+        var tamperedArtifact = ReencodeSnapshot(scenario, snapshot =>
+        {
+            var plan = snapshot.Plan;
+            var extensions = plan.Extensions
+                .Where(extension => extension is not SemanticStaticFunctionPointerCallExtension)
+                .ToArray();
+            Assert.Contains(extensions, extension => extension is SemanticIndirectTargetExtension target
+                && target.Target.IsExact);
+            return new SemanticRewritePlan(plan.AddressMap, plan.Instructions, plan.Fixups, extensions, plan.Diagnostics);
+        });
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsUnownedBlrOnSelectedHelperWhenEntryIsUnselected()
+    {
+        var source = ReadClosedEntryFixture();
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
+        var helper = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_observer");
+        var entry = Assert.Single(parsed.File.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        // The unselected entry's independent indirect call would prevent the
+        // fixture inventory from closing the helper's image-wide routes.
+        WriteInstruction(parsed.File, source, entry.Value + 8 * sizeof(uint), 0xD503201Fu);
+        // Restore the helper's call after the fixture helper made it inert.
+        // The forged snapshot below removes the only static owner claim, leaving
+        // a selected HostContext-profile helper BLR with urp_entry unselected.
+        WriteInstruction(parsed.File, source, helper.Value + 8 * sizeof(uint), 0xD63F0020u);
+        var scenario = CreateScenario(source, "urp_observer");
+        var forgedTarget = SemanticTarget.RuntimeResolved("fixture:unowned-helper-blr");
+        var tamperedArtifact = ReencodeSnapshot(scenario, snapshot =>
+        {
+            var plan = snapshot.Plan;
+            var targetExtension = Assert.Single(plan.Extensions.OfType<SemanticIndirectTargetExtension>(),
+                target => target.SourceAddress.Value == helper.Value + 8 * sizeof(uint));
+            Assert.Single(plan.Extensions.OfType<SemanticStaticFunctionPointerCallExtension>());
+            var extensions = plan.Extensions
+                .Where(extension => extension is not SemanticStaticFunctionPointerCallExtension)
+                .Select(extension =>
+                ReferenceEquals(extension, targetExtension)
+                    ? new SemanticIndirectTargetExtension(
+                        targetExtension.SourceInstruction,
+                        targetExtension.SourceAddress,
+                        forgedTarget,
+                        "forged helper owner")
+                    : extension).ToArray();
+            var instructions = plan.Instructions.Select(instruction =>
+            {
+                if (instruction.SourceVirtualAddress.Value != helper.Value + 8 * sizeof(uint))
+                {
+                    return instruction;
+                }
+
+                var references = instruction.References.Select(reference =>
+                    reference.Kind == SemanticReferenceKind.ControlFlowTarget
+                        ? reference with { Target = forgedTarget }
+                        : reference).ToArray();
+                return new SemanticInstruction(
+                    instruction.SourceVirtualAddress,
+                    instruction.SourceFileOffset,
+                    instruction.Encoding,
+                    instruction.Mnemonic,
+                    instruction.SourceRange,
+                    instruction.Operands,
+                    instruction.RegisterEffects,
+                    instruction.FlagEffects,
+                    instruction.ControlFlow,
+                    forgedTarget,
+                    instruction.PcRelativeExpression,
+                    instruction.LiteralReference,
+                    instruction.Relocations,
+                    references,
+                    instruction.OpaquePreservation);
+            }).ToArray();
+            return new SemanticRewritePlan(
+                plan.AddressMap,
+                instructions,
+                plan.Fixups,
+                extensions,
+                plan.Diagnostics);
+        });
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var decodedImage = ProtectedImageCodec.Decode(
+            tamperedArtifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(decodedImage.IsSuccess, Describe(decodedImage.Diagnostics));
+        var snapshotOperation = Assert.Single(
+            decodedImage.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(decodedSnapshot.IsSuccess, Describe(decodedSnapshot.Diagnostics));
+        var dispatchDiagnostics = new DiagnosticBag();
+        Assert.False(GenericRehydrationEngine.ValidateRetainedIndirectCallOwnerDispatch(
+            ElfParser.Parse(scenario.Source).File!,
+            decodedSnapshot.Snapshot!,
+            dispatchDiagnostics));
+        Assert.Contains(dispatchDiagnostics, diagnostic =>
+            diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("no recognized source-revalidated owner contract", StringComparison.Ordinal));
     }
 
     [Fact]
@@ -554,19 +694,20 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         throw new InvalidOperationException("The requested snapshot bytes were not found in the Protected Image artifact.");
     }
 
-    private static Scenario CreateScenario(byte[]? sourceOverride = null)
+    private static Scenario CreateScenario(byte[]? sourceOverride = null, string functionName = "urp_entry")
     {
-        var source = sourceOverride ?? File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        var source = sourceOverride ?? ReadClosedEntryFixture();
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, Describe(parsed.Diagnostics));
         var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
-            symbol.IsDynamic && symbol.Name == "urp_entry");
+            symbol.IsDynamic && symbol.Name == functionName);
         var request = new FunctionProtectionOptions(
             new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, function.TableIndex) },
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
-        var emitted = new ProtectedImageProducer().Emit(
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(
@@ -586,7 +727,10 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
             ProducerId,
             ProducerBuild,
             ConsumerId,
-            ConsumerBuild);
+            ConsumerBuild)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
+        };
         return new Scenario(source, sourceHash, requestHash, emitted.ArtifactBytes!, options);
     }
 
@@ -812,13 +956,13 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
 
     private static string ExpectedProofFailure(string mutation) => mutation switch
     {
-        "without-sections" => "caller is not contained in one exact executable, file-backed source section",
+        "without-sections" or "unmapped-target" => "source-digest-bound closed-entry inventory",
         "missing-relocation-row" or "malformed-relocation-pair" or "sh-link" or "relocation-type" =>
             "lacks exactly one matching section-linked RELA row per site",
         "sh-info" or "symbol-index" or "addend" or "target-owning-section" or "non-function-target" or "undefined-target"
             or "preemptible-target" or "changed-adrp-expression" or "changed-add-expression" =>
             "does not identify one exact same-image, non-preemptible STT_FUNC symbol and section owner",
-        "out-of-range-target" or "unmapped-target" => "executable section/file-range ownership is inconsistent",
+        "out-of-range-target" => "executable section/file-range ownership is inconsistent",
         "target-register-clobber" => "BLR target is not loaded from a guarded HostContext callback",
         "arbitrary-runtime-pointer" => "BLR X1 target provenance is missing or conflicts across control-flow paths",
         "altered-stack-slot" => "does not preserve one exact ADRP/ADD expression through the same 64-bit stack slot",
@@ -908,7 +1052,15 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
     {
         var request = CreateRequest(function);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
-        return new ProtectedImageProducer().Emit(source, request, ProducerOptions(source, requestHash));
+        var workflow = new ProtectionWorkflow(new FunctionProtectionService(
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()));
+        return new ProtectedImageProducer(workflow).Emit(source, request, ProducerOptions(source, requestHash));
+    }
+
+    private static byte[] ReadClosedEntryFixture()
+    {
+        var fixtureBytes = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath));
+        return FixtureClosedEntryInventoryEvidenceProvider.CreateStaticFunctionPointerClosedEntryVariant(fixtureBytes);
     }
 
     private static byte[] ReencodeSnapshot(

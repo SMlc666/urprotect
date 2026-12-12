@@ -239,7 +239,7 @@ public sealed class CliApplicationTests
         Assert.Equal("IndirectTargetUnresolved", diagnostic.GetProperty("code").GetString());
         Assert.Equal("Error", diagnostic.GetProperty("severity").GetString());
         Assert.Equal(
-            "BLR target is not loaded from a guarded HostContext callback field or a uniquely owned dynamic import GOT slot.",
+            "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.",
             diagnostic.GetProperty("message").GetString());
         Assert.False(root.GetProperty("output").GetProperty("published").GetBoolean());
     }

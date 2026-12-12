@@ -49,7 +49,9 @@ public sealed partial class FunctionProtectionService
         }
 
         var sourceSnapshot = input.ToArray();
-        var selectedPlan = new SelectedFunctionProtectionPlanner(decoder).Analyze(
+        var selectedPlan = new SelectedFunctionProtectionPlanner(
+            decoder,
+            indirectCallOwnerEvidenceProviderFactory).Analyze(
             sourceSnapshot,
             selectorSnapshot,
             passSnapshot,

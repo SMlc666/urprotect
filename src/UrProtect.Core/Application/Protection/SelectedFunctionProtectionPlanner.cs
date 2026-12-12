@@ -22,10 +22,14 @@ internal sealed record SelectedFunctionProtectionPlan(
 internal sealed class SelectedFunctionProtectionPlanner
 {
     private readonly AsmStoneAdapter decoder;
+    private readonly Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory;
 
-    public SelectedFunctionProtectionPlanner(AsmStoneAdapter decoder)
+    public SelectedFunctionProtectionPlanner(
+        AsmStoneAdapter decoder,
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory = null)
     {
         this.decoder = decoder ?? throw new ArgumentNullException(nameof(decoder));
+        this.indirectCallOwnerEvidenceProviderFactory = indirectCallOwnerEvidenceProviderFactory;
     }
 
     public SelectedFunctionProtectionPlan Analyze(
@@ -106,6 +110,8 @@ internal sealed class SelectedFunctionProtectionPlanner
         var hasFlattening = orderedPasses.Contains(ProtectionPass.ControlFlowFlattening);
         var hasPermutation = orderedPasses.Contains(ProtectionPass.RegisterPermutation);
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(parsed.File);
+        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(parsed.File)
+            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
             parsed.File,
             decoder,
@@ -115,7 +121,10 @@ internal sealed class SelectedFunctionProtectionPlanner
             var functionProofContext = proofContext is not null && proofContext.MatchesEntry(function)
                 ? proofContext
                 : null;
-            var analyzer = new Aarch64FunctionAnalyzer(decoder, unwindFdeOwnerEvidenceProvider);
+            var analyzer = new Aarch64FunctionAnalyzer(
+                decoder,
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider);
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);

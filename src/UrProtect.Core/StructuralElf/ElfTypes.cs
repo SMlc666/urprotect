@@ -24,6 +24,9 @@ public static class ElfConstants
     public const uint ShtRela = 4;
     public const uint ShtRel = 9;
     public const uint ShtRelr = 19;
+    public const uint ShtInitArray = 14;
+    public const uint ShtFiniArray = 15;
+    public const uint ShtPreinitArray = 16;
     public const uint ShtAndroidRel = 0x60000001;
     public const uint ShtAndroidRela = 0x60000002;
     public const uint ShtAndroidRelr = 0x6FFFFF00;
@@ -36,6 +39,7 @@ public static class ElfConstants
     public const byte SttObject = 1;
     public const byte SttFunc = 2;
     public const byte SttTls = 6;
+    public const byte SttGnuIfunc = 10;
     public const ushort PnXnum = ushort.MaxValue;
     public const ushort ShnXindex = ushort.MaxValue;
     public const ulong ShfWrite = 0x1;
@@ -86,6 +90,8 @@ public static class ElfConstants
     public const ulong DtFiniArray = 26;
     public const ulong DtInitArraySz = 27;
     public const ulong DtFiniArraySz = 28;
+    public const ulong DtPreinitArray = 32;
+    public const ulong DtPreinitArraySz = 33;
     public const ulong DtRunPath = 29;
     public const ulong DtFlags = 30;
     public const ulong DtFlags1 = 0x6FFFFFFB;

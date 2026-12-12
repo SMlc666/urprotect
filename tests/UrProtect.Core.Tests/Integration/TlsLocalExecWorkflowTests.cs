@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.Security.Cryptography;
+using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.Application.Rehydration;
 using UrProtect.Core.ElfLayout;
@@ -281,11 +282,66 @@ public sealed class TlsLocalExecWorkflowTests
 
     [Fact]
     [Trait("Category", "TlsDesc")]
+    public void HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr()
+    {
+        var source = ElfFixture.TlsDescriptorFunctionPie();
+        var setup = CreateEmission(
+            source,
+            "tls.tlsdesc.callback-applicability",
+            "tls.tlsdesc.callback-applicability.producer",
+            new[] { ProtectionPass.ControlFlowFlattening },
+            "tlsdesc_entry");
+        var sourceFile = Assert.IsType<ElfFile>(ElfParser.Parse(source).File);
+        var selected = Assert.Single(sourceFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        var image = Assert.IsType<ProtectedImageDocument>(
+            ProtectedImageCodec.Decode(setup.Emission.ArtifactBytes!).Image);
+        var snapshotOperation = Assert.Single(image.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshotResult = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshotResult.IsSuccess, string.Join(Environment.NewLine, snapshotResult.Diagnostics));
+        Assert.True(GenericRehydrationEngine.IsValidatedTlsDescCall(
+            sourceFile,
+            snapshotResult.Snapshot!,
+            new VirtualAddress(checked(selected.Value + (3 * sizeof(uint))))),
+            "The fixture must carry the exact source and snapshot-bound TLSDESC marker before callback applicability skips it.");
+
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescIndirectCall(
+            sourceFile,
+            snapshotResult.Snapshot!,
+            selected,
+            out var containsUnvalidatedIndirectCall));
+        Assert.False(containsUnvalidatedIndirectCall,
+            "The exact marker-validated TLSDESC resolver call must not be treated as a HostContext callback.");
+
+        var changedSource = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(changedSource.AsSpan(0x60C), 0xD63F0040u);
+        var changedFile = Assert.IsType<ElfFile>(ElfParser.Parse(changedSource).File);
+        var changedSelected = Assert.Single(changedFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        Assert.False(GenericRehydrationEngine.IsValidatedTlsDescCall(
+            changedFile,
+            snapshotResult.Snapshot!,
+            new VirtualAddress(checked(changedSelected.Value + (3 * sizeof(uint))))));
+        Assert.True(HostContextCallbackOwnerValidator.TryContainsNonTlsDescIndirectCall(
+            changedFile,
+            snapshotResult.Snapshot!,
+            changedSelected,
+            out containsUnvalidatedIndirectCall));
+        Assert.True(containsUnvalidatedIndirectCall,
+            "A BLR whose source bytes no longer match the retained TLSDESC marker must not receive the bypass.");
+    }
+
+    [Fact]
+    [Trait("Category", "TlsDesc")]
     public void TlsDescCompositeFunctionIdentityPassesCallOwnershipAndRetainsLayoutRejection()
     {
         var setup = CreateEmission(
             ElfFixture.TlsDescriptorFunctionPie(), "tls.desc.rehydrate", "tls.desc.producer",
             new[] { ProtectionPass.ControlFlowFlattening }, "tlsdesc_entry");
+        var sourceFile = Assert.IsType<ElfFile>(ElfParser.Parse(setup.Source).File);
+        var selected = Assert.Single(sourceFile.FunctionSymbols, symbol => symbol.Name == "tlsdesc_entry");
+        var sourceAnalysis = new Aarch64FunctionAnalyzer().Analyze(sourceFile, selected);
+        Assert.True(sourceAnalysis.IsComplete, string.Join(Environment.NewLine, sourceAnalysis.Diagnostics));
+        Assert.NotEmpty(sourceAnalysis.AddressReferences);
+
         var artifact = ProtectedImageCodec.Decode(setup.Emission.ArtifactBytes!).Image!;
         var snapshot = SemanticPlanSnapshotCodec.Decode(
             artifact.Operations.OfType<ProtectedImageSemanticPlanSnapshot>().Single().CanonicalBytes).Snapshot!;

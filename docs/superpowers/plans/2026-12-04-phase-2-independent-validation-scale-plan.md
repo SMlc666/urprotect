@@ -232,7 +232,7 @@ Round 13 hosted checkpoint and current Slice 3 status (2026-12-05):
 - The run exercised the three Slice 2/3 pilot rows in their declared runtimes. `gnu-bash/glibc` (`dynsym:260`, `test_binop`) generated a candidate that failed independent behavior validation; `alpine-7zip/musl` remained measured-ineligible with zero selectors/candidates while its baseline and wrapper runs passed; `nodejs/bionic` (`dynsym:20826`, `main`) retained the exact producer failure `PassUnsupported` / `AddressUnmapped` at offset `37810052`, with no candidate. `caddy/glibc` candidate execution remains not started. No transformed function is independently validated.
 - Published PR-tier row measurements are `gnu-bash/glibc`: 13,150 ms / 2,335,238 bytes; `alpine-7zip/musl`: 1,922 ms / 235,673 bytes; `nodejs/bionic`: 200,204 ms / 9,976,100 bytes. The upload summary reports a 5m03s job wall time and 41,056,191 uploaded payload bytes across 2,310 files; those bytes are uncompressed retained file contents. The artifact ZIP was 5,169,503 bytes. Per-row retained-file recounts equal the recorded byte totals.
 - These observations evidence the Slice 3 run and cost-publication checkboxes above. Same-runtime transformed execution and overall acceptance remain open because none of the pilot rows has an independently validated transformed function. Numeric per-row runtime, per-row evidence-byte, and aggregate evidence-byte budgets remain open; this run publishes measurements but does not ratify budget thresholds.
-- Review follow-up: the musl closure builder now verifies the separately acquired source APK against its manifest SHA-256 before extraction and records both the full archive SHA-256 and registry pin in the retained package lock. The exact-head artifact above predates this fix; local regression, genuine closure assembly, and artifact replay are recorded with this review-fix checkpoint. The next hosted run must retain the `7zip` package lock with `sha256` and `registrySha256` equal to manifest pin `16703475c9f9e9ab8ae85b71fb746fe6217d88b363999ad4fc1bb163ef0dcc73` and pass the evidence gate.
+- Review follow-up: the musl closure builder now verifies the separately acquired source APK against its manifest SHA-256 before extraction and records both the full archive SHA-256 and registry pin in the retained package lock. The exact-head artifact above predates this fix; local regression, genuine closure assembly, and artifact replay are recorded with this review-fix checkpoint. At this checkpoint, the next hosted run still needed to retain the `7zip` package lock with `sha256` and `registrySha256` equal to manifest pin `16703475c9f9e9ab8ae85b71fb746fe6217d88b363999ad4fc1bb163ef0dcc73` and pass the evidence gate. The later exact-head PR run #47599849965 at `4c97e3c` accepted 21/21 musl rows with zero omitted and zero environment-unavailable rows, superseding this pending PR-tier check; nightly and release remain open.
 
 ### Slice 4 — Expand to all 100 registered projects in runtime tranches
 
@@ -264,7 +264,7 @@ Round 13 hosted checkpoint and current Slice 3 status (2026-12-05):
 - The same artifact's Git inventory and exact selector are complete, but its retained `function-protection-e2e.log` says the candidate failed without a sanitized producer classification/diagnostic; the runner raised before writing `candidateRunStatus=completed` and a per-function outcome. The runner now records an explicit `Unknown` producer classification with the fixed `ProducerOutcomeUnavailable` diagnostic, a candidate-stage replay record, and matching terminal function/E2E failure records. The independent checker accepts only this exact unknown classification/diagnostic pair. RED reproduced the missing report and unsupported-classification rejection; GREEN passed the E2E suite 19/19, the protection-evidence suite 38/38, `py_compile`, and `git diff --check`.
 - In the artifact, mpv's retained layer outcomes all match (`static=validated`; baseline, outer-wrapper, and host-context are `not-applicable`), while the matrix runner unconditionally wrote `firstFailureLayer=environment` after runtime-closure failure. The layer checker derives correctly; the runner supplied an unsupported post-layer override. The result writer now honors explicit values only for pre-layer acquisition/fingerprint/model failures, and the closure path clears the override. A regression executes the real embedded writer with mpv's layer values and a stale `environment` override; it failed before the fix and now requires `firstFailureLayer=null`. `test_real_sample_worker.py` passed 17/17.
 - The artifact was downloaded again after the VM restart; its ZIP SHA-256 matches GitHub's digest `7c11b03690dde13601448a7c46bc33579dea9529599b86e424144e6d5fea26c3`; safe extraction found 2,739 entries and 52,165,195 uncompressed bytes. Replaying the fixed checker against the immutable PR root still rejects its historical Git/mpv records. The same unclassified-candidate abort is retained for gnu-tar, htop, aria2, cpio, and iproute2; Lua has a separate locked-selector byte-identity mismatch; mpv also retains an environment-unavailable closure from the package-count limit; and gnu-bash/Python have retained child-checker errors. No historical artifact record is rewritten or treated as a passing result. Slice 4a acceptance remains open pending hosted execution and resolution of the remaining row failures.
-- Lua's retained policy and inventory both bind `dynsym:107`, address `0x9d34`, size 208, and source hash `d87e5457…`; its report uses GNU readelf's `lua_pushfstring@@LUA_5.4`, while the exact ELF string table stores `lua_pushfstring`. The registry-pinned Debian package SHA and member SHA were verified locally, and the bounded ELF reader reproduced that exact pair. The E2E identity comparison now accepts only a well-formed GNU `@VERSION`/`@@VERSION` display annotation while requiring exact table/index/address/size and the already-locked source hash. RED/GREEN passed the E2E suite 20/20; the reviewed selector and inventory were not changed. The old uploaded Lua row remains nonterminal and rejected by artifact replay; a fresh hosted run must show the selector reconciled and a terminal outcome.
+- Lua's retained policy and inventory both bind `dynsym:107`, address `0x9d34`, size 208, and source hash `d87e5457…`; its report uses GNU readelf's `lua_pushfstring@@LUA_5.4`, while the exact ELF string table stores `lua_pushfstring`. The registry-pinned Debian package SHA and member SHA were verified locally, and the bounded ELF reader reproduced that exact pair. The E2E identity comparison now accepts only a well-formed GNU `@VERSION`/`@@VERSION` display annotation while requiring exact table/index/address/size and the already-locked source hash. RED/GREEN passed the E2E suite 20/20; the reviewed selector and inventory were not changed. The old uploaded Lua record remains nonterminal and rejected on replay; it is an immutable historical artifact. Later hosted run #47725806746 at `a8b6b1c` retains all seven recovered classifications, including Lua's terminal `PassUnsupported` / `ProtectionUnsupportedInstruction` outcome, superseding the pending fresh-row check.
 - Round 12 mpv closure diagnosis/fix: the artifact's `Debian dependency closure exceeds the package-count limit` was a live resolver defect, not an over-256-package closure. The resolver counted duplicate dependency edges in its pending list; a canonical unique-package frontier now counts each locked package once. The existing 256-package bound is unchanged and regression-tested with a dependency diamond that succeeds at four packages and rejects at three. Against the registry-locked Debian arm64 index (`2ddb1737…`), mpv resolves to 246 unique packages / 129,293,382 compressed archive bytes; all 246 fetched archives reconcile by SHA-256 and size, and mpv's package digest matches the registry (`7e35a287…`). A full local build assembled the closure. Its clean-cache attempt exceeded the general 120-second operation window, so Debian assembly has a bounded 300-second window (exactly half the ratified 600,000 ms row runtime ceiling); Alpine and musl retain 120 seconds. `test_runtime_closures.py` passed 22/22, `py_compile` and `git diff --check` passed. This validates the builder and checksum binding locally, not mpv row execution or an ARM64 hosted cost; the retained old artifact still records the historical failure.
 - Round 13 retained child-path diagnosis/fix: gnu-bash and Python are not candidate-abort rows—their retained reports have `candidateRunStatus=completed`, a generated candidate, and a later `baseline-target-behavior` failure. Their child `stage.json` and role record retained absolute runner paths in `artifactPath`, `rolePath`, `rawEvidenceManifestPath`, and `rawArtifactPath`, which cannot be resolved after artifact relocation. The Protected Image runner now validates those references against its own unit files, rewrites them to the exact relative filenames, and then closes `SHA256SUMS`; foreign references fail closed. The unchanged historical roots still fail replay on their old absolute manifest path. Scratch copies normalized by the new code passed `check-protected-image-evidence.py` for both rows. RED/GREEN passed the path-normalizer regression (3/3), runner workflow tests (13/13), and protected-image checker tests (13 run, 3 skipped). This is a relocation fix verified locally; hosted artifact recheck remains pending.
 - Round 14 confirms the other retained blockers against fresh-row code paths: the old Git, gnu-tar, htop, aria2, cpio, and iproute2 logs all carry the same missing sanitized producer classification diagnostic, with `candidateRunStatus=not-started` and no function records. Round 1's generic unknown-producer path already covers this exact abort; the regression now runs all six project rows and requires `candidateRunStatus=completed`, an explicit `Unknown` / `ProducerOutcomeUnavailable` classification, and a terminal selected-function record. Lua's old report remains nonterminal, but the Round 1 GNU version-annotation reconciliation is now covered end-to-end: a fresh `lua_pushfstring@@LUA_5.4` selector resolves against the exact unversioned ELF name, then produces a terminal row report. `test_real_sample_protection_e2e.py` passed 21/21, including both fresh-row regressions; the final protection and matrix evidence suites passed 38/38 and 46/46. The historical artifact remains immutable and will continue to show its old incomplete records.
@@ -273,7 +273,7 @@ Round 13 hosted checkpoint and current Slice 3 status (2026-12-05):
 - Local verification for this review round passed `test_real_sample_measurements.py` 24/24, `test_real_sample_evidence.py` 47/47, `test_real_sample_measurement_summary.py` 6/6, `test_runtime_closures.py` 22/22, and `test_real_sample_protection_evidence.py` 38/38; Python compilation and `git diff --check` passed. The runtime-closure suite emitted Python's `tarfile` extraction-filter deprecation warning but completed successfully.
 - PR-tier status at hosted run #47556788568 (head `801b6eb`): all 80 tracked policy rows have measurements (78 glibc plus Alpine 7zip and Node.js), all 78 glibc reports independently pass, and the full evidence gate passes all 100 registry projects and layers with no omitted input or environment-unavailable row. All tracked row budgets pass: the largest tracked row is Node.js at 27,603 ms / 9,961,975 bytes; among glibc rows, `mpv` is slowest at 15,085 ms and Python has the largest retained row at 7,956,186 bytes. The uncompressed tier upload is 52,280,884 bytes across 2,744 files, within the 536,870,912-byte ceiling, and raw inputs are absent. Replaying the independent checker and upload-budget checker against this retained artifact passed 100/100 projects/all layers and the upload ceiling.
 - Nightly and release execution and evidence remain pending. The Slice 4a acceptance checkboxes above remain open until each hosted tier independently passes all 78 glibc reports and the remaining acceptance conditions. The hosted PR observation is evidence for that tier only and is not borrowed by another tier.
-- Round 16 renderer review fix (2026-12-06): the generated aggregate now labels its protection table `Function-protection tracked rows (80 tracked; 78 glibc)`. Its nested function-protection projection is schema version 2 with `trackedProjectCount` and `glibcProjectCount`; it no longer emits the stale `pilotProjectCount` field or pilot wording in the Markdown report and renderer diagnostics. The existing `pilotCandidates` policy input key remains unchanged. The heading regression failed before and passed after; `test_real_sample_aggregate.py` passed 8/8, `test_real_sample_protection_evidence.py` 38/38, `test_real_sample_worker.py` 17/17, and `test_real_sample_evidence.py` 47/47. Python compilation passed. This renderer/schema change awaits a fresh hosted artifact; it does not alter Slice 4a acceptance status.
+- Round 16 renderer review fix (2026-12-06): the generated aggregate now labels its protection table `Function-protection tracked rows (80 tracked; 78 glibc)`. Its nested function-protection projection is schema version 2 with `trackedProjectCount` and `glibcProjectCount`; it no longer emits the stale `pilotProjectCount` field or pilot wording in the Markdown report and renderer diagnostics. The existing `pilotCandidates` policy input key remains unchanged. The heading regression failed before and passed after; `test_real_sample_aggregate.py` passed 8/8, `test_real_sample_protection_evidence.py` 38/38, `test_real_sample_worker.py` 17/17, and `test_real_sample_evidence.py` 47/47. Python compilation passed. At this local checkpoint, the renderer/schema change still awaited hosted confirmation. The later exact-head PR run #47556788568 at `801b6eb` passed the independent checker for all 100 projects and layers and retained measurements for all 80 tracked rows; this supersedes the pending artifact check without closing nightly/release acceptance.
 
 #### Slice 4b — musl tranche (21 projects)
 
@@ -411,7 +411,7 @@ No group currently has evidence proving, or supporting a claim of, fundamental t
 
    **PR #57 retained-child follow-up.** Hosted run [#47818890534](https://github.com/SMlc666/urprotect/actions/runs/47818890534), code/evidence head `e07d7ec`, records htop and mpv baselines exiting 0 while each transformed target terminates with signal 11. Their sanitized records also show different baseline and target stdout digests. The child runner attempted to convert a null target exit status to an integer and stopped before writing the behavior comparison, behavioral oracle, or benchmark; the independent checker separately rejected the explicit signal outcome as malformed. The code now retains schema-2 exit-or-signal comparisons and checks them against the baseline, handoff, target-loader, and stream-digest records. Reconstructing those records from the hosted artifact's retained statuses and digests makes the child checker pass with `firstFailureStage=behavioral-oracle`; this forensic replay is not a rewrite of that historical artifact. The later exact-head hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, passed and retains the signal-aware records. It records htop and mpv rejected at `baseline-target-behavior` (baseline exit 0, target signal 11), less as `PassUnsupported` / `ProtectionUnsupportedInstruction` at offset 115,548, nodejs as `InvalidInput` / `UnwindMetadataMalformed` at offset 19,702,912, and php as `Unknown` / `ProducerOutcomeUnavailable`. Across the selected functions, totals remain four validated positives and 30 terminal rejections. This is PR-tier evidence only; nightly and release remain open, and the Bionic lock remains unqualified.
 5. **Local CFG investigation and producer support completed; hosted acceptance remains open.** The four current bounded-CFG no-return rows and gdb's direct-call-successor row were replayed through the CLI using the run #47830336270 locked members. Exact symbol/FDE and import evidence showed closed non-return paths, not dropped CFG edges. The CLI now accepts only bounded recursive proofs with exact function/FDE ownership or exact versioned PLT ownership. See the Elimination Slice 5 bounded-CFG follow-up below for per-row outcomes. These local candidate results do not update hosted classifications or count as validated positives.
-6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. Investigate the six BLR-provenance rejections as two evidenced groups: the two existing HostContext/GOT cases and the four newly recovered `BLR X2`/`BLR X3` cases. Do not assume a shared root until exact data-flow evidence establishes one. In each group, test a reviewed selector alternative only as an explicit policy change and count a positive only after the full independent validation contract passes.
+6. The 14/20 Slice 7 row totals and classifications remain attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886), code/evidence head `a424d30`. It records apache2 `Unknown` / `ProducerOutcomeUnavailable`, neovim `CandidateNeedsValidation` / `IndirectTargetUnresolved`, and nginx `CandidateNeedsValidation` / `IndirectTargetUnresolved` matching the local post-cycle-fix classification. Run `#48332112597` at `9ebc3ac` and `#48311229433` at `b2d5fca` are historical. Run [#48439680256](https://github.com/SMlc666/urprotect/actions/runs/48439680256) evaluated code/PR head `927bf35`: the real-sample matrix and CI quality gate succeeded, managed tests passed after the FIFO-flake rerun, and the director-verified rerun result was 845/845. This confirms the guard-proof change `0935d00` on that head. Hosted run #48450635664 at code/PR head `9630112` completed successfully and confirms the call-target modeling in `26ea809`; the 14/20 totals remain attributed to #48424666886 at `a424d30`. Hosted run [#48459205407](https://github.com/SMlc666/urprotect/actions/runs/48459205407) completed successfully at code/PR head `584ada6`: the real-sample matrix, managed tests, and CI quality gate passed, with the director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fix in `3627a3c`. Hosted run [#48467640742](https://github.com/SMlc666/urprotect/actions/runs/48467640742) completed successfully at code/PR head `6ab9dc5`: the real-sample matrix, managed tests, and CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the X30-value tracking and bounded-fallthrough changes in `d4d11bd`. Hosted run [#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570) at `853eefb`, #48487358297 at `c8ae262`, and #48493967394 at `d4da65e` confirm the subsequent exit-aware proof fixes. Run #48567233394 at code/evidence head `c5c51ba` is historical pre-review Slice 8 evidence. Run [#48644979423](https://github.com/SMlc666/urprotect/actions/runs/48644979423) at code/evidence head `85d092e` is the historical projection-gap record. Hosted run [#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223), code/evidence head `1821236`, is the prior green 14/20 confirmation. At that point, the latest hosted confirmation for code at `66331ea` was run [#48691042833](https://github.com/SMlc666/urprotect/actions/runs/48691042833), also green at 14/20 with all six Slice 8 outcomes projected as `CandidateNeedsValidation` / `IndirectTargetUnresolved`; the original totals baseline remains attributed to #48424666886 at `a424d30`. At that checkpoint, round-3 fixes after `66331ea` needed a fresh hosted matrix run; later hosted records below, including run #48896046842 at code/evidence head `986bec0`, supersede that pending status. Exact row outcomes and attribution are recorded below. No selector change was made.
 
 **Elimination Slice 5 bounded-CFG follow-up (local CLI evidence):** the active selectors in hosted run [#47830336270](https://github.com/SMlc666/urprotect/actions/runs/47830336270), code/evidence head `26c4a46`, are `ffmpeg` `dynsym:371` (`main`), `perl` `dynsym:289` (`main`), `traceroute` `dynsym:82` (`error`), `zip` `dynsym:112` (`error`), and `gdb` `dynsym:868` (`xrealloc`). Their previous hosted classifications are the four “no return instruction in its bounded CFG” reports and the one “direct call does not have one in-function fallthrough successor” report. The exact locked archive and member hashes matched the retained records before local CLI replay.
 
@@ -433,13 +433,13 @@ Local verification passed the Release test-project build (zero warnings/errors),
 
 These five local CLI attempts all advanced past their original CFG diagnostic; only `zip` and `gdb` published candidates. None completed the independent baseline/target validation contract, so none is recorded as a validated positive. The local CLI wall times are not sanitized row runtime measurements; row evidence bytes and the tier upload total were not measured. At this local checkpoint, run #47830336270 remained the hosted evidence of record until a fresh hosted run validated changed producer outcomes. The older `gnu-bash` `dynsym:2385` (`main`) outcome is historical: the plan's selector amendment and the cited artifact bind the active row to `dynsym:260` (`test_binop`), which is already a validated PR-tier positive. It is not one of these five active selected rows and was not substituted into this replay.
 
-**PR #58 gdb retained-evidence follow-up (local fix; hosted acceptance pending).** Run [#47951106791](https://github.com/SMlc666/urprotect/actions/runs/47951106791), code head `e7f162a`, retained a gdb `rehydration.json` of 1,306,517 bytes. Its two `UnwindMetadata` edits embed complete rewritten `.eh_frame` and `.eh_frame_hdr` sections, not per-FDE records: 830,152 bytes at output offset 8,622,632 and 146,092 bytes at output offset 8,476,540. Both byte arrays exactly match the corresponding ranges in the retained Native Image. The 1 MiB independent JSON-record limit remains unchanged. Rehydration publication now emits nested layout-evidence schema 4 unwind summaries (offset, kind, byte length, SHA-256); the independent checker verifies each digest against the exact Native Image range and rejects raw-byte fields, invalid ranges, mismatches, and overlaps. Independent checker failures now occupy a separate `independent-retained-evidence-checks` stage; the failed checker and sanitized reason are retained in that check and match `firstFailure`, while the source-byte checks stay passed.
+**PR #58 gdb retained-evidence follow-up (historical local fix; hosted status superseded by run #48087701714 at code/evidence head `bfaf0db`).** Run [#47951106791](https://github.com/SMlc666/urprotect/actions/runs/47951106791), code head `e7f162a`, retained a gdb `rehydration.json` of 1,306,517 bytes. Its two `UnwindMetadata` edits embed complete rewritten `.eh_frame` and `.eh_frame_hdr` sections, not per-FDE records: 830,152 bytes at output offset 8,622,632 and 146,092 bytes at output offset 8,476,540. Both byte arrays exactly match the corresponding ranges in the retained Native Image. The 1 MiB independent JSON-record limit remains unchanged. Rehydration publication now emits nested layout-evidence schema 4 unwind summaries (offset, kind, byte length, SHA-256); the independent checker verifies each digest against the exact Native Image range and rejects raw-byte fields, invalid ranges, mismatches, and overlaps. Independent checker failures now occupy a separate `independent-retained-evidence-checks` stage; the failed checker and sanitized reason are retained in that check and match `firstFailure`, while the source-byte checks stay passed.
 
-For local replay, the retained gdb record's exact edit bytes were projected into the schema-4 summary form, the child role/checksum bindings were closed again, and the independent rehydration checker passed the complete child evidence chain with a 5,053-byte record. This is a forensic projection of the retained artifact, not a fresh runner-produced row or hosted acceptance. Local verification passed 33 runner tests, 43 protection-evidence tests, 30 measurement tests, 49 sample-evidence tests, and the compact-checker regression; Python compilation and `git diff --check` also passed. The C# test project built with SDK 8.0.424, and direct invocation passed the publisher regression that serializes a 1.1 MiB synthetic edit below the JSON bound without a raw `bytes` field and rejects an edit whose bytes do not match the Native Image. The standard VSTest host did not complete its loopback startup handshake and is not counted as a passing suite. The next hosted run must retain a rehydration record under 1 MiB and either pass the gdb independent evidence checks or retain a consistent named checker failure and reason; no failed stage may have all checks passing. The gdb row remains unpromoted until fresh hosted evidence passes the full row gate. The separate nodejs HTTP 404 acquisition failure is external and unchanged by this fix.
+For local replay, the retained gdb record's exact edit bytes were projected into the schema-4 summary form, the child role/checksum bindings were closed again, and the independent rehydration checker passed the complete child evidence chain with a 5,053-byte record. This is a forensic projection of the retained artifact, not a fresh runner-produced row or hosted acceptance. Local verification passed 33 runner tests, 43 protection-evidence tests, 30 measurement tests, 49 sample-evidence tests, and the compact-checker regression; Python compilation and `git diff --check` also passed. The C# test project built with SDK 8.0.424, and direct invocation passed the publisher regression that serializes a 1.1 MiB synthetic edit below the JSON bound without a raw `bytes` field and rejects an edit whose bytes do not match the Native Image. The standard VSTest host did not complete its loopback startup handshake and is not counted as a passing suite. At this local checkpoint, the next hosted run still needed to retain a rehydration record under 1 MiB and either pass the gdb independent evidence checks or retain a consistent named checker failure and reason; no failed stage may have all checks passing. Later hosted run #48087701714 at code/evidence head `bfaf0db` records gdb among six validated positives and supersedes the pending row-gate status. The separate nodejs HTTP 404 was external at this checkpoint; the approved lock refresh and later runtime result are recorded below.
 
-**Schema-v4 consumer compatibility follow-up (local fix; hosted verification pending).** Run [#47966641098](https://github.com/SMlc666/urprotect/actions/runs/47966641098), code head `452dcaa`, showed `protection-and-tls` failing the ordinary jump-table checker with “jump-table layout evidence lacks the current schema v3 clone-preserving contract”; its external-provider checker separately said `rehydration.layoutEvidence.schemaVersion is unsupported`. The `musl-container-smoke` and `bionic-native-arm64` jobs fail at the same indirect-control layout-version guard. In each case the child rehydration checker had already passed the same schema-v4 record; the producer retained the clone fields, but these consumers hard-coded schema 3. The real-sample matrix failure is separate: its nodejs/Bionic row retained `archive download failed` and `firstFailureLayer=acquisition` after the locked archive request returned HTTP 404. Acquisition was not changed. The rehydration, ordinary indirect-control, shared-jump-table, and external-provider checkers now admit only schema 3 or schema 4; schema 4 keeps the schema-v3 clone-preserving fields and independently checks each compact unwind summary's exact fields, bounds, non-overlap, and SHA-256 against the retained Native Image range. Local replay against the run's retained glibc, musl, and Bionic jump-table roots passes both the child rehydration checker and outer indirect-control checker. The provider summary validator has positive and tampering unit coverage; its full host-bound artifact replay cannot run on this x86_64 host and remains for native AArch64 CI. The next hosted run must pass the jump-table step in `protection-and-tls`, the provider producer/checker steps, `musl-container-smoke`, and `bionic-native-arm64`; nodejs archive acquisition remains an independent external condition.
+**Schema-v4 consumer compatibility follow-up (historical local fix; pending CI status superseded by green run #48896046842 at code/evidence head `986bec0`).** Run [#47966641098](https://github.com/SMlc666/urprotect/actions/runs/47966641098), code head `452dcaa`, showed `protection-and-tls` failing the ordinary jump-table checker with “jump-table layout evidence lacks the current schema v3 clone-preserving contract”; its external-provider checker separately said `rehydration.layoutEvidence.schemaVersion is unsupported`. The `musl-container-smoke` and `bionic-native-arm64` jobs fail at the same indirect-control layout-version guard. In each case the child rehydration checker had already passed the same schema-v4 record; the producer retained the clone fields, but these consumers hard-coded schema 3. The real-sample matrix failure is separate: its nodejs/Bionic row retained `archive download failed` and `firstFailureLayer=acquisition` after the locked archive request returned HTTP 404. Acquisition was not changed. The rehydration, ordinary indirect-control, shared-jump-table, and external-provider checkers now admit only schema 3 or schema 4; schema 4 keeps the schema-v3 clone-preserving fields and independently checks each compact unwind summary's exact fields, bounds, non-overlap, and SHA-256 against the retained Native Image range. Local replay against the run's retained glibc, musl, and Bionic jump-table roots passes both the child rehydration checker and outer indirect-control checker. The provider summary validator has positive and tampering unit coverage; its full host-bound artifact replay cannot run on this x86_64 host and remains for native AArch64 CI. Those checks were pending at this checkpoint; later green CI run #48896046842 at code/evidence head `986bec0` supersedes that pending CI status. The nodejs archive acquisition was separately resolved in the approved refresh recorded below; final PR-tier matrix evidence is run #48087701714 at `bfaf0db` and passes all 100 project rows and layers.
 
-**Provider CLI record-binding follow-up (local fix; hosted verification pending).** Run [#47973782384](https://github.com/SMlc666/urprotect/actions/runs/47973782384), code head `2c5dcc7`, passed jump-table, CFI, musl, and Bionic steps but the external-provider checker rejected `rehydration-command.json`: its successful stdout record had layout schema 3 while retained `rehydration.json` had schema 4. All other fields matched. The CLI had serialized the raw record model independently of the publisher's schema-v4 projection. The report now uses the same publisher projection as the retained file; no checker or binding condition was relaxed and compact summaries remain intact. A provider CLI regression requires field equality with the retained record at schema 4, and the large-unwind regression compares that projection with the retained compact schema-v4 record. Local `protect-image`/`rehydrate-image --json -` replay on the external-provider fixture passes with matching records; the hosted AArch64 artifact checker itself remains blocked locally by its direct-host AArch64 identity requirement. The focused Python consumer suites passed 200 tests with 3 skips; the managed projects build with zero warnings/errors. The standard VSTest testhost could not complete its loopback handshake and is not counted as a passing suite; both focused C# test bodies passed when directly invoked by a temporary harness. The next hosted run must pass transformed external-provider evidence with stdout and retained schema-v4 records matching; the nodejs HTTP 404 remains external and unchanged.
+**Provider CLI record-binding follow-up (historical local fix; pending CI status superseded by green run #48896046842 at code/evidence head `986bec0`).** Run [#47973782384](https://github.com/SMlc666/urprotect/actions/runs/47973782384), code head `2c5dcc7`, passed jump-table, CFI, musl, and Bionic steps but the external-provider checker rejected `rehydration-command.json`: its successful stdout record had layout schema 3 while retained `rehydration.json` had schema 4. All other fields matched. The CLI had serialized the raw record model independently of the publisher's schema-v4 projection. The report now uses the same publisher projection as the retained file; no checker or binding condition was relaxed and compact summaries remain intact. A provider CLI regression requires field equality with the retained record at schema 4, and the large-unwind regression compares that projection with the retained compact schema-v4 record. Local `protect-image`/`rehydrate-image --json -` replay on the external-provider fixture passes with matching records; the hosted AArch64 artifact checker itself remains blocked locally by its direct-host AArch64 identity requirement. The focused Python consumer suites passed 200 tests with 3 skips; the managed projects build with zero warnings/errors. The standard VSTest testhost could not complete its loopback handshake and is not counted as a passing suite; both focused C# test bodies passed when directly invoked by a temporary harness. At this local checkpoint, the external-provider stdout/record binding still awaited hosted confirmation; later green CI run #48896046842 at code/evidence head `986bec0` supersedes that pending status. The final PR-tier matrix record is run #48087701714 at `bfaf0db`, whose artifact passes all 100 rows and layers. The nodejs archive failure was external at the earlier checkpoint and was resolved through the approved refresh recorded below.
 
 This ordering favors the already-transformed candidates, then investigates the remaining instruction/CFG families. The retained PR-tier counts at head `a8b6b1c` comprise 13 unsupported-instruction, 5 `AddressUnmapped`, 6 BLR-provenance, 3 relative jump-table, 4 bounded-CFG no-return, and 1 direct-call-successor outcomes. These are hosted snapshot counts and are not changed by local candidate generation; they do not estimate how many positives a change will produce. No Slice 2 row became a validated positive; all seven remain terminal rejections. Nightly and release evidence remain open.
 
@@ -460,9 +460,9 @@ These are local producer results, not independent same-runtime baseline/target v
 
 **Verification:** the Release test project built with zero warnings/errors; twelve focused owner, tamper-rejection, fail-closed, mixed-import-edge, external-provider, FDE-provider, and CLI test methods passed by direct invocation. The standard VSTest runner started but did not connect to its testhost within 30 seconds and is not counted as passing. The architecture-boundary check passed, and the real-sample E2E Python outcome suite passed 37/37. All six fresh CLI reports used archive/member hashes matching the locked policy. The host is x86_64, so these CLI runs did not execute the selected AArch64 programs or produce independent behavior evidence.
 
-**PR #59 CFI/unwind revalidation regression (local fix; hosted confirmation pending).** Runs [#48204794213](https://github.com/SMlc666/urprotect/actions/runs/48204794213) and [#48204814521](https://github.com/SMlc666/urprotect/actions/runs/48204814521), both at code head `301ce9c`, retain the same CFI source SHA-256 and fail at rehydration with `IndirectTargetUnresolved` for `BLR X3` plus `SemanticPlanMalformed` from RELATIVE-owner revalidation. The retained source ELF has no dynamic relocations. The Slice 6 owner validators nevertheless reanalyzed every selected function, so an unrelated host-context callback exceeded generic indirect-target analysis even though neither relocation-owner contract had a source row to inspect. Both validators now skip selected-function reanalysis only when the source has no row of that relocation family and the snapshot makes no matching owner claim; a claim without a source relocation remains a fail-closed `SemanticPlanMalformed`. A regression uses the host-context indirect-callback fixture with an empty RELA table, requires both clean owner contracts to pass, and requires forged RELATIVE and GLOB_DAT claims to fail.
+**PR #59 CFI/unwind revalidation regression (historical local fix; hosted status superseded by run #48233350534 at code/evidence head `edf2e9d`).** Runs [#48204794213](https://github.com/SMlc666/urprotect/actions/runs/48204794213) and [#48204814521](https://github.com/SMlc666/urprotect/actions/runs/48204814521), both at code head `301ce9c`, retain the same CFI source SHA-256 and fail at rehydration with `IndirectTargetUnresolved` for `BLR X3` plus `SemanticPlanMalformed` from RELATIVE-owner revalidation. The retained source ELF has no dynamic relocations. The Slice 6 owner validators nevertheless reanalyzed every selected function, so an unrelated host-context callback exceeded generic indirect-target analysis even though neither relocation-owner contract had a source row to inspect. Both validators now skip selected-function reanalysis only when the source has no row of that relocation family and the snapshot makes no matching owner claim; a claim without a source relocation remains a fail-closed `SemanticPlanMalformed`. A regression uses the host-context indirect-callback fixture with an empty RELA table, requires both clean owner contracts to pass, and requires forged RELATIVE and GLOB_DAT claims to fail.
 
-The final Release test-project build passed with zero warnings/errors. Five directly invoked C# facts passed: the new host-context owner-contract regression, the versioned GLOB_DAT owner positive, forged-version rejection, missing-VERNEED rejection, and static-callback owner revalidation. The standard local VSTest host did not complete startup and is not counted as a passing suite. Three Python real-sample evidence modules passed 130 tests; CFI evidence and architecture-boundary modules passed 31 tests. Replaying the exact archived CFI rehydration command against both run-named Protected Images now exits 0 with `status=passed`, zero diagnostics, two retained unwind edits, and identical Native Image SHA-256 `1da54129ecd4cd08a7b683a4a91fdca64239f2d5ecb617403d0434352407c889`. The local host is x86_64, so the native AArch64 unwind/backtrace harness was not executed. Fresh locked CLI replays still pass candidate publication for bind9, iproute2, php, ffmpeg, and traceroute; Perl still fails closed at candidate publication with `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980. No Slice 6 row outcome or hosted count is revised by this fix. The next hosted run must pass the transformed CFI/unwind evidence step while retaining its unwind checks, and keep the six Slice 6 matrix rows consistent with these local CLI outcomes; hosted verification remains open.
+The final Release test-project build passed with zero warnings/errors. Five directly invoked C# facts passed: the new host-context owner-contract regression, the versioned GLOB_DAT owner positive, forged-version rejection, missing-VERNEED rejection, and static-callback owner revalidation. The standard local VSTest host did not complete startup and is not counted as a passing suite. Three Python real-sample evidence modules passed 130 tests; CFI evidence and architecture-boundary modules passed 31 tests. Replaying the exact archived CFI rehydration command against both run-named Protected Images now exits 0 with `status=passed`, zero diagnostics, two retained unwind edits, and identical Native Image SHA-256 `1da54129ecd4cd08a7b683a4a91fdca64239f2d5ecb617403d0434352407c889`. The local host is x86_64, so the native AArch64 unwind/backtrace harness was not executed. Fresh locked CLI replays still pass candidate publication for bind9, iproute2, php, ffmpeg, and traceroute; Perl still fails closed at candidate publication with `UnwindAddressMapMissing` at 3,458,019 and `UnwindMetadataUnsupported` at 3,457,980. No Slice 6 row outcome or hosted count is revised by this fix. At this checkpoint, hosted verification remained open. The final PR #59 hosted run #48233350534 at code/evidence head `edf2e9d` later completed green, superseding this pending status; it recorded 14 validated positives / 20 rejections and the corrected rows described below. Nightly and release remain open.
 
 **PR #59 interim hosted evidence.** Hosted run [#48213475610](https://github.com/SMlc666/urprotect/actions/runs/48213475610), bound to code/evidence head `11563be` (then the PR head), recorded 8 validated positives and 26 terminal rejections among all 34 selected rows. It is superseded by the final hosted result below; the following paragraphs preserve the diagnosis from that interim artifact.
 
@@ -499,6 +499,302 @@ The test-project build completed with zero warnings/errors. The direct-invocatio
 Fresh local CLI replays of the locked ELF members after the shared CFG-exit propagation change verified their source hashes against the hosted rows. Apache2 exited 4 with no candidate and `IndirectTargetUnresolved` at 260,672 because a resolved destination can reach the load without a fresh guard; nginx exited 4 with no candidate and the same classification at 153,140 for that guard failure; neovim exited 4 with no candidate and `IndirectTargetUnresolved` at 554,460 because the out-of-range B.LS fallthrough reaches the indexed load before an explicit branch, return, or revalidated guard. All three reports have `output.published=false`, each expected output file is absent, and the helper change did not change these local outcomes.
 
 Run #48439680256 evaluated code/PR head `927bf35`; its real-sample matrix and CI quality gate succeeded, and managed tests passed after the FIFO-flake rerun. This confirms commit `0935d00` on that head. Hosted run #48450635664 completed successfully at code/PR head `9630112`: real-sample-matrix, managed-tests, and the CI quality gate passed, with artifacts bound to that SHA; the director-verified summary was 18 passing / 24 skipped with no rerun. This confirms the call-target extension in `26ea809`. Hosted run #48459205407 completed successfully at code/PR head `584ada6`: real-sample-matrix, managed-tests, and the CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the operand-specific `RET Xn` fail-closed change in `3627a3c`. Hosted run #48467640742 completed successfully at code/PR head `6ab9dc5`: real-sample-matrix, managed-tests, and the CI quality gate passed, with a director-verified summary of 18 passed / 24 skipped. It confirms the X30-value and bounded-fallthrough changes in `d4d11bd`. Hosted run [#48477332570](https://github.com/SMlc666/urprotect/actions/runs/48477332570) completed successfully at code/PR head `853eefb`, with the real-sample matrix, managed tests, and CI quality gate passing (18 passed / 24 skipped); it confirms commit `227b0e6`'s external-branch LR and missing-call-continuation checks. Hosted run [#48487358297](https://github.com/SMlc666/urprotect/actions/runs/48487358297) completed successfully at code/PR head `c8ae262`, with the real-sample matrix, managed tests, and CI quality gate passing (18 passed / 24 skipped); it confirms the entry-prefix and base-dominance X30 propagation in `c1787de`. Hosted run [#48493967394](https://github.com/SMlc666/urprotect/actions/runs/48493967394) completed successfully at code/PR head `d4da65e`, with the real-sample matrix, managed tests, and CI quality gate passing (18 passed / 24 skipped); it confirms `f163cef`'s producer hazard walk exit-awareness update. Run #48424666886 at code/evidence head `a424d30` remains the source of the 14/20 totals and hosted row classifications. This docs-only commit is the PR head; CI on it confirms documentation only, not a new evidence run. Runs #48332112597 at `9ebc3ac` and #48311229433 at `b2d5fca` are historical. Nightly and release remain open.
+
+## Elimination Slice 8 — BLR target provenance
+
+**Historical pre-review PR-tier confirmation.** The director-verified
+run-named artifact for [#48567233394](https://github.com/SMlc666/urprotect/actions/runs/48567233394)
+is bound to code/evidence head `c5c51ba`. It passed with 18 passed / 24
+skipped and recorded 14 validated positives / 20 rejections among the 34
+selected rows. Its six Slice 8 classifications matched local CLI replays at
+that same code head. Run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30` remains the historical source of the original 14/20 baseline.
+Run #48567233394 is historical evidence for the pre-review implementation.
+
+**Prior hosted evidence record (round 2 before run #48691042833).** The director-verified PR-tier artifact for
+run [#48652766223](https://github.com/SMlc666/urprotect/actions/runs/48652766223)
+is bound to code/evidence head `1821236`; CI is green and the artifact records
+14 validated positives / 20 rejections across all 34 selected rows. All six
+Slice 8 rows project as `CandidateNeedsValidation` / `IndirectTargetUnresolved`,
+matching the locked local CLI outcomes. Run #48644979423 at `85d092e` is the
+historical projection-gap record; #48567233394 at `c5c51ba` is historical
+pre-review evidence. The original 14/20 baseline remains attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`.
+
+| Row | Hosted outcome in #48652766223 / `1821236` | Locked local CLI at that round-2 checkpoint |
+| --- | --- | --- |
+| `aria2` `dynsym:27` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
+| `cpio` `dynsym:141` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
+| `gnu-tar` `dynsym:240` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | Same classification and offset; no candidate. |
+| `git` `dynsym:262` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656. | Same classification and offset; no candidate; slot also fails RELRO. |
+| `caddy` `dynsym:140` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`. | Same classification and offset; no candidate. |
+| `git-lfs` `dynsym:83` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`. | Same classification and offset; no candidate. |
+
+Run #48652766223 confirmed the producer-outcome projection at code head
+`1821236`. At the time, later inventory and publication-boundary changes still
+awaited hosted confirmation; run #48691042833 below superseded that status for
+code through `66331ea`. The later run #48896046842 at `986bec0`, recorded in
+the current Slice 8 status below, supersedes the remaining pending status. This
+remains PR-tier evidence only; nightly and release remain open.
+
+The locked local CLI producer reports carry the diagnostic in the selected-
+function result. The runner normalizer recognized only the older BLR register-
+state message family; the exact closed-entry message did not match that
+grammar, and its slash was outside the generic safe-message grammar. The
+hosted artifact's normalized product report therefore contains no producer
+diagnostic and its end-to-end report fell back to `Unknown`. The runner now
+accepts only this exact `IndirectTargetUnresolved` message when the selected-
+function error is uniquely bound to the matching top-level `SemanticPlan`
+failure, with `success=false` and unpublished output. It retains a fixed safe
+summary and the producer offset. Malformed, conflicting, or unbound records
+remain `Unknown`; the independent checker contract is unchanged.
+
+The six exact rows and hosted outcomes at `c5c51ba` are:
+
+| Row | Source-derived BLR target | Hosted outcome in #48567233394 |
+| --- | --- | --- |
+| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function bytes do not bound the object class or virtual-slot targets. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. |
+| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. |
+| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. |
+| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704, the bounded-end `__stack_chk_fail@plt` call. |
+| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. |
+| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. |
+
+**First formal-review fixes present at hosted code/evidence head `1821236`.**
+
+1. A RELATIVE slot can represent a constant function pointer only when its
+   file-backed slot is covered by PT_GNU_RELRO, which the dynamic loader makes
+   read-only after relocation under the documented glibc semantics. The
+   positive fixture now places the slot in PT_GNU_RELRO; the writable-slot
+   regression rejects it. In the locked Git ELF, PT_GNU_RELRO spans
+   `[0x38c7e0, 0x390000)`, while its slot `0x3a13f0` is outside that range.
+   Git's previous owner claim is therefore not accepted under the new rule.
+2. W-register arithmetic zero-extends into Xn. The analysis now discards
+   64-bit ELF-address provenance after 32-bit arithmetic; the regression uses
+   `ADRP Xn; ADD Wn,Wn,#imm; BLR Xn` and rejects the untruncated-owner claim.
+3. Go ABIInternal has no AAPCS callee-saved X19–X29. Go-owned callees, and
+   callees with unknown ABI, now invalidate those register facts across calls.
+   A Go pclntab-backed fixture verifies an X19 owner fact cannot survive a Go
+   BLR.
+4. A BLR target proof requires source-digest-bound closed-entry evidence for
+   the exact selected extent. A HostContext-specific production inventory is
+   now available; exact symbol/FDE and relocation evidence alone still cannot
+   establish that inventory for the six generic locked rows, which remain
+   fail-closed. The exact route checks and publication-boundary revalidation
+   added after this hosted code head are recorded in the round-2 addendum below.
+5. Go pclntab parsing requires ARM64 quantum 4 and 4-byte-aligned text start,
+   function entries, and function ranges. The positive fixture now uses
+   quantum 4; regressions reject quantum 1 and misaligned start, entry, and
+   range-end metadata.
+
+After these stricter proofs, all six fresh Release CLI runs of the exact locked
+ELF members exit 4 with `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at the selected BLR, no candidate file, and
+`output.published=false`: `aria2` at 4,740; `cpio` at 92,644; `gnu-tar` at
+262,292; `git` at 2,599,656; `caddy` at `0x4714f8`; and `git-lfs` at
+`0x4684a8`. The common blocker is the missing production closed-entry
+inventory. Git also independently fails the RELRO requirement. None of these
+six rows is a validated positive under the stricter proof. The three callback
+or virtual-dispatch target sets remain unresolved engineering debt, not proven
+impossible; `child.general-ownership` remains open and no full-code scan or
+selector broadening was introduced.
+
+Verification: all six archives and extracted ELF members were fetched again
+and matched their locked archive and source SHA-256 values. The Release CLI
+build succeeded with zero warnings/errors. The test project build succeeded
+with zero warnings/errors; a direct harness invoked 34 focused regression test
+bodies with 34 passes, including RELRO coverage, W arithmetic, Go-call
+clobbers, closed-entry, host-context workflow fail-closed behavior, and
+pclntab alignment. A normal filtered VSTest invocation timed out after 90
+seconds without returning results; it is not counted as a pass. The six CLI
+runs published no candidate. These x86_64-host replays are static CLI
+observations and do not execute the AArch64 target behavior.
+
+**PR #61 formal re-review round 2 (local fix; hosted matrix confirmation
+pending).** The review report found three remaining P1 soundness gaps. Commit
+`f74697e` added the route regressions before the implementation. The fixes are
+checkpointed as `5c3aea1` and `151461d`.
+
+1. **Closed-entry route inventory.** The inventory rejects every external
+   direct `B`, conditional `B`, or `BL` whose target is any byte in the selected
+   extent, including its entry. A selected direct call into its own extent is
+   also rejected because recursive re-entry is not represented by the ordinary
+   call fallthrough CFG; internal direct branches remain modeled by that CFG.
+   The executable instruction immediately before the selected entry is checked
+   for fallthrough; if it can continue into the entry, inventory fails. A call
+   whose continuation is within the selected extent is an instruction in that
+   selected extent and is handled by its selected CFG. Indirect branches in
+   selected or non-selected code are not accepted as unbounded entry routes;
+   selected BLR calls are handled by the per-call proof plus publication-time
+   inventory rederivation. Non-default `RET Xn` targets are rejected; only the
+   ordinary default/`RET X30` form is accepted as an ABI return. `SVC` anywhere
+   in the executable image is rejected because a signal frame can restore PC
+   and registers. In-range dynamic/section `R_AARCH64_IRELATIVE` resolver
+   addends and defined GNU IFUNC resolver symbol values are rejected. Unwind
+   entry routes are excluded either when no unwind table is present or when
+   present metadata provides one exact selected FDE and no LSDA, personality
+   augmentation, ARM exidx/extab, or FDE augmentation. Advertised-but-missing,
+   malformed, duplicate, inconsistent, or unsupported unwind records fail
+   closed. The bounded proof does not claim general child ownership or scan
+   beyond file-backed executable loads.
+2. **Executable-byte coverage.** Runtime execute permission comes from program
+   headers, so the inventory now decodes every aligned four-byte word in every
+   file-backed `PF_X PT_LOAD`, including words in sections without
+   `SHF_EXECINSTR`. Undecodable words, overlapping/misaligned/over-bound loads,
+   and executable memory tails without file-backed bytes fail closed. A
+   regression puts a live direct branch in an allocated, non-executable-flag
+   section inside a `PF_X` segment and requires rejection; the fixture first
+   proves its unmodified inventory is accepted. The CFI fixture build was also
+   changed so unwind metadata maps in a separate R segment from RX text.
+3. **Publication-boundary rederivation.** Before Native Image publication,
+   rehydration scans every selected source instruction in its retained emit
+   regions, checks every BLR (except a separately and fully revalidated TLSDESC
+   call), resolves the exact snapshot function range and source symbols, and
+   independently asks the production provider to derive the closed-entry
+   inventory from source bytes. Source digest/range and all matching symbol
+   alias identities must agree. Missing or inconsistent evidence stops
+   publication. Production-default regressions cover dynamic-import,
+   HostContext callback, in-image, and static function-pointer claim paths,
+   including omitted-owner snapshots; these rehydration tests do not inject a
+   test inventory provider.
+
+The round-2 Release CLI rechecked all six exact locked rows after verifying
+archive and extracted-member hashes against policy. Each exits 4 with
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`, and no candidate is
+published: `aria2` `dynsym:27` at 4,740; `cpio` `dynsym:141` at 92,644;
+`gnu-tar` `dynsym:240` at 262,292; `git` `dynsym:262` at 2,599,656; `caddy`
+`dynsym:140` at `0x4714f8`; and `git-lfs` `dynsym:83` at `0x4684a8`. Git's
+RELATIVE slot `0x3a13f0` also remains outside PT_GNU_RELRO. These are local
+producer classifications only and match the hosted classifications at run
+the hosted result at run #48652766223 / code head `1821236`; they are not new behavior-validation
+evidence. The managed test assembly and Release CLI build with zero warnings
+and errors, the direct focused regression harness passed 23/23 methods at that checkpoint, the
+architecture-boundary self-test passes, the AArch64 encoding checks pass 3/3,
+and the cross-built CFI fixture shows separate R, RX, and R loads. The host is
+x86_64, so native AArch64 behavior was not run locally. Run #48691042833 at code
+head `66331ea` supersedes #48652766223 as the hosted confirmation for round 2.
+At that historical checkpoint, the round-3 changes after `66331ea` still
+needed a fresh hosted matrix run; the later run #48896046842 at code/evidence
+head `986bec0`, recorded below, supersedes that pending status. Nightly and
+release remain open.
+
+**PR #61 workflow regression follow-up (historical failure and correction record).**
+Run [#48600158950](https://github.com/SMlc666/urprotect/actions/runs/48600158950)
+at code head `20af83e` passed the real-sample matrix with the 14/20 row totals
+unchanged, but `managed-tests` and `protection-and-tls` failed. The dynamic-import
+and static-function-pointer BLR proof paths share the Slice 8 single-entry hole:
+the provenance analysis seeds the selected function at instruction zero, while
+the production owner provider at that code head could not prove that direct
+branches or unwind landing pads do not enter the selected extent after the
+producer. Both paths retained the source-digest-bound closed-entry requirement
+and failed closed. Workflow tests then injected a test-only inventory provider
+that scanned each complete executable section, rejected unresolved external
+indirect transfers and direct edges into the selected interior, rejected unwind
+metadata it could not enumerate, and bound the inventory to the source digest.
+The static fixture's original unselected observer contains an unbounded
+`BLR X0`; its raw inventory is explicitly tested to reject, and only the
+workflow test variant replaces that observer instruction with `NOP` before
+attesting its bounded source. Round 2 adds production-default rederivation at
+the Native Image publication boundary; see the current local fix record above.
+
+The TLS failure is related to the same broad generic-BLR gate but is a distinct
+contract path, not a closed-entry exception: a fully marker-validated TLSDESC
+resolver call has exact ordered relocation identity and is not a generic
+function-owner BLR. Only calls with the complete TLSDESC marker are excluded
+from generic call-owner analysis; ordinary BLRs still require closed-entry
+evidence. The TLS regression now proves call ownership and reaches its intended
+layout rejection. Tampered dynamic-import and static-function-pointer owner
+records continue to assert that no Native Image is published. Local verification
+built the test project with zero warnings/errors and directly invoked 55 focused
+test cases with 55 passes. VSTest itself failed to connect to its testhost after
+90 seconds and is not counted as passing. Run #48652766223 at code/evidence
+head `1821236` is green and confirms the workflow/CFI fixes present at that
+head. Run #48691042833 at `66331ea` later confirmed the round-2 inventory and
+publication-boundary changes, with the 14/20 matrix result and projected Slice
+8 outcomes recorded above. At this historical checkpoint, the round-3 changes
+after `66331ea` still needed a fresh hosted matrix run. That pending status was
+superseded by current hosted run #48896046842 at code/evidence head `986bec0`,
+recorded in the Slice 8 status below; it reports 14 validated positives / 20
+rejections and the six precise Slice 8 producer outcomes.
+
+**PR #61 follow-up on CFI and architecture boundaries (run #48621908649 at
+code head `20d3735`; fixes through code head `1821236` are hosted-confirmed).** The managed
+architecture check identified two direct dependencies in
+`SemanticStaticFunctionPointerCallContract`: `UnwindMetadata` and
+`Application.Protection`. The fix is `ea10a88`: the Application-owned
+`GenericRehydrationEngine` now composes the `IAarch64UnwindFdeOwnerEvidenceProvider`
+and `IAarch64IndirectCallFunctionOwnerEvidenceProvider` implementations and
+passes both through the AArch64-owned interfaces. No architecture rule or
+checker was changed. The production architecture check and Release build pass.
+
+The `protection-and-tls` log retains `producer.json` with
+`success=false`, `firstFailureStage=protected-image-producer`, and
+`IndirectTargetUnresolved` at the CFI callback BLR (offset 572): the generic
+closed-entry gate correctly rejected symbol/FDE/relocation evidence without an
+incoming-edge inventory. The checked-in CFI fixture can provide one: local
+AArch64 cross-compilation confirms its selected function is exactly one
+64-byte `.text` extent (`0x20c..0x24c`) with one matching FDE, `zR` CIE
+augmentation, empty FDE augmentation, and no LSDA section. The CFI linker now
+places metadata in R loads and `.text` in an RX load. The bounded source-image
+scanner attaches inventory only to the exact HostContext entry after decoding
+every word in every file-backed `PF_X PT_LOAD`, checking direct-edge targets
+and relocations, rejecting unbounded transfers and nonlocal entry routes, and
+requiring unwind records to exclude landing-pad targets. The context remains
+bound to the source digest. Unknown or unsupported inputs leave the closed-entry
+proof unavailable and the producer fail-closed. This is not a symbol/FDE-only
+exception and does not make the generic owner provider claim closure for the
+six Slice 8 rows.
+
+Locally, the CFI `protect-image` producer and the following `rehydrate-image`
+command both succeed on the cross-compiled AArch64 fixture with no diagnostics;
+the pre-fix CLI replay exited 4 with the retained closed-entry diagnostic at
+offset 572. The CFI native execution script reports
+`environment-unavailable: CFI requires AArch64` on this x86_64 host, so the
+native unwind/handoff oracle was not run locally. The test assembly builds with
+zero warnings/errors. Focused VSTest cannot connect to the testhost after the
+configured 180-second loopback wait and provides no suite result; an out-of-tree
+direct-method invoker independently ran the two new CFI inventory regressions
+and the updated HostContext producer test (3/3 passed at that point). The full
+native HostContext handoff was not run locally because this host is x86_64 and
+the check requires AArch64. The later green hosted run #48896046842 at
+code/evidence head `986bec0` supersedes the pending hosted status for this
+implementation; the current Slice 8 hosted record is below.
+
+**PR #61 CFI malformed-metadata negative correction (run #48636229704 at code
+head `72035f7`; its pending status at that point was superseded by run
+#48691042833 at `66331ea`).** The run
+confirms the architecture check and positive CFI lane, but the evidence checker
+fails the malformed-metadata negative: the retained `producer.stdout` and
+`stage.json` contain `IndirectTargetUnresolved` at the callback BLR instead of
+`UnwindMetadataMalformed`. The negative does reach the producer: it copies the
+valid fixture and changes the initial `.eh_frame` record length to `0xffff`.
+`HostContextClosedEntryInventory` parsed that section, then discarded the
+parser's error when it returned no inventory; the generic closed-entry failure
+therefore replaced the precise malformed-metadata diagnosis. The checker was
+right to reject the artifact.
+
+The correction retains the parser's `UnwindMetadataMalformed` diagnostic in
+the HostContext proof context, bound to the exact source digest and entry
+symbol, and carries that diagnostic through function analysis to the producer
+stage. Unsupported or incomplete inventories still fail closed with the
+closed-entry diagnostic; no checker assertion or malformed-negative
+expectation was relaxed. The malformed-record-length workflow regression now
+asserts `UnwindMetadataMalformed` and no publication. The separate malformed
+CIE augmentation regression also asserts the parser diagnosis. Locally, the
+exact hosted negative source exits 4 with `UnwindMetadataMalformed` and no
+artifact publication; four focused CFI methods pass through the direct-method
+harness, `tests.test_cfi_evidence` passes 27 tests, the Release test assembly
+builds with zero warnings/errors, and the architecture check passes. The
+run-named artifact's retained positive tree also passes both CFI and
+rehydration checkers after a local exact-source producer/stage replay replaces
+the malformed-negative records and the local root manifest is reclosed. This
+hybrid replay confirms checker/producer agreement but is not hosted evidence.
+The full CFI handoff script was unavailable locally on this x86_64 host because
+it requires native AArch64. At this historical checkpoint, hosted confirmation
+for both CFI evidence checks was still pending; green hosted run #48896046842
+at code/evidence head `986bec0` supersedes that pending status. The current
+hosted record is in the Slice 8 section below.
 
 ## Plan End State
 
@@ -541,7 +837,7 @@ Hosted run [#48070954614](https://github.com/SMlc666/urprotect/actions/runs/4807
 
 The same artifact's function-protection row for locked `dynsym:6681` (`main`) still fails at candidate generation. Its producer replay records status 125, non-empty stdout, and empty stderr, but only the stream hashes are retained; a valid producer JSON report was unavailable to the normalizer, so projection fell back to `Unknown` / `ProducerOutcomeUnavailable` and the gate correctly rejected it against the reviewed outcome. This is not Bionic isolation, container execution, or a target resource-limit result: the candidate `dotnet urprotect protect` command runs through the local row runner. The row runner's `_bounded_process` had a 1 MiB per-stream capture limit and returns status 125 when that limit is exceeded, killing the process. UrProtect's product exit codes are 0, 2, 3, 4, 5, and 10; candidate CLI output renders every warning before it atomically writes `--json` output. Thus the output-capture sentinel terminated the verbose producer before its classification report was available. The uploaded artifact retains only the SHA-256, not the capture byte count or marker; the exit-code mapping and product exit-code set establish the output-limit cause for this producer invocation.
 
-The candidate subprocess now has a separate 16 MiB output bound, equal to the producer JSON report bound; other subprocesses keep the existing 1 MiB cap, and output over the new hard bound still terminates fail-closed. The replay retains a digest of the complete bounded stdout/stderr, while the temporary raw streams remain outside the upload. Regression coverage sends more than 1 MiB through the bounded producer process, verifies it exits with its actual product status, preserves the report, and confirms the Node.js E2E projection preserves `InvalidInput` / `UnwindMetadataMalformed` at offset `20,016,920`; a separate regression confirms output above 16 MiB still stops with the output-limit sentinel. Local suites passed: producer E2E 35/35, protection evidence 43/43, retained real-sample evidence 49/49, and the updated Bionic runtime-lock test 1/1. Registry validation passed for 100 identities, runtime-closure validation passed for 100 identities / 3 runtime families, protection-policy validation passed, Python compilation passed, and `git diff --check` passed. `dotnet` is unavailable in this workspace, so no local CLI replay of the ARM64 binary was possible. The `InvalidInput` / `UnwindMetadataMalformed` outcome remains the reviewed local producer result; it has not been replaced by the broken hosted projection. The next hosted run must show that exact classification and offset in the function-protection artifact with the candidate gate passing. No transformed-function acceptance is claimed.
+The candidate subprocess now has a separate 16 MiB output bound, equal to the producer JSON report bound; other subprocesses keep the existing 1 MiB cap, and output over the new hard bound still terminates fail-closed. The replay retains a digest of the complete bounded stdout/stderr, while the temporary raw streams remain outside the upload. Regression coverage sends more than 1 MiB through the bounded producer process, verifies it exits with its actual product status, preserves the report, and confirms the Node.js E2E projection preserves `InvalidInput` / `UnwindMetadataMalformed` at offset `20,016,920`; a separate regression confirms output above 16 MiB still stops with the output-limit sentinel. Local suites passed: producer E2E 35/35, protection evidence 43/43, retained real-sample evidence 49/49, and the updated Bionic runtime-lock test 1/1. Registry validation passed for 100 identities, runtime-closure validation passed for 100 identities / 3 runtime families, protection-policy validation passed, Python compilation passed, and `git diff --check` passed. `dotnet` is unavailable in this workspace, so no local CLI replay of the ARM64 binary was possible. The `InvalidInput` / `UnwindMetadataMalformed` outcome remains the reviewed local producer result; it has not been replaced by the broken hosted projection. At this local checkpoint, that hosted classification was still pending; run #48087701714 at code/evidence head `bfaf0db` later retained `InvalidInput` / `UnwindMetadataMalformed` at offset `20,016,920` with the candidate gate passing. The row remains rejected; no transformed-function acceptance is claimed.
 
 ### PR #58 round 9 — align the Bionic gate with the refreshed binary
 
@@ -561,3 +857,182 @@ The user-approved lock now pins `libsqlite` 3.55.0 at `pool/main/libs/libsqlite/
 
 The full current-index sweep found c-ares 1.34.9, libc++ 30, libicu 79.1, Node.js 26.14.0, and npm 12.2.3 with exact locked filename, size, and SHA-256 entries; each archive URL returned HTTP 200. The only missing locked filename was the old libsqlite 3.54.1-2 archive; its replacement is indexed and returned HTTP 200. Run #48424666886 confirms the refreshed closure at PR tier; nightly and release remain open. The target Node.js archive and selected function are unchanged: run #48349192649's retained function-protection report has source SHA-256 `c5583b41fc658e14f928d7623fc584c415b95dc0b9a9b7c5fee9f79d81461c37` and the reviewed outcome `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920, with no candidate publication. It matches the existing gate expectation; the baseline/outer-wrapper acquisition failure in the earlier run does not conflict with it. The hosted runtime pass does not qualify the Bionic lock (`runtimeEvidence=false`, `compatibilityStatus=not-established`).
 
+
+## PR #61 confirmation re-review 6 — memory-effect completeness and stack-pointer escape tracking
+
+**Hosted evidence at the confirmation re-review 6 checkpoint.** Run [#48855581996](https://github.com/SMlc666/urprotect/actions/runs/48855581996) was green and PR-clean at code/evidence head `6c760e5`. Its PR-tier artifact recorded 14 validated positives / 20 rejections across the 34 selected rows; all six Slice 8 rows were `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with no candidate. Run [#48868451575](https://github.com/SMlc666/urprotect/actions/runs/48868451575), bound to code/evidence head `b0bd7db`, later confirmed pair-lane correction `9d61c87`; run [#48880649018](https://github.com/SMlc666/urprotect/actions/runs/48880649018) at code/evidence head `4e54397` subsequently confirmed duplicate-destination correction `28cc428`. The current confirmation is run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842), green and PR-clean at code/evidence head `986bec0`; it confirms re-review 9 code fix `de2561b` with 14 validated positives / 20 rejections and all six Slice 8 classifications `CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local outcomes. The original 14/20 baseline remains attributed to run [#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886) at `a424d30`; #48880649018, #48868451575, #48855581996, #48838658504 at `b9aaa68`, #48816010838 at `0268b8b`, #48784099591 at `1c0d14d`, #48742594466 at `ee66049`, #48691042833 at `66331ea`, and #48652766223 at `1821236` are historical hosted records. Nightly and release remain open. This documentation commit becomes the PR head; its CI is documentation confirmation and does not re-verify the matrix.
+
+The fresh Release CLI replay used the locked archives and extracted members after checking their digests against policy. Each row exited 4, published no candidate, and retained the exact source-bound producer result:
+
+| Project / selector | Local CLI outcome after confirmation re-review 6 |
+| --- | --- |
+| `aria2` `dynsym:27` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740; no candidate. |
+| `cpio` `dynsym:141` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644; no candidate. |
+| `gnu-tar` `dynsym:240` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292; no candidate. |
+| `git` `dynsym:262` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656; no candidate; RELATIVE slot `0x3a13f0` is outside PT_GNU_RELRO. |
+| `caddy` `dynsym:140` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`; no candidate. |
+| `git-lfs` `dynsym:83` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`; no candidate. |
+
+The review fixes are addressed as follows. **(1) X30 route tracking:** `HostContextLinkRegisterRouteInventory` propagates link-register values across image-local CFG edges and selected-call continuations, tracks explicit stack saves/restores, and rejects unknown, selected-interior, or still-selected-call-continuation return routes. Recognized stores invalidate every overlapping tracked slot, unknown aliases clear stack facts, and Go/unknown-ABI calls invalidate X19–X29 address facts. Regressions include `OverlappingStackStoreWidthInvalidatesSavedX30`, `OverlappingStoreThroughStackAliasInvalidatesSavedX30`, `NonOverlappingStackStorePreservesSavedX30`, `StackPairX30SaveUsesSecondElementSlotForReload`, and `UnknownAbiCallCannotPreserveCalleeSavedRegisterProvenance`. **(2) self-recursive BLR:** static-pointer and function-owner paths reject a BLR target equal to the selected function because the provenance CFG does not merge callee-entry state; `RelativeFunctionPointerBlrRejectsSelfRecursionThatTheCfgDoesNotModel` covers this. A GLOB_DAT import whose loader-visible name duplicates a defined export is rejected during analysis and source revalidation; `SameNameDefinedDynamicExportCannotBeProvenAsImportOwner` and `SourceRevalidationRejectsSameNameDefinedDynamicExport` pin both boundaries. **(3) loader lifecycle/resolver entries:** DT_INIT/DT_FINI and preinit/init/fini arrays are checked from dynamic metadata, section metadata, and RELATIVE slot contents; selected targets or unbounded/mutable arrays fail closed. Image-local IRELATIVE relocations and defined GNU IFUNCs invalidate inventory because resolver return values are not modeled. Lifecycle scans have a 1 MiB / 131,072-slot aggregate limit per scan phase and skip exact duplicate `(address,size)` ranges; `LifecycleArrayBudgetDeduplicatesRangesAndCapsAggregateBytesAndSlots` pins duplicate and cap behavior. **(4) publication rederivation:** `HostContextCallbackOwnerValidator` re-runs source X0 field, target, and guard analysis. Common BLR dispatch is exhaustive: exact targets require the static-pointer contract; runtime targets require a source-revalidated HostContext, in-image, or uniquely bound ELF-import contract; TLSDESC is accepted only through its exact validated contract; every other BLR owner binding rejects before Native Image publication. `ProductionDefaultRehydrationRejectsUnownedBlrOnSelectedHelperWhenEntryIsUnselected` exercises production-default tampering. The X30 route walk caps aggregate stack-slot clone/merge/invalidation work at 1,048,576 charged slot operations and at most 4,096 live slots; `StraightLineStackSlotStateWorkExhaustsAggregateInventoryBudget` pins fail-closed behavior on a straight-line path without relying on a merge.
+
+The confirmation re-review 4 fixes close three additional soundness/work gaps. `HostContextLinkRegisterRouteInventory` now uses decoder memory-effect classification, invalidates saved slots when an unknown callee receives a stack-derived pointer, and accepts only exact 64-bit X30 restores; regressions cover CAS, LDADD, SWP, passed-slot calls, LDR W30, and LDP W29/W30. The semantic and source publication scans now include BLRAA, BLRAB, BLRAAZ, and BLRABZ in the indirect-call inventory; because no authenticated-call owner contract exists, those forms fail closed. Decoder/projector cases cover all four encodings, and `RetainedOwnerDispatchRejectsPointerAuthenticatedIndirectCallForms` pins dispatch rejection. Relocation rows are now built once into a shared offset index capped at 262,144 examined dynamic/section rows and reused by loader, lifecycle-array, instruction-relocation, and LR-route lookups; repeated per-instruction table scans are removed. Its regression verifies source enumeration occurs once across 4,096 repeated lookups, ambiguity is rejected, and over-budget input fails closed.
+
+### Entry-route enumeration and disposition
+
+| Route into the selected extent | Disposition | Evidence and boundary |
+| --- | --- | --- |
+| ELF `e_entry`, dynamic/static function symbols, or symbol aliases | Closed by scan or fail-closed. | `e_entry` inside the extent is rejected. Every function symbol is a route-analysis root; any distinct symbol start inside the selected extent and any second defined non-local dynamic symbol at the exact entry reject the inventory. Only the selected dynamic-symbol row supplies the HostContext ABI seed. |
+| Direct `B`, conditional branch, or `BL` from another in-image address, including transfer to the selected entry itself | Closed by scan. | Every word of every file-backed `PF_X PT_LOAD` is decoded. Any direct target from outside the selected extent into any selected byte rejects; a direct call from the selected function back into its own extent rejects. Local non-call CFG edges remain modeled. |
+| Fallthrough from the preceding executable instruction into selected entry | Closed by scan. | The preceding word is checked across the full executable load, including section-boundary cases; a possible fallthrough rejects. |
+| `BR`, indirect calls (including BLRAA/BLRAB/BLRAAZ/BLRABZ), `RET Xn`, and return gadgets | Closed by fail-closed/source proof. | Every decoded indirect call is inventoried at analysis and publication. Only canonical BLR can use a recognized source-rederived owner contract; authenticated call forms reject. Unselected computed transfers and selected non-call computed transfers reject. Self-target BLR rejects. Non-X30 `RET` rejects. X30 address/continuation state is followed across decoded direct flow and modeled calls; returns with unknown or selected-interior X30 reject, and an external exit is accepted only when X30 is proven external to the selected extent. |
+| Returns through saved X30 in a local stack frame | Closed for modeled stack transfers; unknown cases fail closed at the eventual return. | Decoder memory-effect classifications drive stack-slot updates, including CAS/SWP conditional writes and LDADD-style read/modify/write instructions. A call with an escaped stack-derived pointer invalidates saved-slot facts because the callee memory effect is unknown. Only an exact full-width 64-bit X30 reload restores saved provenance; W30 loads/pair loads make it unknown. |
+| `DT_INIT`, `DT_FINI`, `DT_PREINIT_ARRAY`, `DT_INIT_ARRAY`, `DT_FINI_ARRAY`, section-backed constructor/destructor arrays, and RELATIVE relocations into arrays | Closed by loader metadata inspection and route roots. | Array extents and slots must be bounded/file-backed and loader-stable; writable arrays require exact PT_GNU_RELRO coverage. Dynamic and section relocation rows are indexed once under a 262,144 examined-row cap; slot lookups do not rescan the tables. RELATIVE destinations are resolved. A selected target, unsupported relocation, duplicate/incomplete tag pair, or unbounded array rejects. Other in-image lifecycle functions become route-analysis roots. |
+| IRELATIVE and GNU IFUNC resolver-return pointers | Fail closed. | All image-local IRELATIVE relocations and defined GNU IFUNC symbols invalidate this inventory until the dynamic resolver's returned function pointer is modeled. |
+| Relocation-backed data pointers, RELR slots, raw aligned data words, and vtable/function-pointer entries | Closed for image-local consumers; fail closed for selected-range references where resolved. | Relocation targets into the selected extent and raw aligned non-executable-load pointers into its interior reject. A bare exact-entry pointer is not itself execution; any in-image unbounded indirect consumer rejects, while selected BLR consumers require the rederived exact-owner proof. External consumers are outside scope. |
+| Personality routines, LSDA landing pads, ARM exidx/extab, exception-return instructions | Fail closed. | CIE augmentation is limited to empty or `zR`, FDE augmentation payload and landing-pad sections reject, and in-image `SVC`, `ERET`, `DRPS`, `HVC`, `SMC`, `BRK`, and `HLT` transfers reject. Exactly one FDE must cover the selected extent. |
+| PLT/PLT0 lazy-binding transfers | Fail closed in-image. | PLT stubs are scanned as executable load bytes; an unselected indirect `BR` rejects the inventory. Dynamic-loader code outside this ELF is outside the image scan. |
+| TLS descriptor resolver | Source call is revalidated; external resolver is outside image scope. | The in-image TLSDESC sequence remains bound to its exact relocation and source instructions. The dynamic-linker resolver itself is not in the source ELF; a host callback from it back into the selected entry is outside the declared image-local observation scope. |
+| `setjmp` buffers, `longjmp`, `setcontext`, or other external context restoration | In-image computed forms fail closed; external implementation is out of scope. | An in-image `BR`/unbounded transfer is rejected. The inventory does not inspect external libc/runtime implementations that restore a saved PC into this image. |
+| Signal delivery and signal-return trampolines | In-image exception/sigreturn forms fail closed; external context edits are out of scope. | In-image `SVC` and exception-return instructions reject. Kernel/vDSO signal delivery and an external handler that rewrites saved PC/registers are outside this image-local scan. |
+| Calls from external DSOs or host code, including callback re-entry | Outside declared observation scope. | The proof is not a process-wide call graph. It assumes the exact selected HostContext entry's documented ABI, with X0 as its HostContext argument; it does not validate callers that violate that API or external callbacks that re-enter the entry. |
+
+The scope is deliberately image-local. It does not claim `child.general-ownership` closure, arbitrary jump-table ownership, or process-wide absence of external callbacks. A route class not represented by bounded source evidence leaves the proof unavailable; it does not become an implicit safe exit.
+
+Local verification for confirmation re-review 6: the test-project Release build completed with zero warnings/errors. The direct-invocation harness passed 17/17 focused cases, including generated decoder memory-write families, FMOV stack-pointer escape, repeated RELATIVE-owner lookup, and shared owner/inventory relocation indexing. The relative-owner enumeration regression was red before the cache (eight calls re-enumerated both source lists) and now observes each list once. The filtered VSTest build completed, but VSTest could not connect to its testhost within 90 seconds; no suite pass is claimed. All six locked member digests matched policy. Their fresh Release CLI runs each exited 4, published no candidate, and retained `CandidateNeedsValidation` / `IndirectTargetUnresolved`: `aria2` dynsym:27 at 4,740; `cpio` dynsym:141 at 92,644; `gnu-tar` dynsym:240 at 262,292; `git` dynsym:262 at 2,599,656; `caddy` dynsym:140 at 4,658,424; and `git-lfs` dynsym:83 at 4,621,480. Each says the source-digest-bound closed-entry inventory is not established. These x86_64 replays do not execute AArch64 target behavior. Run #48838658504 confirms hosted evidence through code head `b9aaa68`; at the review-6 checkpoint, run #48855581996 was the later hosted confirmation through `6c760e5`, superseded by #48868451575 at `b0bd7db`.
+
+## PR #61 confirmation re-review 7 — generated pair-transfer lane identity
+
+The route inventory now handles every generated-table GPR pair form that the
+decoder classifies: STP/LDP W and X offset, pre-index, and post-index forms;
+STNP/LDNP W and X offset forms. It preserves both ordered lanes, including
+XZR/WZR placeholders, so a zero lane cannot shift the stack-slot identity.
+Unknown or malformed pair shapes clear the affected saved-X30 and stack-base
+facts rather than falling through to scalar `AccessSize` handling. The exact
+forms are enumerated in the regression-test comment against
+`A64GeneratedInstructionTable.cs`; non-GPR pair forms remain unclassified and
+fail closed.
+
+Regressions `LdnpWithZeroFirstLaneCannotRestoreX30FromFirstSlot`,
+`StnpSecondLaneStackBaseSpillSurvivesFirstLaneOverwriteAndInvalidatesAtCall`,
+and `StpLdpZeroLanePositionsCannotShiftX30SlotIdentity` were red before the
+fix and pass after it. Existing positive coverage
+`StackPairX30SaveUsesSecondElementSlotForReload` still passes. The Release test
+project build succeeded with zero warnings/errors. A direct-invocation harness
+passed these four pair-lane cases; filtered VSTest again failed to connect to
+testhost within 90 seconds, so no VSTest suite pass is claimed.
+
+After the fix, all six locked Release CLI replays still exit 4 without
+publishing candidates and retain `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`: `aria2` dynsym:27 at 4,740; `cpio` dynsym:141 at
+92,644; `gnu-tar` dynsym:240 at 262,292; `git` dynsym:262 at 2,599,656;
+`caddy` dynsym:140 at 4,658,424; and `git-lfs` dynsym:83 at 4,621,480. At
+the review-7 checkpoint, the latest hosted artifact was run #48855581996,
+bound to code/evidence head `6c760e5`, and predated pair-lane fix `9d61c87`.
+Run #48868451575 at `b0bd7db` later confirmed that fix. The local x86_64
+replays do not execute AArch64 target behavior.
+
+## PR #61 confirmation re-review 8 — duplicate pair destinations
+
+The bounded register-provenance transfer now rejects pair loads whose two
+destination lanes alias, and does not restore trusted provenance from other
+multi-destination loads unless the written destination is unique. The audit
+covers modeled LDP/LDNP pair reads, LDPSW's two GPR outputs, and LDXP/LDAXP
+read-modify-write outputs; writeback loads whose base aliases a destination
+also fail closed. Regression coverage includes duplicate LDP, LDNP, LDPSW,
+LDXP, and LDAXP destinations plus LDP/scalar writeback aliases. Four of the
+seven review regression cases were red before the fix; RMW pair forms and the
+scalar writeback load were already fail-closed.
+
+The current hosted PR-tier record is run
+[#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
+green and PR-clean at code/evidence head `986bec0`. It records 14 validated
+positives / 20 rejections across 34 selected rows and confirms re-review 9
+code fix `de2561b`. The six Slice 8 rows remain
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` with no candidate:
+aria2 dynsym:27 at 4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at
+262,292; git dynsym:262 at 2,599,656; caddy dynsym:140 at 0x4714f8; and
+git-lfs dynsym:83 at 0x4684a8. The 14/20 baseline remains attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at code/evidence head `a424d30`; run #48880649018 at `4e54397`, #48868451575
+at `b0bd7db`, and #48855581996 at `6c760e5` are historical hosted records.
+Nightly and release remain open. This docs-only commit becomes the PR head;
+its CI confirms documentation only and does not re-verify the matrix.
+
+Local verification after `28cc428`: the Release test-project build completed
+with zero warnings/errors, and the direct-invocation focused harness passed
+11/11 cases. `DuplicatePairDestinationsCannotRetainTrustedRegisterProvenance`
+covers LDP, LDNP, LDPSW, LDXP, and LDAXP duplicate destinations;
+`WritebackLoadCannotAliasItsDataDestination` covers pair and scalar writeback
+aliases; the existing positive `StackPairX30SaveUsesSecondElementSlotForReload`
+and three review-7 lane regressions remain green. Four of the seven new
+review-8 cases were red before the fix. The filtered VSTest host did not
+connect within 180 seconds, so no VSTest suite pass is claimed.
+
+The six locked ELF members matched policy hashes before fresh local Release
+CLI replays. All six exited 4 without candidate publication and retained
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`: aria2 dynsym:27 at
+4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at 262,292; git
+dynsym:262 at 2,599,656; caddy dynsym:140 at 4,658,424; and git-lfs dynsym:83
+at 4,621,480. These x86_64 runs do not execute AArch64 target behavior.
+
+## PR #61 confirmation re-review 9 — X30 loads and writeback provenance
+
+The inventory now clears X30 stack-base facts when a handled scalar or pair
+load restores the independent saved-link value. BL/BLR writes also clear the
+prior X30 stack-base value; an unmodeled writeback base is invalidated after
+all decoded destinations have been processed, and a writeback data destination
+that aliases its base is compared by architectural register identity across
+W/X views. Exact supported writeback updates retain only the newly derived
+base value and clear stale code-address facts. Regressions
+`HandledX30LoadCannotReuseItsOldStackBaseForAnotherLoad`,
+`CallLinkRegisterWriteCannotRetainOldStackBaseProvenance`,
+`PairWritebackRejectsWViewDestinationAliasingXViewBase`, and
+`UnclassifiedScalarWritebackCannotRetainOldStackBaseProvenance` cover these
+paths. The call regression was red before the fix: stale X30 provenance let a
+post-call load recover a stack spill and reach an external return; it now
+rejects. The other three regressions were also red before their corresponding
+restore/writeback fixes.
+
+The current hosted PR-tier record is run
+[#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
+green and PR-clean at code/evidence head `986bec0`. It records 14 validated
+positives / 20 rejections across 34 selected rows; all six Slice 8 rows remain
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`, matching local
+outcomes, with no candidate.
+The original 14/20 baseline remains attributed to run
+[#48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+at `a424d30`. Run #48880649018 at `4e54397` and #48868451575 at `b0bd7db` are
+historical hosted records. Nightly and release remain open. This docs-only
+commit becomes the PR head; its CI confirms documentation only and does not
+re-verify the matrix.
+
+Local verification: the Release CLI build passed with zero warnings/errors.
+A direct-invocation harness passed 10/10 focused checks, including the four
+new regressions, the existing positive stack-pair restore, three lane-order
+regressions, and two scalar/pair writeback-alias cases. The filtered VSTest
+run again failed to connect to its testhost within 90 seconds; no VSTest suite
+pass is claimed. The six locked ELF digests matched policy. Fresh Release CLI
+replays all exited 4 without candidate publication and retained
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`: aria2 dynsym:27 at
+4,740; cpio dynsym:141 at 92,644; gnu-tar dynsym:240 at 262,292; git
+dynsym:262 at 2,599,656; caddy dynsym:140 at 4,658,424; and git-lfs
+dynsym:83 at 4,621,480. These x86_64 runs do not execute AArch64 target
+behavior.
+
+## PR #61 CI regression — HostContext callback revalidation scope
+
+Hosted run [#48725987218](https://github.com/SMlc666/urprotect/actions/runs/48725987218), code head `8b733b6`, failed managed tests (13 dynamic-import owner, 4 static-function-pointer owner, 21 shared-jump-table cases), `protection-and-tls`, `musl-container-smoke`, and `bionic-native-arm64`. The common first failure was `HostContextCallbackOwnerValidator` returning `SemanticPlanMalformed` because it required a HostContext-specific closed-entry proof whenever the publication profile was `HostContextEntry`, even when the selected helper did not use the HostContext X0 callback ABI. Retained `urp_entry`/selected-function bytes in the failing protection, musl, and Bionic records had no BLR for the selected jump-table/helper path; the producers completed, then rehydration failed. The Bionic native runtime itself passed. The later artifact/checksum complaints were consequences of that rehydration failure.
+
+This was an over-scoped callback check, not evidence that the fixtures violated the route inventory. Dynamic-import and static-function-pointer BLR proofs do **not** receive an exemption from the round-3 single-entry discipline: the common publication gate still identifies every selected non-TLSDESC BLR's exact source function and requires source-digest-bound closed-entry evidence, and the corresponding owner contracts independently rederive their source claims. The TLSDESC path remains covered by its separate validated contract. The shared-jump-table path is not a BLR callback proof; it continues through its own source-derived jump-table owner validator. The failed managed assertions still reject forged owner evidence and accept valid publication after the callback check is scoped; their tamper expectations were not relaxed.
+
+The callback validator now runs source X0/callback rederivation when a typed HostContext callback claim exists, or when the exact selected `urp_entry` contains a BLR that is not accepted by the complete source-bound TLSDESC validator—even if the retained callback set is empty, so omitted callback claims still reject. An exact marker-validated TLSDESC call is not a HostContext callback: its binding, descriptor ownership, relocation markers, decoded source instructions, and retained snapshot projection are already revalidated by the separate TLSDESC contract. A malformed or mismatched marker receives no bypass. An exact selected entry with no applicable BLR or an unrelated helper selected under the HostContext loader profile does not require callback inventory. Undecodable exact-entry bytes fail closed. The publication-boundary validator uses the same source-bound function-owner evidence provider as the common BLR gate. This leaves dynamic-import, static-function-pointer, and jump-table validators active and independent.
+
+Local verification for the prior scope change: Release build passed with 0 warnings/errors. A direct invocation harness passed 41/41 affected cases: the HostContext scope/omission regressions plus HostContext tamper coverage, all 13 previously failing dynamic-import cases, all 4 static-function-pointer cases, and all 21 shared-jump-table cases. The standard VSTest host could not connect to its testhost, including for one filtered test; no VSTest-suite pass is claimed. In run #48735300773 the musl and Bionic lanes pass; managed-tests has only the previously identified FIFO flake for director rerun.
+
+### PR #61 CI follow-up — TLSDESC HostContext-entry rehydration
+
+Hosted run [#48735300773](https://github.com/SMlc666/urprotect/actions/runs/48735300773), code head `b0a2fd9`, did not emit `native-image.bin` for `tlsdesc.host-context-entry.glibc.current-thread`. Its retained `stage.json` shows the protected-image producer passed and completed; the retained rehydration record failed with `SemanticPlanMalformed: HostContext callback claims require a source-derived closed-entry HostContext proof context.` The failure was in callback applicability, not the closed-entry route inventory, X30 tracking, lifecycle inventory, alias checks, or producer. The selected source entry contains the marker-bound TLSDESC resolver BLR and has no HostContext callback claim.
+
+The applicability scan had treated every decoded BLR as a possible HostContext callback. It now excludes only a BLR accepted by the same complete `IsValidatedTlsDescCall` source/snapshot check already used by the common publication gate. That validator binds the unique TLSDESC relocation and descriptor owner, validates the ordered static relocation markers, re-decodes and re-projects source instructions, and compares them with the retained snapshot. A changed or ambiguous BLR still enters callback revalidation and receives no general BLR exemption. Regression `HostContextCallbackApplicabilitySkipsOnlyTheValidatedTlsDescBlr` pins the exact valid fixture and a source-mutated BLR X2 case; it failed with the prior unconditional BLR rule and passes with the narrow predicate.
+
+Local verification: Release test-project and direct-regression-runner builds passed with zero warnings/errors; the focused regression plus two existing TLSDESC integration methods passed by direct invocation. Replaying the retained run inputs through the rebuilt CLI produced a passed rehydration record and a 131,480-byte Native Image. The architecture-boundary check passed. This x86_64 host did not execute the AArch64 HostContext image. Hosted run [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842) at code/evidence head `986bec0` is the current confirmation; this documentation commit's CI verifies documentation and does not re-verify the matrix.

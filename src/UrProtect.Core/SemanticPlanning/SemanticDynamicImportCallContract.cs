@@ -289,6 +289,22 @@ internal static class SemanticDynamicImportCallContract
                     valid = false;
                 }
 
+                var hasDefinedNameCollision = false;
+                if (nameMatches
+                    && !ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(
+                        source,
+                        sourceName,
+                        out hasDefinedNameCollision))
+                {
+                    Error(diagnostics, "The source image's loader-visible dynamic symbol names cannot be completely validated for this imported GLOB_DAT name.", import.RelocationOffset);
+                    valid = false;
+                }
+                else if (nameMatches && hasDefinedNameCollision)
+                {
+                    Error(diagnostics, "The imported GLOB_DAT name has a same-name defined loader-visible dynamic symbol in this image and may resolve back to an in-image entry.", import.RelocationOffset);
+                    valid = false;
+                }
+
                 if (!TryProjectVersionFacts(source, import.SymbolIndex, out var versionIndex, out var versionRequirement, out var versionError)
                     || versionIndex != import.SymbolVersionIndexRaw
                     || versionRequirement != import.VersionRequirement)
@@ -387,6 +403,17 @@ internal static class SemanticDynamicImportCallContract
         var valid = true;
         foreach (var sourceInstruction in sourceInstructions.OrderBy(instruction => instruction.Address))
         {
+            if (sourceInstruction.Decode.Instruction is { IsIndirectCall: true } indirectCall
+                && !string.Equals(indirectCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                Error(
+                    diagnostics,
+                    "The selected indirect call form is not supported by the dynamic-import owner contract.",
+                    sourceInstruction.Address);
+                valid = false;
+                continue;
+            }
+
             if (externalProviderGotPageProducers.Contains(sourceInstruction.Address))
             {
                 // The external signed-relative table contract independently proves

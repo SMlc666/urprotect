@@ -41,6 +41,8 @@ public sealed record RehydrationOptions(
 {
     /// <summary>Trusted host-only provider input required to rederive external-table proofs.</summary>
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
+
+    internal Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? IndirectCallOwnerEvidenceProviderFactory { get; init; }
 }
 
 public sealed record NativeImageDescriptor(
@@ -250,7 +252,13 @@ public static class GenericRehydrationEngine
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
         if (document is not null && sourceFile is not null)
         {
-            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(sourceFile, document, diagnostics);
+            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
+                sourceFile,
+                document,
+                diagnostics,
+                options.IndirectCallOwnerEvidenceProviderFactory,
+                options.ExpectedProfile,
+                options.ExpectedEntrySymbol);
             if (semanticSnapshot is not null && !diagnostics.HasErrors)
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
@@ -376,7 +384,10 @@ public static class GenericRehydrationEngine
     private static SemanticPlanSnapshot? ValidateSemanticPlanSnapshotPresence(
         ElfFile source,
         ProtectedImageDocument document,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory,
+        ProtectedImageProfile expectedProfile,
+        string? expectedEntrySymbol)
     {
         var regions = document.Operations.OfType<ProtectedImageEmitRegion>().ToArray();
         var selectedTlsRelocations = source.TlsMetadata.StaticRelocations
@@ -426,24 +437,49 @@ public static class GenericRehydrationEngine
         }
 
         var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
-        if (!SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
+        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
+            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
+        if (!ValidateRetainedIndirectCallOwnerDispatch(source, decoded.Snapshot, diagnostics)
+            || !ValidateClosedEntryForSelectedIndirectCalls(
+                source,
+                document,
+                decoded.Snapshot,
+                indirectCallFunctionOwnerEvidenceProvider,
+                diagnostics)
+            || !HostContextCallbackOwnerValidator.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                expectedProfile,
+                expectedEntrySymbol,
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
+            || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
-                diagnostics)
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics)
+            || !InImageFunctionCallOwnerValidator.ValidateSourceElf(
+                source,
+                decoded.Snapshot,
+                diagnostics,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
-                diagnostics)
+                diagnostics,
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider)
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
@@ -463,7 +499,13 @@ public static class GenericRehydrationEngine
             // Non-TLS semantic plans, including indirect-target plans, are
             // validated by the canonical codec and retained as the rehydration
             // handoff contract. They do not require PT_TLS projection.
-            return ValidateDynamicImportLogicalOutputMap(source, document, decoded.Snapshot, diagnostics)
+            return ValidateDynamicImportLogicalOutputMap(
+                    source,
+                    document,
+                    decoded.Snapshot,
+                    diagnostics,
+                    unwindFdeOwnerEvidenceProvider,
+                    indirectCallFunctionOwnerEvidenceProvider)
                 ? decoded.Snapshot : null;
         }
 
@@ -595,7 +637,13 @@ public static class GenericRehydrationEngine
             }
         }
 
-        return valid && ValidateDynamicImportLogicalOutputMap(source, document, decoded.Snapshot, diagnostics)
+        return valid && ValidateDynamicImportLogicalOutputMap(
+            source,
+            document,
+            decoded.Snapshot,
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider)
             ? decoded.Snapshot : null;
     }
 
@@ -1128,7 +1176,9 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
             .OrderBy(function => function.SourceRange.VirtualAddress.Value)
@@ -1193,7 +1243,7 @@ public static class GenericRehydrationEngine
         }
 
         // The snapshot cannot erase all three import-owner carriers to evade per-owner
-        // validation: every source BLR inside a selected emitted region retains one
+        // validation: every source indirect call inside a selected emitted region retains one
         // independently projected instruction and one indirect-target extension.
         foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
         {
@@ -1242,9 +1292,18 @@ public static class GenericRehydrationEngine
                     raw,
                     decoded));
 
-                if (!string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase)
-                    || decoded.Instruction.ControlFlow != Aarch64ControlFlowKind.IndirectBranch)
+                if (!decoded.Instruction.IsIndirectCall)
                 {
+                    continue;
+                }
+
+                if (!string.Equals(decoded.Instruction.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected indirect call form has no recognized source-revalidated owner contract.",
+                        address.Value);
+                    valid = false;
                     continue;
                 }
 
@@ -1281,6 +1340,16 @@ public static class GenericRehydrationEngine
                     continue;
                 }
 
+                if (!HasSourceRevalidatedBlrOwner(snapshot, address, targetExtensions[0]))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                        "A selected BLR target has no recognized source-revalidated owner contract.",
+                        address.Value);
+                    valid = false;
+                    continue;
+                }
+
                 var projection = Aarch64SemanticInstructionProjector.Project(
                     new Aarch64FunctionInstruction(fileOffset, address.Value, raw, decoded));
                 if (!projection.IsSuccess
@@ -1310,7 +1379,9 @@ public static class GenericRehydrationEngine
                 snapshot,
                 selectedSourceRangesForImportValidation,
                 sourceInstructionsForImportValidation,
-                diagnostics))
+                diagnostics,
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider))
         {
             valid = false;
         }
@@ -1318,7 +1389,321 @@ public static class GenericRehydrationEngine
         return valid;
     }
 
-    private static bool IsValidatedTlsDescCall(
+    private static bool HasSourceRevalidatedBlrOwner(
+        SemanticPlanSnapshot snapshot,
+        VirtualAddress callAddress,
+        SemanticIndirectTargetExtension targetExtension)
+    {
+        if (targetExtension.SourceAddress != callAddress
+            || targetExtension.SourceInstruction != SemanticEntityId.Instruction(callAddress))
+        {
+            return false;
+        }
+
+        var target = targetExtension.Target;
+        if (target.Resolution == SemanticTargetResolution.Exact)
+        {
+            var staticOwners = snapshot.Extensions
+                .OfType<SemanticStaticFunctionPointerCallExtension>()
+                .Where(owner => owner.CallAddress == callAddress)
+                .ToArray();
+            return staticOwners.Length == 1
+                && targetExtension.Diagnostic == SemanticStaticFunctionPointerCallContract.ProofKind
+                && target.Identity == staticOwners[0].TargetMappingIdentity
+                && target.SourceAddress == staticOwners[0].TargetSourceRange.VirtualAddress;
+        }
+
+        if (target.Resolution != SemanticTargetResolution.RuntimeResolved
+            || target.RuntimeBinding is not { } binding)
+        {
+            return false;
+        }
+
+        // These runtime families have independent source rederivation earlier
+        // in Rehydrate: HostContextCallbackOwnerValidator,
+        // SemanticDynamicImportCallContract, and
+        // InImageFunctionCallOwnerValidator respectively. Keep this dispatch
+        // exhaustive so a profile-level helper scope cannot bless an unknown
+        // RuntimeResolved string as its own proof.
+        if (binding.StartsWith("aarch64:host-context:", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        if (binding.StartsWith("aarch64:elf-import:", StringComparison.Ordinal))
+        {
+            var imports = snapshot.Extensions
+                .OfType<SemanticDynamicImportCallExtension>()
+                .Where(owner => owner.CallAddress == callAddress
+                    && string.Equals(owner.RuntimeBinding, binding, StringComparison.Ordinal))
+                .ToArray();
+            return imports.Length == 1;
+        }
+
+        return binding.StartsWith("aarch64:in-image-function:", StringComparison.Ordinal);
+    }
+
+    internal static bool ValidateRetainedIndirectCallOwnerDispatch(
+        ElfFile source,
+        SemanticPlanSnapshot snapshot,
+        DiagnosticBag diagnostics)
+    {
+        var targetsByAddress = snapshot.Extensions
+            .OfType<SemanticIndirectTargetExtension>()
+            .GroupBy(extension => extension.SourceAddress.Value)
+            .ToDictionary(group => group.Key, group => group.ToArray());
+        foreach (var instruction in snapshot.Plan.Instructions.Where(
+                     SemanticIndirectCallClassifier.IsIndirectCall))
+        {
+            var address = instruction.SourceVirtualAddress;
+            if (!TryDecodeSourceInstruction(source, address.Value, out var decodedSourceCall)
+                || !decodedSourceCall.IsIndirectCall
+                || !string.Equals(decodedSourceCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A retained indirect call form has no recognized source-revalidated owner contract.",
+                    address.Value);
+                return false;
+            }
+
+            if (IsValidatedTlsDescCall(source, snapshot, address))
+            {
+                continue;
+            }
+
+            if (!targetsByAddress.TryGetValue(address.Value, out var targets)
+                || targets.Length != 1
+                || !HasSourceRevalidatedBlrOwner(snapshot, address, targets[0]))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A retained indirect-call target has no recognized source-revalidated owner contract.",
+                    address.Value);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryDecodeSourceInstruction(
+        ElfFile source,
+        ulong address,
+        out Aarch64Instruction instruction)
+    {
+        instruction = null!;
+        if (!source.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(address),
+                sizeof(uint),
+                out var fileOffset)
+            || fileOffset.Value > (ulong)source.Bytes.Length
+            || sizeof(uint) > (ulong)source.Bytes.Length - fileOffset.Value)
+        {
+            return false;
+        }
+
+        var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+            source.Bytes.Span.Slice(checked((int)fileOffset.Value), sizeof(uint)));
+        var decoded = new AsmStoneAdapter().Decode(encoding, address);
+        if (!decoded.IsSuccess || decoded.Instruction is null)
+        {
+            return false;
+        }
+
+        instruction = decoded.Instruction;
+        return true;
+    }
+
+    private static bool ValidateClosedEntryForSelectedIndirectCalls(
+        ElfFile source,
+        ProtectedImageDocument document,
+        SemanticPlanSnapshot snapshot,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        DiagnosticBag diagnostics)
+    {
+        var selectedRanges = new List<SemanticSourceRange>();
+        var sourceInstructions = new List<Aarch64FunctionInstruction>();
+        var decoder = new AsmStoneAdapter();
+        long instructionCount = 0;
+        foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
+        {
+            if (region.SourceSize == 0
+                || region.SourceSize % sizeof(uint) != 0
+                || !source.LoadMap.TryVirtualAddressToFileOffset(
+                    region.SourceAddress,
+                    region.SourceSize,
+                    out var fileOffset)
+                || fileOffset.Value > (ulong)source.Bytes.Length
+                || region.SourceSize > (ulong)source.Bytes.Length - fileOffset.Value)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected region cannot be scanned for indirect-call claims during closed-entry publication revalidation.",
+                    region.SourceAddress.Value);
+                return false;
+            }
+
+            selectedRanges.Add(new SemanticSourceRange(fileOffset, region.SourceAddress, region.SourceSize));
+            var regionInstructions = region.SourceSize / sizeof(uint);
+            if (instructionCount > SemanticPlanSnapshotLimits.MaximumInstructions - (long)regionInstructions)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanSnapshotLimitExceeded,
+                    "Closed-entry BLR revalidation exceeds the aggregate selected-instruction limit.",
+                    region.SourceAddress.Value);
+                return false;
+            }
+
+            instructionCount += checked((long)regionInstructions);
+            for (ulong relative = 0; relative < region.SourceSize; relative += sizeof(uint))
+            {
+                var address = checked(region.SourceAddress.Value + relative);
+                var sourceOffset = checked(fileOffset.Value + relative);
+                var encoding = BinaryPrimitives.ReadUInt32LittleEndian(source.Bytes.Span.Slice(
+                    checked((int)sourceOffset), sizeof(uint)));
+                var decoded = decoder.Decode(encoding, address);
+                if (!decoded.IsSuccess || decoded.Instruction is null)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.SemanticPlanMalformed,
+                    "A selected source instruction cannot be decoded for closed-entry indirect-call revalidation.",
+                        address);
+                    return false;
+                }
+
+                sourceInstructions.Add(new Aarch64FunctionInstruction(
+                    sourceOffset,
+                    address,
+                    encoding,
+                    decoded));
+            }
+        }
+
+        return ValidateClosedEntryForSelectedIndirectCalls(
+            source,
+            snapshot,
+            selectedRanges,
+            sourceInstructions,
+            diagnostics,
+            indirectCallFunctionOwnerEvidenceProvider);
+    }
+
+    private static bool ValidateClosedEntryForSelectedIndirectCalls(
+        ElfFile source,
+        SemanticPlanSnapshot snapshot,
+        IReadOnlyList<SemanticSourceRange> selectedRanges,
+        IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
+        DiagnosticBag diagnostics,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+    {
+        var functionEntries = snapshot.AddressMap.Functions
+            .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
+            .ToArray();
+        var checkedFunctions = new HashSet<(ulong Start, ulong Size)>();
+        var valid = true;
+
+        foreach (var instruction in sourceInstructions)
+        {
+            if (instruction.Decode.Instruction is not { IsIndirectCall: true } decodedCall
+                || !selectedRanges.Any(range => instruction.Address >= range.VirtualAddress.Value
+                    && instruction.Address - range.VirtualAddress.Value < range.Size)
+                || IsValidatedTlsDescCall(source, snapshot, new VirtualAddress(instruction.Address)))
+            {
+                continue;
+            }
+
+            if (!string.Equals(decodedCall.Mnemonic, "BLR", StringComparison.OrdinalIgnoreCase))
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "The selected indirect call form has no recognized source-revalidated owner contract.",
+                    instruction.Address);
+                valid = false;
+                continue;
+            }
+
+            var containingFunctions = functionEntries.Where(entry =>
+                    instruction.Address >= entry.SourceRange.VirtualAddress.Value
+                    && instruction.Address - entry.SourceRange.VirtualAddress.Value < entry.SourceRange.Size)
+                .ToArray();
+            if (containingFunctions.Length != 1)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected indirect call cannot be assigned to one exact source function for closed-entry revalidation.",
+                    instruction.Address);
+                valid = false;
+                continue;
+            }
+
+            var function = containingFunctions[0];
+            var functionStart = function.SourceRange.VirtualAddress.Value;
+            var functionSize = function.SourceRange.Size;
+            if (!checkedFunctions.Add((functionStart, functionSize)))
+            {
+                continue;
+            }
+
+            var sourceSymbols = source.FunctionSymbols.Where(symbol =>
+                    symbol.Value == functionStart
+                    && symbol.Size == functionSize)
+                .Distinct()
+                .ToArray();
+            if (sourceSymbols.Length == 0
+                || functionSize == 0
+                || functionStart > ulong.MaxValue - functionSize)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected indirect call has no unique exact source function symbol for closed-entry revalidation.",
+                    functionStart);
+                valid = false;
+                continue;
+            }
+
+            var functionEnd = functionStart + functionSize;
+            var evidenceRows = new List<Aarch64IndirectCallClosedEntryEvidence>();
+            foreach (var sourceSymbol in sourceSymbols)
+            {
+                if (!indirectCallFunctionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
+                        source,
+                        sourceSymbol,
+                        functionStart,
+                        functionEnd,
+                        out var evidence)
+                    || evidence is null
+                    || evidence.FunctionStart != functionStart
+                    || evidence.FunctionEnd != functionEnd
+                    || !string.Equals(
+                        evidence.SourceSha256,
+                        Sha256(source.Bytes.Span),
+                        StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity))
+                {
+                    evidenceRows.Clear();
+                    break;
+                }
+
+                evidenceRows.Add(evidence);
+            }
+
+            if (evidenceRows.Count != sourceSymbols.Length
+                || evidenceRows.Select(evidence => evidence.EntryInventoryIdentity)
+                    .Distinct(StringComparer.Ordinal).Count() != 1)
+            {
+                diagnostics.Error(
+                    DiagnosticCode.SemanticPlanMalformed,
+                    "A selected indirect call cannot be published without a source-bound, independently rederived closed-entry inventory.",
+                    instruction.Address);
+                valid = false;
+            }
+        }
+
+        return valid && !diagnostics.HasErrors;
+    }
+
+    internal static bool IsValidatedTlsDescCall(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         VirtualAddress address)

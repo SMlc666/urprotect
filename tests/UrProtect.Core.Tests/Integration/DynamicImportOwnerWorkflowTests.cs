@@ -110,6 +110,66 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void ProductionDefaultRehydrationRejectsDynamicImportClaimWithoutClosedEntryInventory()
+    {
+        var scenario = CreateScenario();
+        var decoded = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var snapshotOperation = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        var dynamicOwner = Assert.Single(snapshot.Snapshot!.Extensions.OfType<SemanticDynamicImportCallExtension>());
+        Assert.Contains(snapshot.Snapshot.Extensions, extension => extension is SemanticIndirectTargetExtension target
+            && target.SourceInstruction == dynamicOwner.CallIdentity);
+        var withoutDynamicOwner = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+            snapshot.Snapshot.AddressMap,
+            snapshot.Snapshot.Plan.Instructions,
+            snapshot.Snapshot.Plan.Fixups,
+            snapshot.Snapshot.Extensions.Where(extension => extension switch
+            {
+                SemanticDynamicImportCallExtension => false,
+                SemanticIndirectTargetExtension target => target.SourceInstruction != dynamicOwner.CallIdentity,
+                SemanticRelocationBindingExtension binding => binding.RelocationSite != dynamicOwner.RelocationSiteIdentity,
+                _ => true,
+            }),
+            snapshot.Snapshot.Plan.Diagnostics));
+        Assert.True(withoutDynamicOwner.IsSuccess, string.Join(Environment.NewLine, withoutDynamicOwner.Diagnostics));
+        var operations = decoded.Image.Operations.Select(operation => operation is ProtectedImageSemanticPlanSnapshot
+            ? new ProtectedImageSemanticPlanSnapshot(withoutDynamicOwner.Snapshot!)
+            : operation).ToArray();
+        var tamperedArtifact = ProtectedImageCodec.Encode(decoded.Image with { Operations = operations });
+        Assert.True(tamperedArtifact.IsSuccess, string.Join(Environment.NewLine, tamperedArtifact.Diagnostics));
+        var options = scenario.RehydrationOptions with
+        {
+            IndirectCallOwnerEvidenceProviderFactory = null,
+        };
+
+        var retainedOwnerResult = GenericRehydrationEngine.Rehydrate(
+            scenario.Source,
+            scenario.Artifact,
+            options);
+        Assert.False(retainedOwnerResult.IsSuccess);
+        Assert.Null(retainedOwnerResult.NativeImage);
+        Assert.Contains(retainedOwnerResult.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+
+        var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact.ArtifactBytes!, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(
+                "no recognized source-revalidated owner contract",
+                StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void VersionedObjectGlobDatDataReferenceRetainsItsExactSourceOwner()
     {
         var source = CreateVersionedObjectImportSource();
@@ -289,7 +349,8 @@ public sealed class DynamicImportOwnerWorkflowTests
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
 
-        var emitted = new ProtectedImageProducer().Emit(
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(
@@ -305,6 +366,68 @@ public sealed class DynamicImportOwnerWorkflowTests
         Assert.Contains(emitted.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
             && diagnostic.Message.Contains("DT_VERNEED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protection")]
+    public void SameNameDefinedDynamicExportCannotBeProvenAsImportOwner()
+    {
+        var source = RebindUndefinedImportNameToEntryExport(
+            File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath)));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var function = Assert.Single(parsed.File!.FunctionSymbols, symbol =>
+            symbol.IsDynamic && string.Equals(symbol.Name, HostContextContract.EntrySymbol, StringComparison.Ordinal));
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, function.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                Sha256(source),
+                requestHash));
+
+        Assert.False(emitted.IsSuccess);
+        Assert.Contains(emitted.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("same-name", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void SourceRevalidationRejectsSameNameDefinedDynamicExport()
+    {
+        var scenario = CreateScenario();
+        var image = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decoded = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+
+        var changedSource = RebindUndefinedImportNameToEntryExport(scenario.Source);
+        var parsed = ElfParser.Parse(changedSource);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var diagnostics = new DiagnosticBag();
+        var valid = SemanticDynamicImportCallContract.ValidateSourceElf(
+            parsed.File!,
+            decoded.Snapshot!,
+            diagnostics);
+
+        Assert.False(valid);
+        Assert.Contains(diagnostics, diagnostic =>
+            diagnostic.Message.Contains("same-name", StringComparison.OrdinalIgnoreCase));
     }
 
     [Theory]
@@ -325,6 +448,24 @@ public sealed class DynamicImportOwnerWorkflowTests
         var scenario = edge == "intervening-edge-forged-runtime-binding"
             ? CreateScenarioWithInterveningControlFlowEdge()
             : CreateScenario();
+        if (edge == "intervening-edge-forged-runtime-binding")
+        {
+            // Keep the interval-specific negative meaningful: the intact claim
+            // must fail because the source provenance interval crosses the edge.
+            // The forged variant below is rejected earlier by exhaustive BLR
+            // dispatch because it no longer carries a recognized owner.
+            var intervalResult = GenericRehydrationEngine.Rehydrate(
+                scenario.Source,
+                scenario.Artifact,
+                scenario.RehydrationOptions);
+            Assert.False(intervalResult.IsSuccess);
+            Assert.Null(intervalResult.NativeImage);
+            Assert.Contains(intervalResult.Diagnostics, diagnostic =>
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
+                && diagnostic.Message.Contains(
+                    "not contained in one canonical source basic block",
+                    StringComparison.Ordinal));
+        }
         var tamperedArtifact = edge is "producer-after-call" or "adrp-target"
             ? RefreshChecksumsAfterRawSnapshotTamper(scenario, edge)
             : RefreshChecksumsAfterTamper(scenario, edge);
@@ -335,23 +476,23 @@ public sealed class DynamicImportOwnerWorkflowTests
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
-        Assert.Contains(result.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
-        if (edge == "remove-owner-forged-runtime-binding")
+        if (edge is "call"
+            or "remove-owner-edges"
+            or "remove-owner-forged-runtime-binding"
+            or "intervening-edge-forged-runtime-binding")
         {
             Assert.Contains(result.Diagnostics, diagnostic =>
-                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
+                diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
                 && diagnostic.Message.Contains(
-                    "owner set does not match BLR calls independently derived",
+                    "no recognized source-revalidated owner contract",
                     StringComparison.Ordinal));
         }
-        else if (edge == "intervening-edge-forged-runtime-binding")
+        else
         {
+            // These mutations preserve a recognized owner carrier and continue
+            // through to the dynamic-import source rederivation diagnostics.
             Assert.Contains(result.Diagnostics, diagnostic =>
-                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch
-                && diagnostic.Message.Contains(
-                    "provenance interval reaches a control-flow edge before its BLR call",
-                    StringComparison.Ordinal));
+                diagnostic.Code == DiagnosticCode.SemanticDynamicImportOwnerMismatch);
         }
     }
 
@@ -422,7 +563,8 @@ public sealed class DynamicImportOwnerWorkflowTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
-        var emitted = new ProtectedImageProducer().Emit(
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(
@@ -443,7 +585,10 @@ public sealed class DynamicImportOwnerWorkflowTests
             ProducerId,
             ProducerBuild,
             ConsumerId,
-            ConsumerBuild);
+            ConsumerBuild)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory(),
+        };
         return new Scenario(source, sourceHash, requestHash, artifact, rehydrationOptions);
     }
 
@@ -594,6 +739,37 @@ public sealed class DynamicImportOwnerWorkflowTests
         }
 
         return hash;
+    }
+
+    private static byte[] RebindUndefinedImportNameToEntryExport(byte[] source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)), row =>
+            row.symbol.SectionIndex != 0
+            && string.Equals(
+                ReadDynamicSymbolName(file, row.symbol),
+                HostContextContract.EntrySymbol,
+                StringComparison.Ordinal));
+        var import = Assert.Single(file.DynamicSymbols.Select((symbol, index) => (symbol, index)), row =>
+            row.symbol.SectionIndex == 0
+            && string.Equals(ReadDynamicSymbolName(file, row.symbol), "getpid", StringComparison.Ordinal));
+        var dynsym = Assert.Single(file.SectionHeaders, section => section.Type == ElfConstants.ShtDynSym);
+        var offset = checked((int)dynsym.Offset + (import.index * ElfConstants.SymbolEntrySize64));
+        var bytes = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(offset), entry.symbol.Name);
+        return bytes;
+
+        static string ReadDynamicSymbolName(ElfFile elf, DynamicSymbol symbol)
+        {
+            Assert.True(ElfParserUtilities.TryReadString(
+                elf.DynamicMetadata.StringTable,
+                symbol.Name,
+                out var name));
+            return name;
+        }
     }
 
     private static Scenario CreateScenarioWithInterveningControlFlowEdge()

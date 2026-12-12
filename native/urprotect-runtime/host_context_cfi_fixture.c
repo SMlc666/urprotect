@@ -32,7 +32,10 @@ __asm__(
     ".cfi_def_cfa_offset 32\n"
     ".cfi_offset x29, -32\n"
     ".cfi_offset x30, -24\n"
-    "mov x29, sp\n"
+    // Keep the saved frame slot private to this activation record across the
+    // opaque callback. The CFI rule is SP-relative and does not need X29 to be
+    // copied from SP here.
+    "nop\n"
     "str wzr, [sp, #28]\n"
     "ldr w1, [sp, #28]\n"
     "cmp x0, #0\n"

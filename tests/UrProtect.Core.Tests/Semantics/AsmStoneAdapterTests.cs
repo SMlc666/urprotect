@@ -219,6 +219,39 @@ public sealed class AsmStoneAdapterTests
     }
 
     [Fact]
+    public void AdapterClassifiesAarch64PairStackSaveAndRestoreMemoryEffects()
+    {
+        var adapter = new AsmStoneAdapter();
+        var storePair = adapter.Decode(0xA9BF7BFDu, 0x1000); // STP X29, X30, [SP, #-16]!
+        var loadPair = adapter.Decode(0xA8C17BFDu, 0x1004); // LDP X29, X30, [SP], #16
+
+        Assert.True(storePair.IsSuccess, storePair.Diagnostic);
+        Assert.True(loadPair.IsSuccess, loadPair.Diagnostic);
+        Assert.Equal(Aarch64MemoryEffect.PlainWrite, storePair.Instruction!.MemoryEffect);
+        Assert.Equal(Aarch64MemoryEffect.Read, loadPair.Instruction!.MemoryEffect);
+    }
+
+    [Theory]
+    [InlineData(0xD73F0A11u, "BLRAA")]
+    [InlineData(0xD73F0E11u, "BLRAB")]
+    [InlineData(0xD63F0A1Fu, "BLRAAZ")]
+    [InlineData(0xD63F0E1Fu, "BLRABZ")]
+    public void AdapterClassifiesAuthenticatedRegisterCallsAsIndirectCalls(uint encoding, string mnemonic)
+    {
+        var decoded = new AsmStoneAdapter().Decode(encoding, 0x1000);
+
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal(mnemonic, decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64ControlFlowKind.IndirectBranch, decoded.Instruction.ControlFlow);
+        Assert.True(decoded.Instruction.Properties.HasFlag(Aarch64InstructionProperties.Call));
+        Assert.True(decoded.Instruction.IsIndirectCall);
+        var projection = Aarch64SemanticInstructionProjector.Project(
+            new Aarch64FunctionInstruction(0, 0x1000, encoding, decoded));
+        Assert.True(projection.IsSuccess, string.Join(Environment.NewLine, projection.Diagnostics));
+        Assert.True(SemanticIndirectCallClassifier.IsIndirectCall(projection.Instruction!));
+    }
+
+    [Fact]
     public void AdapterNormalizesAdrpTargetUsingTheSourcePage()
     {
         const ulong instructionAddress = 0x1B50;

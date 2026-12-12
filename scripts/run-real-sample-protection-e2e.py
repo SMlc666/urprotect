@@ -80,6 +80,15 @@ SEMANTIC_PLAN_DIAGNOSTIC_CLASSIFICATIONS = {
 GLOBDAT_OWNER_UNRESOLVED_MESSAGE = (
     "The selected-function GLOB_DAT data reference lacks a matching validated dynamic-symbol import owner."
 )
+BLR_CLOSED_ENTRY_INVENTORY_MESSAGE = (
+    "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming "
+    "direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current "
+    "symbol/FDE and relocation evidence does not establish that inventory."
+)
+BLR_CLOSED_ENTRY_INVENTORY_SUMMARY = (
+    "BLR target provenance requires a source-bound closed-entry inventory for direct-control-flow, "
+    "exception, and unwind transfers."
+)
 UNKNOWN_PRODUCER_OUTCOME = {
     "classification": "Unknown",
     "diagnostic": {
@@ -985,6 +994,34 @@ def _normalized_semantic_plan_producer_outcome(
     }
 
 
+def _closed_entry_failure_is_bound_to_producer_report(
+    function: dict[str, Any],
+    diagnostic: dict[str, Any],
+    producer_report: Any,
+) -> bool:
+    if (
+        function.get("selected") is not True
+        or function.get("transformed") is not False
+        or not isinstance(producer_report, dict)
+        or producer_report.get("success") is not False
+        or producer_report.get("firstFailureStage") != "SemanticPlan"
+        or not isinstance(producer_report.get("output"), dict)
+        or producer_report["output"].get("published") is not False
+    ):
+        return False
+    producer_diagnostics = producer_report.get("diagnostics")
+    if (
+        not isinstance(producer_diagnostics, list)
+        or not all(_producer_diagnostic_is_well_formed(item) for item in producer_diagnostics)
+    ):
+        return False
+    error_diagnostics = [
+        item for item in producer_diagnostics
+        if item.get("severity") == "Error"
+    ]
+    return len(error_diagnostics) == 1 and error_diagnostics[0] == diagnostic
+
+
 def _normalized_producer_outcome(
     function: Any,
     producer_report: Any = None,
@@ -1018,13 +1055,26 @@ def _normalized_producer_outcome(
     if SAFE_MESSAGE.fullmatch(message):
         sanitized_message = message
     elif code == "IndirectTargetUnresolved":
-        match = BLR_TARGET_PROVENANCE.fullmatch(message)
-        if match is None:
-            return UNKNOWN_PRODUCER_OUTCOME.copy()
-        registers = [int(value) for value in re.findall(r"(?:^|,)x([0-9]{1,2})=", match.group("registers"))]
-        if not registers or registers != sorted(set(registers)):
-            return UNKNOWN_PRODUCER_OUTCOME.copy()
-        sanitized_message = match.group("summary")
+        if message == BLR_CLOSED_ENTRY_INVENTORY_MESSAGE:
+            if (
+                classification != "CandidateNeedsValidation"
+                or "offset" not in diagnostic
+                or not _closed_entry_failure_is_bound_to_producer_report(
+                    function,
+                    diagnostic,
+                    producer_report,
+                )
+            ):
+                return UNKNOWN_PRODUCER_OUTCOME.copy()
+            sanitized_message = BLR_CLOSED_ENTRY_INVENTORY_SUMMARY
+        else:
+            match = BLR_TARGET_PROVENANCE.fullmatch(message)
+            if match is None:
+                return UNKNOWN_PRODUCER_OUTCOME.copy()
+            registers = [int(value) for value in re.findall(r"(?:^|,)x([0-9]{1,2})=", match.group("registers"))]
+            if not registers or registers != sorted(set(registers)):
+                return UNKNOWN_PRODUCER_OUTCOME.copy()
+            sanitized_message = match.group("summary")
     else:
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     normalized_diagnostic: dict[str, Any] = {"code": code, "message": sanitized_message}

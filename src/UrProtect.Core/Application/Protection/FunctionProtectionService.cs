@@ -203,6 +203,7 @@ public sealed partial class FunctionProtectionService
 
     private readonly AsmStoneAdapter decoder;
     private readonly IAarch64InstructionEncoder encoder;
+    private readonly Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory;
 
     public FunctionProtectionService(
         AsmStoneAdapter? decoder = null,
@@ -210,6 +211,16 @@ public sealed partial class FunctionProtectionService
     {
         this.decoder = decoder ?? new AsmStoneAdapter();
         this.encoder = encoder ?? new Aarch64InstructionEncoder();
+    }
+
+    internal FunctionProtectionService(
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider> indirectCallOwnerEvidenceProviderFactory,
+        AsmStoneAdapter? decoder = null,
+        IAarch64InstructionEncoder? encoder = null)
+        : this(decoder, encoder)
+    {
+        this.indirectCallOwnerEvidenceProviderFactory = indirectCallOwnerEvidenceProviderFactory
+            ?? throw new ArgumentNullException(nameof(indirectCallOwnerEvidenceProviderFactory));
     }
 
 }

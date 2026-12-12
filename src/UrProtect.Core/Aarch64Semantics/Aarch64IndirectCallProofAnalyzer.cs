@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using UrProtect.Core.Diagnostics;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Aarch64Semantics;
@@ -6,7 +8,11 @@ internal sealed record Aarch64IndirectCallProofResult(
     IReadOnlyDictionary<ulong, Aarch64RuntimeIndirectCallResolution> Resolutions,
     IReadOnlyDictionary<ulong, Aarch64StaticFunctionPointerCallResolution> StaticFunctionPointerResolutions,
     IReadOnlyDictionary<ulong, string> Failures,
-    IReadOnlyList<Aarch64AddressReferenceResolution> AddressReferences);
+    IReadOnlyList<Aarch64AddressReferenceResolution> AddressReferences)
+{
+    public IReadOnlyDictionary<ulong, Diagnostic> FailureDiagnostics { get; init; } =
+        new Dictionary<ulong, Diagnostic>();
+}
 
 /// <summary>
 /// Resolves only selected-function indirect calls whose register, stack, CFG,
@@ -40,7 +46,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFunctionSymbol selectedFunction,
         ulong functionStart,
         ulong functionEnd,
-        Aarch64HostContextProofContext? proofContext)
+        Aarch64HostContextProofContext? proofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(instructions);
@@ -52,7 +59,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
         var conflictingAddressReferences = new HashSet<(ulong PageProducer, ulong LoadAddress)>();
         var callIndices = instructions
             .Select((instruction, index) => (instruction, index))
-            .Where(pair => IsIndirectCall(pair.instruction.Decode.Instruction))
+            .Where(pair => IsIndirectCall(pair.instruction.Decode.Instruction)
+                && !Aarch64FunctionAnalyzer.IsTlsDescCallMarker(
+                    file,
+                    pair.instruction,
+                    functionStart,
+                    functionEnd))
             .ToArray();
         var hasPageRelativeAddressProducer = instructions.Any(instruction =>
             instruction.Decode.Instruction is { } decoded
@@ -81,6 +93,44 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 Array.Empty<Aarch64AddressReferenceResolution>());
         }
 
+        if (callIndices.Length > 0
+            && !HasValidatedClosedEntryEvidence(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                proofContext,
+                functionOwnerEvidenceProvider))
+        {
+            const string closedEntryFailure = "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.";
+            var failureDiagnostics = new Dictionary<ulong, Diagnostic>();
+            foreach (var pair in callIndices)
+            {
+                if (proofContext is not null
+                    && proofContext.TryGetClosedEntryFailureDiagnostic(
+                        file,
+                        selectedFunction,
+                        out var parserDiagnostic))
+                {
+                    failures[pair.instruction.Address] = parserDiagnostic.Message;
+                    failureDiagnostics[pair.instruction.Address] = parserDiagnostic;
+                }
+                else
+                {
+                    failures[pair.instruction.Address] = closedEntryFailure;
+                }
+            }
+
+            return new Aarch64IndirectCallProofResult(
+                resolutions,
+                staticFunctionPointerResolutions,
+                failures,
+                Array.Empty<Aarch64AddressReferenceResolution>())
+            {
+                FailureDiagnostics = failureDiagnostics,
+            };
+        }
+
         var indexByAddress = instructions
             .Select((instruction, index) => (instruction.Address, index))
             .ToDictionary(pair => pair.Address, pair => pair.index);
@@ -107,6 +157,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 file,
                 instruction,
                 before,
+                functionOwnerEvidenceProvider,
                 addressReferences,
                 conflictingAddressReferences);
             foreach (var edge in successors[index])
@@ -152,7 +203,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 continue;
             }
 
-            if (TryProveCall(file, instruction, state, out var resolution, out var runtimeFailure))
+            if (TryProveCall(
+                    file,
+                    selectedFunction,
+                    instruction,
+                    state,
+                    functionOwnerEvidenceProvider,
+                    out var resolution,
+                    out var runtimeFailure))
             {
                 resolutions.Add(instruction.Address, resolution);
                 continue;
@@ -189,6 +247,46 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 .OrderBy(reference => reference.PageProducerAddress)
                 .ThenBy(reference => reference.LoadProducerAddress)
                 .ToArray());
+    }
+
+    private static bool HasValidatedClosedEntryEvidence(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        Aarch64HostContextProofContext? proofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        // HostContext facts do not waive the entry inventory. The application
+        // factory may attach a source-bound inventory for the exact entry only
+        // after scanning the bounded executable image and validating unwind data.
+        if (proofContext?.TryGetClosedEntryEvidence(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                out _) == true)
+        {
+            return true;
+        }
+
+        if (functionOwnerEvidenceProvider is null
+            || !functionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                out var evidence)
+            || evidence is null
+            || evidence.FunctionStart != functionStart
+            || evidence.FunctionEnd != functionEnd
+            || string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity))
+        {
+            return false;
+        }
+
+        var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span));
+        return string.Equals(sourceSha256, evidence.SourceSha256, StringComparison.Ordinal);
     }
 
     private static IReadOnlyList<FlowEdge>[] BuildSuccessors(
@@ -425,6 +523,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || symbolTableSectionIndex >= file.SectionHeaders.Count)
         {
             failure = "The static function-pointer RELA pair does not identify one exact same-image, non-preemptible STT_FUNC symbol and section owner.";
+            return false;
+        }
+
+        if (symbol.Value == selectedFunction.Value && symbol.Size == selectedFunction.Size)
+        {
+            failure = "The static BLR target is the selected function itself; recursive callee-entry register state is not modeled by the instruction-zero provenance CFG.";
             return false;
         }
 
@@ -674,6 +778,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFile file,
         Aarch64FunctionInstruction source,
         FlowState before,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
         ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
     {
@@ -684,7 +789,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
         if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
             || IsIndirectCall(decoded))
         {
-            ApplyCallClobbers(before, state);
+            var calleeAbi = GetCalleeAbi(file, source, before, functionOwnerEvidenceProvider);
+            ApplyCallClobbers(before, state, calleeAbi);
             return state;
         }
 
@@ -738,7 +844,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     if (mnemonic.StartsWith("ldr", StringComparison.OrdinalIgnoreCase)
                         || mnemonic.StartsWith("ldp", StringComparison.OrdinalIgnoreCase))
                     {
-                        TransferLoad(file, source, before, state, addressReferences, conflictingAddressReferences);
+                        TransferLoad(
+                            file,
+                            source,
+                            before,
+                            state,
+                            functionOwnerEvidenceProvider,
+                            addressReferences,
+                            conflictingAddressReferences);
                     }
 
                     return state;
@@ -983,6 +1096,28 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
         var source = ReadRegister(before, inputs[0]);
         var adjustment = isSubtract ? -immediates[0] : immediates[0];
+        if (outputs[0].Width != 64)
+        {
+            // A W-register destination zero-extends the low 32-bit result into
+            // Xn.  It cannot preserve a full ELF/HostContext/stack address fact.
+            // Keep only constant arithmetic, with the architectural modulo-2^32
+            // result; otherwise drop provenance rather than retaining the
+            // pre-truncation address.
+            if (source.Kind == FlowValueKind.Constant
+                && TryAdjustSigned(source.ConstantValue, adjustment, out var wordConstant))
+            {
+                state.Set(
+                    RegisterKey.From(outputs[0]),
+                    FlowValue.Constant(unchecked((uint)wordConstant)).AddProducer(address));
+            }
+            else
+            {
+                state.Set(RegisterKey.From(outputs[0]), FlowValue.Unknown);
+            }
+
+            return true;
+        }
+
         if (TryAdjustAddress(source, adjustment, out var adjusted))
         {
             state.Set(RegisterKey.From(outputs[0]), adjusted.AddProducer(address));
@@ -1026,6 +1161,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         Aarch64FunctionInstruction source,
         FlowState before,
         FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
         ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
     {
@@ -1122,6 +1258,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             .ToArray();
         RelaRelocation? owner = ownerFacts.Length == 1 ? ownerFacts[0] : null;
         Aarch64DynamicImportBinding? import = null;
+        Aarch64RelativeFunctionPointerOwnerEvidence? relativeFunctionPointerOwner = null;
         var invalidImportOwner = (string?)null;
         if (accessSize == sizeof(ulong)
             && destinations[0].Width == 64
@@ -1143,6 +1280,21 @@ internal static class Aarch64IndirectCallProofAnalyzer
             {
                 invalidImportOwner = importFailure;
             }
+        }
+
+        if (accessSize == sizeof(ulong)
+            && destinations[0].Width == 64
+            && baseValue.IsPageRelative
+            && baseValue.PageProducerAddress is not null
+            && owner is { Type: ElfConstants.RArm64Relative } relativeRelocation
+            && functionOwnerEvidenceProvider?.TryResolveRelativeFunctionPointerOwner(
+                file,
+                targetAddress,
+                relativeRelocation,
+                out relativeFunctionPointerOwner) == true)
+        {
+            // The Application provider proves the exact writable slot and
+            // same-image executable target extent from source ELF evidence.
         }
 
         if (baseValue.IsPageRelative
@@ -1189,6 +1341,19 @@ internal static class Aarch64IndirectCallProofAnalyzer
             state.Set(
                 RegisterKey.From(destinations[0]),
                 FlowValue.InvalidOwner(invalidImportOwner).AddProducer(source.Address));
+        }
+        else if (relativeFunctionPointerOwner is not null)
+        {
+            state.Set(
+                RegisterKey.From(destinations[0]),
+                FlowValue.ElfAddress(
+                        relativeFunctionPointerOwner.FunctionOwner.FunctionAddress,
+                        baseValue.PageProducerAddress,
+                        isPageRelative: true,
+                        baseValue.PageAddress)
+                    .WithRelativeFunctionPointerOwner(relativeFunctionPointerOwner)
+                    .WithProducers(baseValue.Producers, baseValue.ProducerOverflow)
+                    .AddProducer(source.Address));
         }
     }
 
@@ -1445,7 +1610,75 @@ internal static class Aarch64IndirectCallProofAnalyzer
         return width > 0 && RangesOverlap(offset, accessSize, value.Offset, width);
     }
 
-    private static void ApplyCallClobbers(FlowState before, FlowState after)
+    private static Aarch64IndirectCallCalleeAbi GetCalleeAbi(
+        ElfFile file,
+        Aarch64FunctionInstruction source,
+        FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        var instruction = source.Decode.Instruction!;
+        if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+        {
+            return instruction.DirectTarget is { } directTarget
+                && functionOwnerEvidenceProvider?.TryResolveFunctionOwner(file, directTarget, out var directOwner) == true
+                && directOwner is not null
+                    ? directOwner.CalleeAbi
+                    : Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        var targetRegister = GetIndirectCallTargetRegister(instruction);
+        if (targetRegister is not { } register)
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        var value = ReadRegister(state, register);
+        if (value.Kind == FlowValueKind.HostCallback)
+        {
+            // The validated HostContext callback contract uses the platform
+            // AAPCS64 function-pointer ABI.
+            return Aarch64IndirectCallCalleeAbi.Aapcs64;
+        }
+
+        if (value.Kind == FlowValueKind.ImportedFunction
+            && value.ImportBinding is { SymbolType: SymbolTypeFunction })
+        {
+            return Aarch64IndirectCallCalleeAbi.Aapcs64;
+        }
+
+        if (value.Kind != FlowValueKind.ElfAddress || functionOwnerEvidenceProvider is null)
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        Aarch64IndirectCallFunctionOwnerEvidence? owner;
+        if (value.RelativeFunctionPointerOwner is { } relativeOwner)
+        {
+            if (!functionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner(
+                    file,
+                    relativeOwner.SlotAddress,
+                    relativeOwner.Relocation,
+                    out var rederivedOwner)
+                || rederivedOwner != relativeOwner
+                || rederivedOwner.FunctionOwner.FunctionAddress != value.Address)
+            {
+                return Aarch64IndirectCallCalleeAbi.Unknown;
+            }
+
+            owner = rederivedOwner.FunctionOwner;
+        }
+        else if (!functionOwnerEvidenceProvider.TryResolveFunctionOwner(file, value.Address, out owner))
+        {
+            return Aarch64IndirectCallCalleeAbi.Unknown;
+        }
+
+        return owner?.CalleeAbi ?? Aarch64IndirectCallCalleeAbi.Unknown;
+    }
+
+    private static void ApplyCallClobbers(
+        FlowState before,
+        FlowState after,
+        Aarch64IndirectCallCalleeAbi calleeAbi)
     {
         // No direct/imported/HostContext call-effect contract currently proves that
         // the callee cannot mutate HostContext memory.  A loaded field or a prior
@@ -1479,6 +1712,17 @@ internal static class Aarch64IndirectCallProofAnalyzer
         for (byte register = 0; register <= CallerSavedRegisterMaximum; register++)
         {
             after.Registers.Remove(new RegisterKey(register, Aarch64RegisterRole.None));
+        }
+
+        if (calleeAbi != Aarch64IndirectCallCalleeAbi.Aapcs64)
+        {
+            // Go ABIInternal has no callee-save registers.  Any other in-image
+            // ABI without explicit effect evidence is unknown, so do not retain
+            // X19-X29 address or ownership facts across that call either.
+            for (byte register = 19; register <= 29; register++)
+            {
+                after.Registers.Remove(new RegisterKey(register, Aarch64RegisterRole.None));
+            }
         }
 
         after.Registers.Remove(new RegisterKey(LinkRegister, Aarch64RegisterRole.None));
@@ -1713,8 +1957,10 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
     private static bool TryProveCall(
         ElfFile file,
+        ElfFunctionSymbol selectedFunction,
         Aarch64FunctionInstruction instruction,
         FlowState state,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         out Aarch64RuntimeIndirectCallResolution resolution,
         out string? failure)
     {
@@ -1818,6 +2064,66 @@ internal static class Aarch64IndirectCallProofAnalyzer
             return true;
         }
 
+        if (value.Kind == FlowValueKind.ElfAddress
+            && functionOwnerEvidenceProvider is not null)
+        {
+            Aarch64IndirectCallFunctionOwnerEvidence? owner;
+            ulong? relativeSlot = null;
+            ulong? relativeRelocationSource = null;
+            if (value.RelativeFunctionPointerOwner is { } relativeOwner)
+            {
+                if (!functionOwnerEvidenceProvider.TryResolveRelativeFunctionPointerOwner(
+                        file,
+                        relativeOwner.SlotAddress,
+                        relativeOwner.Relocation,
+                        out var rederivedOwner)
+                    || rederivedOwner is null
+                    || rederivedOwner != relativeOwner
+                    || rederivedOwner.FunctionOwner.FunctionAddress != value.Address)
+                {
+                    failure = "The in-image BLR target's R_AARCH64_RELATIVE slot or function owner changed across the bounded dataflow route.";
+                    return false;
+                }
+
+                owner = rederivedOwner.FunctionOwner;
+                relativeSlot = rederivedOwner.SlotAddress;
+                relativeRelocationSource = rederivedOwner.Relocation.SourceAddress;
+            }
+            else if (!functionOwnerEvidenceProvider.TryResolveFunctionOwner(file, value.Address, out owner))
+            {
+                owner = null;
+            }
+
+            if (owner is not null
+                && owner.FunctionAddress == value.Address
+                && owner.FunctionSize > 0
+                && !string.IsNullOrWhiteSpace(owner.OwnerIdentity))
+            {
+                if (owner.FunctionAddress == selectedFunction.Value
+                    && owner.FunctionSize == selectedFunction.Size)
+                {
+                    failure = "The BLR target is the selected function itself; recursive callee-entry register state is not modeled by the instruction-zero provenance CFG.";
+                    return false;
+                }
+
+                var relativeSuffix = relativeSlot is { } slot
+                    ? $":relative@{slot:X}:{relativeRelocationSource:X}"
+                    : string.Empty;
+                var binding = $"aarch64:in-image-function:{owner.FunctionAddress:X}:{owner.FunctionSize:X}:{owner.OwnerIdentity}{relativeSuffix}";
+                var proof = relativeSlot is { } relativeSlotAddress
+                    ? $"BLR target 0x{owner.FunctionAddress:X} is loaded through the uniquely owned R_AARCH64_RELATIVE slot 0x{relativeSlotAddress:X}; {owner.OwnerIdentity} identifies its exact same-image executable function extent of {owner.FunctionSize} bytes."
+                    : $"BLR target 0x{owner.FunctionAddress:X} is the exact entry of one same-image executable function extent of {owner.FunctionSize} bytes, owned by {owner.OwnerIdentity}.";
+                resolution = new Aarch64RuntimeIndirectCallResolution(
+                    instruction.Address,
+                    register,
+                    value.Producers,
+                    binding,
+                    proof,
+                    Aarch64RuntimeIndirectCallOwnerKind.InImageFunction);
+                return true;
+            }
+        }
+
         if (value.Kind == FlowValueKind.InvalidOwner && value.Failure is not null)
         {
             failure = value.Failure;
@@ -1905,6 +2211,18 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || string.IsNullOrWhiteSpace(name))
         {
             failure = "The R_AARCH64_GLOB_DAT owner is not one bounded undefined global/weak default-visible NOTYPE/object/function dynamic symbol.";
+            return false;
+        }
+
+        if (!ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(file, name, out var hasDefinedNameCollision))
+        {
+            failure = "The image's loader-visible dynamic symbol names cannot be completely validated for the imported GLOB_DAT name.";
+            return false;
+        }
+
+        if (hasDefinedNameCollision)
+        {
+            failure = "The GLOB_DAT import has a same-name defined loader-visible dynamic symbol in this image and may resolve back to an in-image entry.";
             return false;
         }
 
@@ -2065,10 +2383,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
             : leftStart - rightStart < rightSize;
     }
 
-    private static bool IsIndirectCall(Aarch64Instruction? instruction) => instruction is
-    {
-        ControlFlow: Aarch64ControlFlowKind.IndirectBranch,
-    } && instruction.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase);
+    private static bool IsIndirectCall(Aarch64Instruction? instruction) =>
+        instruction is { IsIndirectCall: true };
 
     private static bool IsTlsDescCallMarkerMnemonic(Aarch64Instruction instruction) =>
         instruction.Mnemonic.Equals("blr", StringComparison.OrdinalIgnoreCase)
@@ -2334,6 +2650,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ulong? PageAddress = null,
         bool IsPageRelative = false,
         Aarch64DynamicImportBinding? ImportBinding = null,
+        Aarch64RelativeFunctionPointerOwnerEvidence? RelativeFunctionPointerOwner = null,
         IReadOnlyList<ulong>? ProducerAddresses = null,
         string? Failure = null,
         bool ProducerOverflow = false)
@@ -2379,6 +2696,9 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 PageAddress: binding.PageAddress,
                 IsPageRelative: true);
 
+        public FlowValue WithRelativeFunctionPointerOwner(Aarch64RelativeFunctionPointerOwnerEvidence owner) =>
+            this with { RelativeFunctionPointerOwner = owner };
+
         public static FlowValue InvalidOwner(string failure) =>
             new(FlowValueKind.InvalidOwner, Failure: failure);
 
@@ -2422,6 +2742,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
             && PageAddress == other.PageAddress
             && IsPageRelative == other.IsPageRelative
             && Equals(ImportBinding, other.ImportBinding)
+            && Equals(RelativeFunctionPointerOwner, other.RelativeFunctionPointerOwner)
             && string.Equals(Failure, other.Failure, StringComparison.Ordinal);
 
         public FlowValue MergeProducers(FlowValue other) =>
@@ -2444,6 +2765,7 @@ public enum Aarch64RuntimeIndirectCallOwnerKind
 {
     HostContextCallback,
     DynamicImport,
+    InImageFunction,
 }
 
 /// <summary>Exact dynamic relocation and symbol owner of a selected indirect-call target.</summary>
