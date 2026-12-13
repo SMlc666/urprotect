@@ -382,10 +382,15 @@ internal sealed class GoPclntabFunctionTable
 {
     private readonly GoPclntabFunctionEntry[] functions;
 
-    private GoPclntabFunctionTable(GoPclntabFunctionEntry[] functions)
+    private GoPclntabFunctionTable(ulong textStart, GoPclntabFunctionEntry[] functions)
     {
+        TextStart = textStart;
         this.functions = functions;
     }
+
+    internal ulong TextStart { get; }
+
+    internal IReadOnlyList<GoPclntabFunctionEntry> Functions => functions;
 
     public bool TryResolve(ulong targetAddress, out Aarch64IndirectCallFunctionOwnerEvidence? evidence)
     {
@@ -416,6 +421,33 @@ internal sealed class GoPclntabFunctionTable
         }
 
         evidence = null;
+        return false;
+    }
+
+    internal bool TryResolveContaining(ulong address, out GoPclntabFunctionEntry function)
+    {
+        var low = 0;
+        var high = functions.Length - 1;
+        while (low <= high)
+        {
+            var middle = low + ((high - low) / 2);
+            var candidate = functions[middle];
+            if (address < candidate.FunctionAddress)
+            {
+                high = middle - 1;
+                continue;
+            }
+
+            if (address - candidate.FunctionAddress < candidate.FunctionSize)
+            {
+                function = candidate;
+                return true;
+            }
+
+            low = middle + 1;
+        }
+
+        function = default;
         return false;
     }
 
@@ -548,7 +580,7 @@ internal sealed class GoPclntabFunctionTable
                 || !reader.TryReadUtf8Z(
                     baseOffset + functionNameStart + nameOffset,
                     functionNameLength - nameOffset,
-                    out _))
+                    out var functionName))
             {
                 return null;
             }
@@ -567,7 +599,8 @@ internal sealed class GoPclntabFunctionTable
             functions.Add(new GoPclntabFunctionEntry(
                 functionAddress,
                 functionEnd - functionAddress,
-                index));
+                index,
+                functionName));
             priorPcOffset = pcOffset;
             priorEnd = functionEnd;
         }
@@ -581,15 +614,16 @@ internal sealed class GoPclntabFunctionTable
             return null;
         }
 
-        return new GoPclntabFunctionTable(functions.ToArray());
+        return new GoPclntabFunctionTable(textStart, functions.ToArray());
     }
 
     private static bool ContainsFileRange(int fileLength, ulong offset, ulong size) =>
         offset <= (ulong)fileLength
         && size <= (ulong)fileLength - offset;
 
-    private readonly record struct GoPclntabFunctionEntry(
+    internal readonly record struct GoPclntabFunctionEntry(
         ulong FunctionAddress,
         ulong FunctionSize,
-        uint Index);
+        uint Index,
+        string Name);
 }

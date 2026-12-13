@@ -13,7 +13,7 @@ namespace UrProtect.Core.Application.Protection;
 /// </summary>
 internal static class HostContextLinkRegisterRouteInventory
 {
-    private const int MaximumInstructions = 65_536;
+    internal const int MaximumInstructions = 65_536;
     private const int MaximumStackSlots = 4_096;
     private const long MaximumStackSlotWork = 1_048_576;
 

@@ -9,6 +9,466 @@ namespace UrProtect.Core.Tests.Application;
 
 public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 {
+    private static readonly string[] SystemstackStubFunctionNames =
+    {
+        "runtime.systemstack_switch",
+        "selected",
+        "other",
+    };
+
+    private static readonly uint[] SystemstackStubFunctionOffsets = { 0, 32, 40 };
+
+    private static readonly string[] SystemstackStubAliasFunctionNames =
+    {
+        "runtime.systemstack_switch_alias",
+        "selected",
+        "other",
+    };
+
+    private static readonly string[] MorestackGuardFunctionNames =
+    {
+        "runtime.morestack",
+        "selected",
+        "other",
+    };
+
+    private static readonly string[] MorestackGuardAliasFunctionNames =
+    {
+        "runtime.morestack_alias",
+        "selected",
+        "other",
+    };
+
+    private static readonly uint[] MorestackGuardFunctionOffsets = { 0, 128, 136 };
+
+    private static readonly string[] GoReflectCallFrameFunctionNames =
+    {
+        "runtime.call65536",
+        "selected",
+        "other",
+    };
+
+    private static readonly string[] GoReflectCallFrameAliasFunctionNames =
+    {
+        "runtime.call65537",
+        "selected",
+        "other",
+    };
+
+    private static readonly uint[] GoReflectCallFrameFunctionOffsets = { 0, 56, 64 };
+
+    private static readonly string[] GoAbortFunctionNames =
+    {
+        "runtime.abort",
+        "selected",
+        "other",
+    };
+
+    private static readonly string[] GoAbortAliasFunctionNames =
+    {
+        "runtime.abort_alias",
+        "selected",
+        "other",
+    };
+
+    private static readonly uint[] GoAbortFunctionOffsets = { 0, 16, 24 };
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsBoundedCanonicalPltRoutes()
+    {
+        var file = CreateLargeGoPclntabElf(instructionCount: 65_552, includeCanonicalPlt: true);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoWeakGotHookRecognizesCanonicalRegisterCopyAlias()
+    {
+        var decoded = new AsmStoneAdapter().Decode(0xaa0103f0, 0x402fc4);
+        Assert.True(decoded.IsSuccess);
+        Assert.True(HostContextClosedEntryInventory.TryGetRegisterCopySource(
+            decoded.Instruction!,
+            destinationRegister: 16,
+            out var sourceRegister));
+        Assert.Equal(1, sourceRegister);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoDebuggerTrapDispositionRequiresExactRuntimeDebugFunctionAndEncoding()
+    {
+        var decoder = new AsmStoneAdapter();
+        var canonical = decoder.Decode(0xD4200000, 0x1000);
+        Assert.True(canonical.IsSuccess);
+        foreach (var functionName in new[]
+        {
+            "runtime.debugCallV2",
+            "runtime.debugCallPanicked",
+            "runtime.debugCall32",
+            "runtime.debugCall64",
+            "runtime.debugCall128",
+            "runtime.debugCall256",
+            "runtime.debugCall512",
+            "runtime.debugCall1024",
+            "runtime.debugCall2048",
+            "runtime.debugCall4096",
+            "runtime.debugCall8192",
+            "runtime.debugCall16384",
+            "runtime.debugCall32768",
+            "runtime.debugCall65536",
+            "debugCall32",
+            "debugCall64",
+            "debugCall128",
+            "debugCall256",
+            "debugCall512",
+            "debugCall1024",
+            "debugCall2048",
+            "debugCall4096",
+            "debugCall8192",
+            "debugCall16384",
+            "debugCall32768",
+            "debugCall65536",
+        })
+        {
+            Assert.True(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
+                functionName,
+                canonical.Instruction!,
+                out var disposition));
+            Assert.Equal($"go-runtime-debugger-breakpoint:{functionName}", disposition);
+        }
+
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
+            "runtime.debugCall16",
+            canonical.Instruction!,
+            out _));
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
+            "debugCallPanicked",
+            canonical.Instruction!,
+            out _));
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
+            "debugCall16",
+            canonical.Instruction!,
+            out _));
+        var noncanonical = decoder.Decode(0xD4200020, 0x1000);
+        Assert.True(noncanonical.IsSuccess);
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
+            "debugCall32",
+            noncanonical.Instruction!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoRt0AbortTrapDispositionRequiresExactOwnerAndWordSequence()
+    {
+        Assert.True(HostContextClosedEntryInventory.TryClassifyGoRuntimeAbortTrapWords(
+            "runtime.rt0_go",
+            functionAddress: 0x1000,
+            functionSize: 0x20,
+            trapAddress: 0x1018,
+            zeroRegisterMove: 0xD2800000,
+            nullPointerStore: 0xF9000000,
+            undefinedWord: 0xBEA71700,
+            undefinedInstruction: 0x00000000,
+            out var disposition));
+        Assert.Equal("go-runtime-rt0-abort-trap-suffix", disposition);
+
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoRuntimeAbortTrapWords(
+            "runtime.startTheWorld",
+            0x1000,
+            0x20,
+            0x1018,
+            0xD2800000,
+            0xF9000000,
+            0xBEA71700,
+            0x00000000,
+            out _));
+        Assert.False(HostContextClosedEntryInventory.TryClassifyGoRuntimeAbortTrapWords(
+            "runtime.rt0_go",
+            0x1000,
+            0x24,
+            0x1018,
+            0xD2800001,
+            0xF9000000,
+            0xBEA71700,
+            0x00000000,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactSystemstackSwitchTerminalUndefinedStub()
+    {
+        var file = CreateGoPclntabElfWithSystemstackSwitchStub();
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsSystemstackStubNearMissesAndSuffixIngress()
+    {
+        foreach (var file in new[]
+        {
+            CreateGoPclntabElfWithSystemstackSwitchStub(mutateBody: true),
+            CreateGoPclntabElfWithSystemstackSwitchStub(mutateOwner: true),
+            CreateGoPclntabElfWithSystemstackSwitchStub(branchIntoTerminalSuffix: true),
+        })
+        {
+            var selected = Assert.Single(file.FunctionSymbols);
+            var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+            Assert.False(provider.TryProveClosedFunctionEntry(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var evidence));
+            Assert.Null(evidence);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactMorestackUndefinedReturnGuard()
+    {
+        var file = CreateGoPclntabElfWithMorestackUndefinedReturnGuard();
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsMorestackGuardNearMissesAndSuffixIngress()
+    {
+        foreach (var file in new[]
+        {
+            CreateGoPclntabElfWithMorestackUndefinedReturnGuard(mutateTail: true),
+            CreateGoPclntabElfWithMorestackUndefinedReturnGuard(mutateOwner: true),
+            CreateGoPclntabElfWithMorestackUndefinedReturnGuard(removeCall: true),
+            CreateGoPclntabElfWithMorestackUndefinedReturnGuard(branchIntoTerminalSuffix: true),
+        })
+        {
+            var selected = Assert.Single(file.FunctionSymbols);
+            var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+            Assert.False(provider.TryProveClosedFunctionEntry(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var evidence));
+            Assert.Null(evidence);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactReflectCallFrameSizeTailTable()
+    {
+        var file = CreateGoPclntabElfWithReflectCallFrameSizeTailTable();
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsReflectCallFrameTableNearMissesAndIngress()
+    {
+        foreach (var file in new[]
+        {
+            CreateGoPclntabElfWithReflectCallFrameSizeTailTable(mutateFrameOffset: true),
+            CreateGoPclntabElfWithReflectCallFrameSizeTailTable(mutateOwner: true),
+            CreateGoPclntabElfWithReflectCallFrameSizeTailTable(removeSelfBranch: true),
+            CreateGoPclntabElfWithReflectCallFrameSizeTailTable(branchIntoTable: true),
+        })
+        {
+            var selected = Assert.Single(file.FunctionSymbols);
+            var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+            Assert.False(provider.TryProveClosedFunctionEntry(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var evidence));
+            Assert.Null(evidence);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactAbortNullDerefUndefinedTail()
+    {
+        var file = CreateGoPclntabElfWithAbortNullDerefUndefinedTail();
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsAbortGuardNearMissesAndSuffixIngress()
+    {
+        foreach (var file in new[]
+        {
+            CreateGoPclntabElfWithAbortNullDerefUndefinedTail(mutateBody: true),
+            CreateGoPclntabElfWithAbortNullDerefUndefinedTail(mutateOwner: true),
+            CreateGoPclntabElfWithAbortNullDerefUndefinedTail(branchIntoTerminalSuffix: true),
+        })
+        {
+            var selected = Assert.Single(file.FunctionSymbols);
+            var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+            Assert.False(provider.TryProveClosedFunctionEntry(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var evidence));
+            Assert.Null(evidence);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoWeakGotInventoryBindsUniqueWeakGlobDatSlotToDynamicSymbol()
+    {
+        var file = CreateGoWeakGotRelocationElf(includeOverlappingWriter: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocations));
+
+        Assert.True(HostContextClosedEntryInventory.TryCreateGoWeakGotRouteInventory(
+            file,
+            relocations!,
+            out var inventory));
+
+        Assert.True(inventory.TryGetSymbol(0x3000, out var symbolName));
+        Assert.Equal("dynsym:1", symbolName);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoWeakGotInventoryRejectsOverlappingDynamicWriter()
+    {
+        var file = CreateGoWeakGotRelocationElf(includeOverlappingWriter: true);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocations));
+
+        Assert.False(HostContextClosedEntryInventory.TryCreateGoWeakGotRouteInventory(
+            file,
+            relocations!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsPclntabBoundedFunctionEntryOffsetTailTable()
+    {
+        var file = CreateGoPclntabElfWithTailOffsetTable(includeInteriorTarget: false);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var parsedTable = GoPclntabFunctionTable.TryParse(file, 64 * 1024 * 1024, 2_000_000);
+        Assert.NotNull(parsedTable);
+        Assert.True(parsedTable!.TryResolve(selected.Value, out var parsedOwner));
+        Assert.Equal(selected.Size, parsedOwner!.FunctionSize);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(selected.Value, evidence!.FunctionStart);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsPclntabBoundedTextOffsetTailTableWithoutTerminator()
+    {
+        var file = CreateGoPclntabElfWithTailOffsetTable(
+            includeInteriorTarget: false,
+            includeTerminator: false);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsTailTableTargetIntoSelectedInterior()
+    {
+        var file = CreateGoPclntabElfWithTailOffsetTable(includeInteriorTarget: true);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
     [Theory]
     [InlineData(false, false)]
     [InlineData(true, true)]
@@ -132,6 +592,307 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Assert.Equal(8UL, owner.FunctionSize);
         Assert.StartsWith("go-pclntab:1:1208:8", owner.OwnerIdentity, StringComparison.Ordinal);
         Assert.False(provider.TryResolveFunctionOwner(file, 0x1209, out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryStreamsPastLegacyWholeImageGraphCap()
+    {
+        const int instructionCount = 65_552;
+        var file = CreateLargeGoPclntabElf(instructionCount);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(selected.Value, evidence!.FunctionStart);
+        Assert.Equal(checked(selected.Value + selected.Size), evidence.FunctionEnd);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactAsyncPreemptionStartupThunk()
+    {
+        var (file, selected) = CreateGoAsyncPreemptionStartupThunkElf();
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [Trait("Category", "Protect")]
+    public void GoAsyncPreemptionStartupThunkRejectsReturningOrMisboundRt0Go(
+        bool allowRt0GoReturn,
+        bool mutateRt0GoTarget)
+    {
+        var (file, selected) = CreateGoAsyncPreemptionStartupThunkElf(
+            allowRt0GoReturn,
+            mutateRt0GoTarget);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoAsyncPreemptSavedProgramCounterCannotSupplyAnUninventoriedEntry()
+    {
+        var original = CreateGoPclntabElf();
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, 0xD61F0360); // BR X27: async-preemption restores a saved PC.
+        WriteUInt32(source, 0x204, 0xD65F03C0);
+        WriteUInt32(source, 0x208, 0xD65F03C0);
+        WriteUInt32(source, 0x20C, 0xD65F03C0);
+        var selected = new ElfFunctionSymbol(
+            "fn1",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1208,
+            Size: 8);
+        var file = new ElfFile(
+            source,
+            original.Header,
+            original.ProgramHeaders,
+            original.SectionHeaders,
+            LoadMap.Create(original.ProgramHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyX27Table()
+    {
+        var (file, selected) = CreateGoX27DispatchTableElf();
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyTenEntryX27Table()
+    {
+        var (file, selected) = CreateGoX27DispatchTableElf(tenEntryVariant: true);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Theory]
+    [InlineData("flag-preserving-cmp-guard")]
+    [InlineData("constant-index")]
+    [InlineData("chained-cfg-dominating-bhi")]
+    [InlineData("nonnegative-loop-signed-ge")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryAcceptsGeneralGuardedReadOnlyX27DispatchForms(string variant)
+    {
+        var (file, selected) = CreateGoGeneralX27DispatchElf(variant);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.True(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Theory]
+    [InlineData("unguarded-x27")]
+    [InlineData("32bit-cmp-with-64bit-load")]
+    [InlineData("clobbered-index-between-bhi-and-adrp")]
+    [InlineData("writable-table")]
+    [InlineData("relocated-table")]
+    [InlineData("interior-target")]
+    [InlineData("branch-into-guarded-sequence")]
+    [InlineData("signed-ge-without-nonnegative-proof")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsUnsafeIndexedX27DispatchVariants(string mutation)
+    {
+        var (file, selected) = CreateGoGeneralX27DispatchElf("flag-preserving-cmp-guard", mutation);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("wrong-owner")]
+    [InlineData("interior-target")]
+    [InlineData("branch-between-adrp-and-add")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryValidatesReflectcallFixedX27Dispatch(string scenario)
+    {
+        var (file, selected) = CreateGoReflectcallX27DispatchElf(scenario);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        var proved = provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence);
+
+        Assert.Equal(scenario == "valid", proved);
+        if (scenario == "valid")
+        {
+            Assert.NotNull(evidence);
+        }
+        else
+        {
+            Assert.Null(evidence);
+        }
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("returning-rt0")]
+    [InlineData("missing-brk")]
+    [InlineData("wrong-owner")]
+    [InlineData("branch-into-epilogue")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryValidatesDebugCallV2Resume(string scenario)
+    {
+        var (file, selected) = CreateGoDebugCallV2ResumeElf(scenario);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        var proved = provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence);
+
+        Assert.Equal(scenario == "valid", proved);
+        if (scenario == "valid")
+        {
+            Assert.NotNull(evidence);
+        }
+        else
+        {
+            Assert.Null(evidence);
+        }
+    }
+
+    [Theory]
+    [InlineData("valid-split-and-literal-multi-zero")]
+    [InlineData("unreferenced-tail-word")]
+    [InlineData("selected-interior-offset-word")]
+    [InlineData("branch-into-literal-pool")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryValidatesLiteralPoolTailsAfterSelfLoop(string scenario)
+    {
+        var (file, selected) = CreateGoLiteralPoolTailElf(scenario);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        var proved = provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence);
+
+        Assert.Equal(scenario == "valid-split-and-literal-multi-zero", proved);
+        if (scenario == "valid-split-and-literal-multi-zero")
+        {
+            Assert.NotNull(evidence);
+        }
+        else
+        {
+            Assert.Null(evidence);
+        }
+    }
+
+    [Theory]
+    [InlineData("valid-eh-frame-cgo-blr")]
+    [InlineData("unowned-outside-blr")]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRequiresOwnerForExternalBlrInEhFrameOrPclntab(string scenario)
+    {
+        var (file, selected) = CreateGoWithEhFrameCgoBlrElf(includeEhFrameFde: scenario == "valid-eh-frame-cgo-blr");
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        var proved = provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence);
+
+        Assert.Equal(scenario == "valid-eh-frame-cgo-blr", proved);
+        if (scenario == "valid-eh-frame-cgo-blr")
+        {
+            Assert.NotNull(evidence);
+        }
+        else
+        {
+            Assert.Null(evidence);
+        }
     }
 
     [Theory]
@@ -265,6 +1026,1393 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             Array.Empty<ElfFunctionSymbol>(),
             ElfTlsMetadata.Empty);
     }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoAsyncPreemptionStartupThunkElf(
+        bool allowRt0GoReturn = false,
+        bool mutateRt0GoTarget = false)
+    {
+        var original = CreateGoPclntabElf();
+        var names = new[] { "_start", "main", "runtime.rt0_go", "runtime.asyncPreempt", "other" };
+        var offsets = new uint[] { 0, 8, 40, 44, 60 };
+        const uint textSize = 64;
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = new uint[]
+        {
+            0x14000002, // _start: B main
+            0x17FFFFFF, // unreachable startup padding
+            0x90000002, // main: ADRP X2, page(runtime.rt0_go)
+            0x9108A042, // ADD X2, X2, #0x228
+            0xD63F0040, // BLR X2
+            0xD2800000, // MOV X0, #0
+            0xD2800BC8, // MOV X8, #94 (exit)
+            0xD4000001, // SVC #0
+            0x17FFFFFD, // loop over the exit syscall
+            0x00000000, // unreachable padding
+            allowRt0GoReturn ? 0xD65F03C0u : 0x14000000u, // runtime.rt0_go
+            0xD61F0360, // runtime.asyncPreempt: BR X27 (saved interrupted PC)
+            0x14000000,
+            0xFFFFFE10,
+            0xFFFFFFFF,
+            0xD65F03C0,
+        };
+        if (mutateRt0GoTarget)
+        {
+            instructions[3] = 0x9108E042; // ADD X2, X2, #0x238
+        }
+
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        var programHeaders = original.ProgramHeaders.ToArray();
+        programHeaders[0] = programHeaders[0] with
+        {
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        programHeaders[1] = programHeaders[1] with
+        {
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "main",
+            ElfSymbolTableKind.Dynamic,
+            1,
+            Binding: 1,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1208,
+            Size: 32);
+        var file = new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+        return (file, selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoX27DispatchTableElf(bool tenEntryVariant = false)
+    {
+        var original = CreateGoPclntabElf();
+        var names = tenEntryVariant
+            ? new[] { "dispatch10", "selected", "other0", "other1" }
+            : new[] { "dispatch13", "selected", "other0", "other1" };
+        var offsets = tenEntryVariant
+            ? new uint[] { 0, 56, 64, 68 }
+            : new uint[] { 0, 40, 48, 52 };
+        var textSize = tenEntryVariant ? 72u : 56u;
+        var tableCount = tenEntryVariant ? 10 : 13;
+        const int tableOffset = 0x300;
+        const ulong tableAddress = 0x2300;
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[tableOffset + (tableCount * sizeof(ulong))];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = tenEntryVariant
+            ? new uint[]
+            {
+                0x39405C06, // LDRB W6, [X0, #23]
+                0x924010C6, // AND X6, X6, #31
+                0xD10044C6, // SUB X6, X6, #17
+                0xF10024DF, // CMP X6, #9
+                0x54000188, // B.HI fallback when the unsigned index exceeds 9
+                0xF90047E0,
+                0xF90053E4,
+                0xF9004BE1,
+                0xF90057E5,
+                0x390267E3,
+                0xB0000007, // ADRP X7, table page
+                0x910C00E7, // ADD X7, X7, #0x300
+                0xF86678FB, // LDR X27, [X7, X6, LSL #3]
+                0xD61F0360, // BR X27
+                0xD65F03C0, // selected entry
+                0xD65F03C0,
+                0xD65F03C0, // other0 entry
+                0xD65F03C0, // other1 entry
+            }
+            : new uint[]
+            {
+                0x39405C03, // LDRB W3, [X0, #23]
+                0x92401063, // AND X3, X3, #31
+                0xD1003463, // SUB X3, X3, #13
+                0xF100307F, // CMP X3, #12
+                0x54000108, // B.HI fallback when the unsigned index exceeds 12
+                0xF90043E1, // STR X1, [SP, #128]
+                0xB0000004, // ADRP X4, table page
+                0x910C0084, // ADD X4, X4, #0x300
+                0xF863789B, // LDR X27, [X4, X3, LSL #3]
+                0xD61F0360, // BR X27
+                0xD65F03C0, // selected entry
+                0xD65F03C0,
+                0xD65F03C0, // other0 entry
+                0xD65F03C0, // other1 entry
+            };
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        for (var index = 0; index < tableCount; index++)
+        {
+            WriteUInt64(source, tableOffset + (index * sizeof(ulong)), tenEntryVariant ? 0x1240UL : 0x1230UL);
+        }
+
+        var programHeaders = original.ProgramHeaders
+            .Select(header => header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0
+                ? header with { FileSize = textSize, MemorySize = textSize }
+                : header.Type == ElfConstants.PtLoad
+                    ? header with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : header)
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR,
+                tableOffset,
+                tableAddress,
+                0,
+                checked((ulong)(tableCount * sizeof(ulong))),
+                checked((ulong)(tableCount * sizeof(ulong))),
+                0x1000))
+            .ToArray();
+        var originalSections = original.SectionHeaders;
+        var sections = originalSections
+            .Append(new SectionHeader(
+                18,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc,
+                tableAddress,
+                tableOffset,
+                checked((ulong)(tableCount * sizeof(ulong))),
+                0,
+                0,
+                sizeof(ulong),
+                0))
+            .ToArray();
+        var namesString = Encoding.ASCII.GetBytes("\0.gopclntab\0.text\0.rodata\0");
+        namesString.CopyTo(source.AsSpan(0x40));
+        sections[1] = sections[1] with { Size = (ulong)namesString.Length };
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: tenEntryVariant ? 0x1238UL : 0x1228UL,
+            Size: 8);
+        var file = new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+        return (file, selected);
+    }
+
+    private static ElfFile CreateGoPclntabElfWithSystemstackSwitchStub(
+        bool mutateBody = false,
+        bool mutateOwner = false,
+        bool branchIntoTerminalSuffix = false)
+    {
+        var original = CreateGoPclntabElf();
+        var pcln = CreateGoPclntabBytes(
+            mutateOwner ? SystemstackStubAliasFunctionNames : SystemstackStubFunctionNames,
+            SystemstackStubFunctionOffsets,
+            finalPcOffset: 44);
+        const int textSize = 44;
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = new uint[]
+        {
+            0xF81F0FFE,
+            0xF81F83FD,
+            0xD10023FD,
+            0xBEA71700,
+            0xD63F03C0,
+            0xA97FFBFD,
+            0x910043FF,
+            0xD65F03C0,
+            0xD65F03C0,
+            0xD65F03C0,
+            0xD65F03C0,
+        };
+        if (mutateBody)
+        {
+            instructions[4] = 0xD63F03E0;
+        }
+
+        if (branchIntoTerminalSuffix)
+        {
+            instructions[^1] = 0x17FFFFFB;
+        }
+
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        var programHeaders = original.ProgramHeaders.ToArray();
+        programHeaders[0] = programHeaders[0] with
+        {
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        programHeaders[1] = programHeaders[1] with
+        {
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1220,
+            Size: 8);
+
+        return new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateGoPclntabElfWithMorestackUndefinedReturnGuard(
+        bool mutateTail = false,
+        bool mutateOwner = false,
+        bool removeCall = false,
+        bool branchIntoTerminalSuffix = false)
+    {
+        var original = CreateGoPclntabElf();
+        var pcln = CreateGoPclntabBytes(
+            mutateOwner ? MorestackGuardAliasFunctionNames : MorestackGuardFunctionNames,
+            MorestackGuardFunctionOffsets,
+            finalPcOffset: 140);
+        const int textSize = 140;
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = Enumerable.Repeat(0xD503201Fu, textSize / sizeof(uint)).ToArray();
+        instructions[27] = removeCall ? 0xD503201F : 0x94000007;
+        instructions[28] = 0xBEA71700;
+        instructions[29] = 0;
+        instructions[30] = 0;
+        instructions[31] = mutateTail ? 0xD503201F : 0;
+        instructions[32] = 0xD65F03C0;
+        instructions[33] = 0xD65F03C0;
+        instructions[34] = branchIntoTerminalSuffix ? 0x17FFFFFA : 0xD65F03C0;
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        var programHeaders = original.ProgramHeaders.ToArray();
+        programHeaders[0] = programHeaders[0] with
+        {
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        programHeaders[1] = programHeaders[1] with
+        {
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1280,
+            Size: 8);
+
+        return new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateGoPclntabElfWithReflectCallFrameSizeTailTable(
+        bool mutateFrameOffset = false,
+        bool mutateOwner = false,
+        bool removeSelfBranch = false,
+        bool branchIntoTable = false)
+    {
+        var original = CreateGoPclntabElf();
+        var pcln = CreateGoPclntabBytes(
+            mutateOwner ? GoReflectCallFrameAliasFunctionNames : GoReflectCallFrameFunctionNames,
+            GoReflectCallFrameFunctionOffsets,
+            finalPcOffset: 68);
+        const int textSize = 68;
+        const uint maximumFrameBytes = 65_536;
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = Enumerable.Repeat(0xD503201Fu, textSize / sizeof(uint)).ToArray();
+        instructions[4] = removeSelfBranch ? 0xD503201F : 0x14000000;
+        instructions[5] = mutateFrameOffset ? maximumFrameBytes + 0x29 : maximumFrameBytes + 0x28;
+        instructions[6] = maximumFrameBytes + 0x30;
+        instructions[7] = maximumFrameBytes + 0x40;
+        instructions[8] = maximumFrameBytes + 0x20;
+        instructions[9] = maximumFrameBytes + 0x18;
+        instructions[10] = maximumFrameBytes + 0x34;
+        instructions[11] = 0;
+        instructions[12] = 0;
+        instructions[13] = 0;
+        instructions[14] = 0xD65F03C0;
+        instructions[15] = 0xD65F03C0;
+        instructions[16] = branchIntoTable ? 0x17FFFFF5 : 0xD65F03C0;
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        var programHeaders = original.ProgramHeaders.ToArray();
+        programHeaders[0] = programHeaders[0] with
+        {
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        programHeaders[1] = programHeaders[1] with
+        {
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1238,
+            Size: 8);
+
+        return new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateGoPclntabElfWithAbortNullDerefUndefinedTail(
+        bool mutateBody = false,
+        bool mutateOwner = false,
+        bool branchIntoTerminalSuffix = false)
+    {
+        var original = CreateGoPclntabElf();
+        var pcln = CreateGoPclntabBytes(
+            mutateOwner ? GoAbortAliasFunctionNames : GoAbortFunctionNames,
+            GoAbortFunctionOffsets,
+            finalPcOffset: 28);
+        const int textSize = 28;
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = new uint[]
+        {
+            0xD2800000,
+            mutateBody ? 0xF9400020u : 0xF9400000u,
+            0xBEA71700,
+            0,
+            0xD65F03C0,
+            0xD65F03C0,
+            branchIntoTerminalSuffix ? 0x17FFFFFCu : 0xD65F03C0u,
+        };
+        for (var index = 0; index < instructions.Length; index++)
+        {
+            WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
+        }
+
+        var programHeaders = original.ProgramHeaders.ToArray();
+        programHeaders[0] = programHeaders[0] with
+        {
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        programHeaders[1] = programHeaders[1] with
+        {
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1210,
+            Size: 8);
+
+        return new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateGoWeakGotRelocationElf(bool includeOverlappingWriter)
+    {
+        var original = CreateGoPclntabElf();
+        var bytes = new byte[0x400];
+        original.Bytes.Span.CopyTo(bytes);
+        var headers = original.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfW,
+                0x300,
+                0x3000,
+                0x3000,
+                0x100,
+                0x100,
+                1))
+            .ToArray();
+        var relocations = new List<RelaRelocation>
+        {
+            new(
+                0x3000,
+                (1UL << 32) | ElfConstants.RArm64GlobDat,
+                0,
+                0x3200,
+                IsPlt: false),
+        };
+        if (includeOverlappingWriter)
+        {
+            relocations.Add(new RelaRelocation(
+                0x3004,
+                ElfConstants.RArm64Abs64,
+                0,
+                0x3218,
+                IsPlt: false));
+        }
+
+        return new ElfFile(
+            bytes,
+            original.Header with { ProgramHeaderCount = checked((ushort)headers.Length) },
+            headers,
+            original.SectionHeaders,
+            LoadMap.Create(headers),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            relocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            new[]
+            {
+                default(DynamicSymbol),
+                new DynamicSymbol(Name: 0, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+            },
+            original.FunctionSymbols,
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateGoPclntabElfWithTailOffsetTable(
+        bool includeInteriorTarget,
+        bool includeTerminator = true)
+    {
+        var original = CreateGoPclntabElf();
+        const uint selectedTextOffset = 0x10190;
+        const uint nonselectedInteriorTextOffset = selectedTextOffset - 0x2C;
+        const uint textSize = selectedTextOffset + 8;
+        var bytes = new byte[checked(0x200 + (int)textSize)];
+        original.Bytes.Span.CopyTo(bytes);
+        WriteUInt32(bytes, 0x80 + 96 + 8, selectedTextOffset);
+        WriteUInt32(bytes, 0x80 + 96 + 16, textSize);
+        WriteUInt32(bytes, 0x80 + 132, selectedTextOffset);
+        var textOffset = 0x200;
+        for (var offset = 0; offset < textSize; offset += 2 * sizeof(uint))
+        {
+            WriteUInt32(bytes, textOffset + offset, 0xD503201F);
+            WriteUInt32(bytes, textOffset + offset + sizeof(uint), 0xD65F03C0);
+        }
+
+        const uint tableStartOffset = selectedTextOffset - 0x28;
+        WriteUInt32(bytes, textOffset + checked((int)tableStartOffset) - sizeof(uint), 0x14000000);
+        for (var offset = tableStartOffset; offset < selectedTextOffset; offset += sizeof(uint))
+        {
+            var value = includeTerminator && offset + sizeof(uint) == selectedTextOffset
+                ? 0u
+                : includeInteriorTarget && offset == tableStartOffset
+                    ? selectedTextOffset + sizeof(uint)
+                    : nonselectedInteriorTextOffset;
+            WriteUInt32(bytes, textOffset + checked((int)offset), value);
+        }
+
+        var headers = original.ProgramHeaders.ToArray();
+        headers[1] = headers[1] with { FileSize = textSize, MemorySize = textSize };
+        var sections = original.SectionHeaders.ToArray();
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol(
+            "fn1",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1200UL + selectedTextOffset,
+            Size: 8);
+        return new ElfFile(
+            bytes,
+            original.Header,
+            headers,
+            sections,
+            LoadMap.Create(headers),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static ElfFile CreateLargeGoPclntabElf(int instructionCount, bool includeCanonicalPlt = false)
+    {
+        Assert.True(instructionCount > 65_536);
+        Assert.Equal(0, instructionCount % 2);
+        var original = CreateGoPclntabElf();
+        var textSize = checked((ulong)instructionCount * sizeof(uint));
+        var functionCount = instructionCount / 2;
+        var pcln = CreateGoPclntabBytes(functionCount, checked((uint)instructionCount * sizeof(uint)));
+        const ulong pclnAddress = 0x50000;
+        const ulong pclnOffset = 0x80;
+        var textOffset = checked((ulong)((pclnOffset + (ulong)pcln.Length + 0xFFF) & ~0xFFFUL));
+        const ulong pltSize = 32 + 16;
+        var pltAddress = AlignPage(checked(0x1200UL + textSize));
+        var pltOffset = AlignPage(checked(textOffset + textSize));
+        var pltGotAddress = checked(pltAddress + 0x1000);
+        var pltGotOffset = checked(pltOffset + 0x1000);
+        var jmpRelAddress = checked(pltGotAddress + 0x100);
+        var jmpRelOffset = checked(pltGotOffset + 0x100);
+        var sourceLength = includeCanonicalPlt
+            ? checked(jmpRelOffset + ElfConstants.RelaEntrySize64)
+            : checked(textOffset + textSize);
+        var source = new byte[checked((int)sourceLength)];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(checked((int)pclnOffset)));
+        var textEnd = checked((int)(textOffset + textSize));
+        for (var offset = checked((int)textOffset); offset < textEnd; offset += sizeof(uint) * 2)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(offset), 0xD503201Fu);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(offset + sizeof(uint)), 0xD65F03C0u);
+        }
+
+        var headers = original.ProgramHeaders.ToArray();
+        headers[0] = headers[0] with
+        {
+            VirtualAddress = pclnAddress,
+            PhysicalAddress = pclnAddress,
+            FileSize = (ulong)pcln.Length,
+            MemorySize = (ulong)pcln.Length,
+        };
+        headers[1] = headers[1] with
+        {
+            Offset = textOffset,
+            FileSize = textSize,
+            MemorySize = textSize,
+        };
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with
+        {
+            Address = pclnAddress,
+            Offset = pclnOffset,
+            Size = (ulong)pcln.Length,
+        };
+        sections[3] = sections[3] with
+        {
+            Offset = textOffset,
+            Size = textSize,
+        };
+        var dynamicEntries = original.DynamicEntries;
+        var relocations = original.RelaRelocations;
+        var dynamicSymbols = original.DynamicSymbols;
+        if (includeCanonicalPlt)
+        {
+            const uint pltNameOffset = 18;
+            Encoding.ASCII.GetBytes(".plt\0").CopyTo(source.AsSpan(0x40 + (int)pltNameOffset));
+            var pltFileOffset = checked((int)pltOffset);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset), 0xa9bf7bf0);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 4), EncodeAdrpX16(1));
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 8), 0xf9400a11);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 12), 0x91004210);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 16), 0xd61f0220);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 20), 0xd503201f);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 24), 0xd503201f);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 28), 0xd503201f);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 32), EncodeAdrpX16(1));
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 36), 0xf9400e11);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 40), 0x91006210);
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(pltFileOffset + 44), 0xd61f0220);
+            var relaFileOffset = checked((int)jmpRelOffset);
+            BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(relaFileOffset), pltGotAddress + (3 * sizeof(ulong)));
+            BinaryPrimitives.WriteUInt64LittleEndian(
+                source.AsSpan(relaFileOffset + sizeof(ulong)),
+                (1UL << 32) | ElfConstants.RArm64JumpSlot);
+
+            var expandedHeaders = new ProgramHeader[headers.Length + 3];
+            headers.CopyTo(expandedHeaders, 0);
+            expandedHeaders[^3] = new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfX,
+                pltOffset,
+                pltAddress,
+                pltAddress,
+                pltSize,
+                pltSize,
+                0x1000);
+            expandedHeaders[^2] = new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfW,
+                pltGotOffset,
+                pltGotAddress,
+                pltGotAddress,
+                checked(0x100UL + ElfConstants.RelaEntrySize64),
+                checked(0x100UL + ElfConstants.RelaEntrySize64),
+                0x1000);
+            expandedHeaders[^1] = new ProgramHeader(
+                ElfConstants.PtDynamic,
+                ElfConstants.PfR | ElfConstants.PfW,
+                checked(pltGotOffset + 0x40),
+                checked(pltGotAddress + 0x40),
+                checked(pltGotAddress + 0x40),
+                5 * 16,
+                5 * 16,
+                8);
+            headers = expandedHeaders;
+
+            var expandedSections = new SectionHeader[sections.Length + 1];
+            sections.CopyTo(expandedSections, 0);
+            expandedSections[1] = expandedSections[1] with { Size = 23 };
+            expandedSections[^1] = new SectionHeader(
+                pltNameOffset,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc | ElfConstants.ShfExecInstr,
+                pltAddress,
+                pltOffset,
+                pltSize,
+                0,
+                0,
+                16,
+                0);
+            sections = expandedSections;
+            dynamicEntries = new[]
+            {
+                new DynamicEntry(ElfConstants.DtPltGot, pltGotAddress),
+                new DynamicEntry(ElfConstants.DtJmpRel, jmpRelAddress),
+                new DynamicEntry(ElfConstants.DtPltRelSz, ElfConstants.RelaEntrySize64),
+                new DynamicEntry(ElfConstants.DtPltRel, ElfConstants.DtRela),
+                new DynamicEntry(ElfConstants.DtNull, 0),
+            };
+            relocations = new[]
+            {
+                new RelaRelocation(
+                    pltGotAddress + (3 * sizeof(ulong)),
+                    (1UL << 32) | ElfConstants.RArm64JumpSlot,
+                    0,
+                    jmpRelAddress,
+                    IsPlt: true),
+            };
+            dynamicSymbols = new[]
+            {
+                default(DynamicSymbol),
+                new DynamicSymbol(Name: 0, Info: 0x12, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+            };
+        }
+        var selected = new ElfFunctionSymbol(
+            "fn1",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1208,
+            Size: 8);
+
+        return new ElfFile(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)headers.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            headers,
+            sections,
+            LoadMap.Create(headers),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            dynamicEntries,
+            relocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            dynamicSymbols,
+            new[] { selected },
+            original.TlsMetadata);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoGeneralX27DispatchElf(
+        string variant,
+        string mutation = "none")
+    {
+        var original = CreateGoPclntabElf();
+        var useSignedGe = variant == "nonnegative-loop-signed-ge" || mutation == "signed-ge-without-nonnegative-proof";
+        var useConstant = variant == "constant-index" && mutation == "none";
+        var useChained = variant == "chained-cfg-dominating-bhi" && mutation == "none";
+        var names = new[] { "dispatch", "selected", "other0", "other1" };
+        var instructions = new List<uint>();
+        var tableCount = 3;
+        const int tableOffset = 0x300;
+        const ulong tableAddress = 0x2300;
+        const int secondTableOffset = 0x340;
+
+        if (useConstant)
+        {
+            foreach (var w in (ReadOnlySpan<uint>)
+            [
+                0xD2800041, // MOV X1, #2
+                0xB0000002, // ADRP X2, table page
+                0x910C0042, // ADD X2, X2, #0x300
+                0xF861785B, // LDR X27, [X2, X1, LSL #3]
+                0xD61F0360, // BR X27
+            ])
+            {
+                instructions.Add(w);
+            }
+        }
+        else if (useChained)
+        {
+            // Bounded X3 in dispatch block -> BR X27 (table1) -> second BR X27 (table2)
+            foreach (var w in (ReadOnlySpan<uint>)
+            [
+                0xF100087F, // CMP X3, #2
+                0x54000188, // B.HI +12 -> selected (+11*4 from 0x1204? wait: index 1 + 12 = index 13)
+                0xB0000004, // ADRP X4, table1
+                0x910C0084, // ADD X4, X4, #0x300
+                0xF863789B, // LDR X27, [X4, X3, LSL #3]
+                0xD61F0360, // BR X27
+                0xB0000000, // ADRP X0, table2
+                0x910D0000, // ADD X0, X0, #0x340
+                0xF863781B, // LDR X27, [X0, X3, LSL #3]
+                0xD61F0360, // BR X27
+            ])
+            {
+                instructions.Add(w);
+            }
+        }
+        else if (useSignedGe)
+        {
+            if (mutation == "signed-ge-without-nonnegative-proof")
+            {
+                // Live-in X2 passed directly to signed CMP X2, #2; B.GE fallback
+                foreach (var w in (ReadOnlySpan<uint>)
+                [
+                    0xF100085F, // CMP X2, #2
+                    0x540000EA, // B.GE fallback (+7 insns -> selected)
+                    0xB0000003, // ADRP X3
+                    0x910C0063, // ADD X3, X3, #0x300
+                    0xF862787B, // LDR X27, [X3, X2, LSL #3]
+                    0xD61F0360, // BR X27
+                ])
+                {
+                    instructions.Add(w);
+                }
+            }
+            else
+            {
+                // MOV X2, #0; B cmp -> loop: STR X2, [SP, #72]; BL selected; LDR X2, [SP, #72]; ADD X2, X2, #1 -> cmp: CMP X2, #2; B.GE fallback; ADRP/ADD/LDR/BR X27
+                foreach (var w in (ReadOnlySpan<uint>)
+                [
+                    0xD2800002, // 0: MOV X2, #0
+                    0x14000005, // 1: B +5 -> index 6 (CMP)
+                    0xF90027E2, // 2: STR X2, [SP, #72]
+                    0x94000009, // 3: BL +9 -> index 12 (selected)
+                    0xF94027E2, // 4: LDR X2, [SP, #72]
+                    0x91000442, // 5: ADD X2, X2, #1
+                    0xF100085F, // 6: CMP X2, #2
+                    0x540000AA, // 7: B.GE +5 -> index 12 (selected)
+                    0xB0000003, // 8: ADRP X3
+                    0x910C0063, // 9: ADD X3, X3, #0x300
+                    0xF862787B, // 10: LDR X27, [X3, X2, LSL #3]
+                    0xD61F0360, // 11: BR X27
+                ])
+                {
+                    instructions.Add(w);
+                }
+            }
+        }
+        else
+        {
+            // Flag-preserving instruction (LDRB W5, [X0, #16]; TBZ W5, #0) between CMP and B.HI, plus STR between B.HI and ADRP
+            var cmpWord = mutation == "32bit-cmp-with-64bit-load"
+                ? 0x7100089Fu // CMP W4, #2
+                : 0xF100089Fu; // CMP X4, #2
+            var guardBranch = mutation == "unguarded-x27"
+                ? 0xD503201Fu // NOP instead of B.HI
+                : 0x54000128u; // B.HI +9 -> index 12 (selected)
+            var intermediateWord = mutation == "clobbered-index-between-bhi-and-adrp"
+                ? 0xAA0003E4u // MOV X4, X0 (clobbers X4!)
+                : 0xF90043E1u; // STR X1, [SP, #128]
+            foreach (var w in (ReadOnlySpan<uint>)
+            [
+                cmpWord,    // 0
+                0x39404005, // 1: LDRB W5, [X0, #16] (flag-preserving)
+                0x360000E5, // 2: TBZ W5, #0, +7 -> index 9 (selected)
+                guardBranch,// 3: B.HI -> index 9 (selected) -> rel = 6 -> 0x540000C8!
+                intermediateWord, // 4
+                0xB0000002, // 5: ADRP X2
+                0x910C0042, // 6: ADD X2, X2, #0x300
+                0xF864785B, // 7: LDR X27, [X2, X4, LSL #3]
+                0xD61F0360, // 8: BR X27
+            ])
+            {
+                instructions.Add(w);
+            }
+            if (mutation != "unguarded-x27")
+            {
+                instructions[3] = 0x540000C8u; // index 3 + 6 = index 9 (selected)
+            }
+        }
+
+        var selectedIdx = instructions.Count;
+        instructions.Add(0xD65F03C0); // selected: RET
+        instructions.Add(0xD65F03C0); // selected+4: RET
+        var other0Idx = instructions.Count;
+        instructions.Add(0xD65F03C0); // other0: RET
+        var other1Idx = instructions.Count;
+        if (mutation == "branch-into-guarded-sequence")
+        {
+            // B backward into ADRP (past CMP/B.HI at index 5)
+            instructions.Add(0x14000000u | (unchecked((uint)(5 - instructions.Count)) & 0x3FFFFFFu));
+        }
+        else
+        {
+            instructions.Add(0xD65F03C0); // other1: RET
+        }
+
+        var selectedAddr = 0x1200UL + (ulong)(selectedIdx * sizeof(uint));
+        var other0Addr = 0x1200UL + (ulong)(other0Idx * sizeof(uint));
+        var other1Addr = 0x1200UL + (ulong)(other1Idx * sizeof(uint));
+        if (useChained)
+        {
+            // fix B.HI target at index 1 to selectedIdx
+            instructions[1] = 0x54000008u | (checked((uint)((selectedIdx - 1) << 5)));
+        }
+
+        var textSize = checked((uint)(instructions.Count * sizeof(uint)));
+        var offsets = new[] { 0u, (uint)(selectedIdx * 4), (uint)(other0Idx * 4), (uint)(other1Idx * 4) };
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[Math.Max(tableOffset + (tableCount * 8), secondTableOffset + (tableCount * 8)) + 16];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        for (var i = 0; i < instructions.Count; i++)
+        {
+            WriteUInt32(source, 0x200 + (i * 4), instructions[i]);
+        }
+
+        for (var i = 0; i < tableCount; i++)
+        {
+            var entryTarget = mutation == "interior-target" && i == 1
+                ? selectedAddr + 4
+                : useChained && i == 0
+                    ? 0x1200UL + (6 * 4)
+                    : selectedAddr;
+            WriteUInt64(source, tableOffset + (i * 8), entryTarget);
+            if (useChained)
+            {
+                WriteUInt64(source, secondTableOffset + (i * 8), selectedAddr);
+            }
+        }
+
+        var tableSpan = useChained ? (ulong)(secondTableOffset + (tableCount * 8) - tableOffset) : (ulong)(tableCount * 8);
+        var programHeaders = original.ProgramHeaders
+            .Select(header => header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0
+                ? header with { FileSize = textSize, MemorySize = textSize }
+                : header.Type == ElfConstants.PtLoad
+                    ? header with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : header)
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                mutation == "writable-table" ? (ElfConstants.PfR | ElfConstants.PfW) : ElfConstants.PfR,
+                tableOffset,
+                tableAddress,
+                0,
+                tableSpan,
+                tableSpan,
+                0x1000))
+            .ToArray();
+        var roFlags = mutation == "writable-table"
+            ? (ElfConstants.ShfAlloc | ElfConstants.ShfWrite)
+            : ElfConstants.ShfAlloc;
+        var sections = original.SectionHeaders
+            .Append(new SectionHeader(18, ElfConstants.ShtProgbits, roFlags, tableAddress, tableOffset, tableSpan, 0, 0, sizeof(ulong), 0))
+            .ToArray();
+        var namesString = Encoding.ASCII.GetBytes("\0.gopclntab\0.text\0.rodata\0");
+        namesString.CopyTo(source.AsSpan(0x40));
+        sections[1] = sections[1] with { Size = (ulong)namesString.Length };
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var relocations = mutation == "relocated-table"
+            ? new[] { new RelaRelocation(tableAddress, ElfConstants.RArm64Abs64, 0, tableOffset, IsPlt: false) }
+            : Array.Empty<RelaRelocation>();
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, selectedAddr, 8);
+        return (BuildGoElf(source, original, programHeaders, sections, Array.Empty<DynamicEntry>(), relocations, Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoReflectcallX27DispatchElf(string scenario)
+    {
+        var original = CreateGoPclntabElf();
+        var ownerName = scenario == "wrong-owner" ? "other.func" : "runtime.reflectcall";
+        var names = new[] { ownerName, "runtime.call65536", "selected", "other" };
+        var offsets = new uint[] { 0, 12, 20, 28 };
+        const uint textSize = 36;
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var targetAddImm = scenario == "interior-target" ? 0x210u : 0x20Cu; // 0x120C (call65536) vs 0x1210
+        var instructions = new uint[]
+        {
+            0xB000001B, // 0x1200: ADRP X27, page(0x1200) -> Wait: delta 0! Use 0x9000001B
+            0x9100037B | (targetAddImm << 10), // 0x1204: ADD X27, X27, #targetAddImm
+            0xD61F0360, // 0x1208: BR X27
+            0xD65F03C0, // 0x120C: runtime.call65536: RET
+            0xD65F03C0, // 0x1210: interior padding RET
+            0xD65F03C0, // 0x1214: selected: RET
+            0xD65F03C0, // 0x1218: RET
+            scenario == "branch-between-adrp-and-add" ? 0x17FFFFFAu : 0xD65F03C0u, // 0x121C: B 0x1204
+            0xD65F03C0, // 0x1220: RET
+        };
+        instructions[0] = 0x9000001B; // ADRP X27, #0 (page 0x1000)
+        for (var i = 0; i < instructions.Length; i++)
+        {
+            WriteUInt32(source, 0x200 + (i * 4), instructions[i]);
+        }
+
+        var headers = original.ProgramHeaders
+            .Select(h => h.Type == ElfConstants.PtLoad && (h.Flags & ElfConstants.PfX) != 0
+                ? h with { FileSize = textSize, MemorySize = textSize }
+                : h.Type == ElfConstants.PtLoad
+                    ? h with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : h)
+            .ToArray();
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1214, 8);
+        return (BuildGoElf(source, original, headers, sections, Array.Empty<DynamicEntry>(), Array.Empty<RelaRelocation>(), Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoDebugCallV2ResumeElf(string scenario)
+    {
+        var original = CreateGoPclntabElf();
+        var debugOwnerName = scenario == "wrong-owner" ? "runtime.otherDebug" : "runtime.debugCallV2";
+        var names = new[] { "_start", "main", "runtime.rt0_go", debugOwnerName, "caller" };
+        var offsets = new uint[] { 0, 4, 36, 40, 60 };
+        const uint textSize = 68;
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var instructions = new uint[]
+        {
+            0x14000001, // 0x1200: _start: B 0x1204 (main)
+            0x90000002, // 0x1204: main: ADRP X2, page(0x1000)
+            0x91089042, // 0x1208: ADD X2, X2, #0x224 (runtime.rt0_go)
+            0xD63F0040, // 0x120C: BLR X2
+            0xD2800000, // 0x1210: MOV X0, #0
+            0xD2800BC8, // 0x1214: MOV X8, #94
+            0xD4000001, // 0x1218: SVC #0
+            0x17FFFFFD, // 0x121C: B 0x1210
+            0x00000000, // 0x1220: padding
+            scenario == "returning-rt0" ? 0xD65F03C0u : 0x14000000u, // 0x1224: runtime.rt0_go
+            scenario == "missing-brk" ? 0xD503201Fu : 0xD4200000u,   // 0x1228: BRK #0
+            0xA97FEFFD, // 0x122C: LDP X29, X27, [SP, #-8]
+            0x910483FF, // 0x1230: ADD SP, SP, #0x120
+            0xF85F03FE, // 0x1234: LDUR X30, [SP, #-16]
+            0xD61F0360, // 0x1238: BR X27
+            scenario == "branch-into-epilogue" ? 0x17FFFFFDu : 0xD65F03C0u, // 0x123C: B 0x1230 (into ADD SP, past LDP!)
+            0xD65F03C0, // 0x1240: RET
+        };
+
+        for (var i = 0; i < instructions.Length; i++)
+        {
+            WriteUInt32(source, 0x200 + (i * 4), instructions[i]);
+        }
+
+        var headers = original.ProgramHeaders
+            .Select(h => h.Type == ElfConstants.PtLoad && (h.Flags & ElfConstants.PfX) != 0
+                ? h with { FileSize = textSize, MemorySize = textSize }
+                : h.Type == ElfConstants.PtLoad
+                    ? h with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : h)
+            .ToArray();
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol("main", ElfSymbolTableKind.Dynamic, 1, 1, 0, 3, 0x1204, 32);
+        return (BuildGoElf(source, original, headers, sections, Array.Empty<DynamicEntry>(), Array.Empty<RelaRelocation>(), Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoLiteralPoolTailElf(string scenario)
+    {
+        var original = CreateGoPclntabElf();
+        const uint selectedOffset = 0x28;
+        const uint textSize = 0x38;
+        var names = new[] { "withPool", "selected", "other" };
+        var offsets = new uint[] { 0, selectedOffset, 0x30 };
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        var poolWord1 = scenario switch
+        {
+            "unreferenced-tail-word" => 0x00334455u,
+            "selected-interior-offset-word" => selectedOffset + 4u,
+            _ => 0x00210C00u,
+        };
+        var instructions = new uint[]
+        {
+            0x180000A8, // 0x1200: LDR W8, 0x1214 (+5 words = index 5 = poolOffset)
+            0x914840BB, // 0x1204: ADD X27, X5, #0x210, LSL #12
+            0xF9460366, // 0x1208: LDR X6, [X27, #3072] (0x210C00!)
+            0xD65F03C0, // 0x120C: RET
+            0x14000000, // 0x1210: B . (self-loop before literal pool)
+            0x11223344, // 0x1214: literal pool word referenced by 0x1200 LDR W8
+            poolWord1,  // 0x1218: split-immediate constant (or bad word)
+            0x00000000, // 0x121C: alignment zero padding word 1
+            0x00000000, // 0x1220: alignment zero padding word 2
+            0x00000000, // 0x1224: alignment zero padding word 3
+            0xD65F03C0, // 0x1228: selected: RET
+            0xD65F03C0, // 0x122C: selected+4: RET
+            scenario == "branch-into-literal-pool" ? 0x17FFFFFAu : 0xD65F03C0u, // 0x1230: B 0x1218 (into pool!)
+            0xD65F03C0, // 0x1234: RET
+        };
+        for (var i = 0; i < instructions.Length; i++)
+        {
+            WriteUInt32(source, 0x200 + (i * 4), instructions[i]);
+        }
+
+        var headers = original.ProgramHeaders
+            .Select(h => h.Type == ElfConstants.PtLoad && (h.Flags & ElfConstants.PfX) != 0
+                ? h with { FileSize = textSize, MemorySize = textSize }
+                : h.Type == ElfConstants.PtLoad
+                    ? h with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : h)
+            .ToArray();
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1200UL + selectedOffset, 8);
+        return (BuildGoElf(source, original, headers, sections, Array.Empty<DynamicEntry>(), Array.Empty<RelaRelocation>(), Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoWithEhFrameCgoBlrElf(bool includeEhFrameFde)
+    {
+        var original = CreateGoPclntabElf();
+        // Text layout: 0x1200..0x1208 _start/stub (RET), 0x1208..0x1210 selected (covered by pclntab), 0x1210..0x1218 cgo helper with BLR X1 (outside pclntab, covered by eh_frame FDE!)
+        var names = new[] { "_start", "selected" };
+        var offsets = new uint[] { 0, 8 };
+        var pcln = CreateGoPclntabBytes(names, offsets, finalPcOffset: 16);
+        const uint textSize = 24;
+        const int ehOffset = 0x300;
+        const ulong ehAddress = 0x2300;
+        var frame = includeEhFrameFde
+            ? new byte[]
+            {
+                0x10, 0x00, 0x00, 0x00, // CIE length 16
+                0x00, 0x00, 0x00, 0x00, // CIE id
+                0x01,                   // version
+                (byte)'z', (byte)'R', 0x00,
+                0x01,                   // code align
+                0x78,                   // data align -8
+                0x1E,                   // ra = x30
+                0x01, 0x1B,             // z aug: sdata4|pcrel
+                0x0C, 0x1F, 0x00,       // def_cfa sp, 0
+                0x10, 0x00, 0x00, 0x00, // FDE length 16
+                0x18, 0x00, 0x00, 0x00, // CIE pointer -> 0x2300 (from 0x2318)
+                0xF4, 0xEE, 0xFF, 0xFF, // initial_location = 0x231C + (-0x110C) = 0x1210
+                0x08, 0x00, 0x00, 0x00, // range = 8 (0x1210..0x1218)
+                0x00, 0x00, 0x00, 0x00, // FDE aug + pad
+                0x00, 0x00, 0x00, 0x00, // terminator
+            }
+            : Array.Empty<byte>();
+        var source = new byte[ehOffset + Math.Max(frame.Length, 4)];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        WriteUInt32(source, 0x200, 0x14000002); // _start: B 0x1208 (selected)
+        WriteUInt32(source, 0x204, 0xD65F03C0); // RET
+        WriteUInt32(source, 0x208, 0xD503201F); // selected: NOP
+        WriteUInt32(source, 0x20C, 0xD65F03C0); // RET
+        WriteUInt32(source, 0x210, 0xD63F0020); // cgo: BLR X1 (outside pclntab!)
+        WriteUInt32(source, 0x214, 0xD65F03C0); // RET
+
+        var headersList = original.ProgramHeaders
+            .Select(h => h.Type == ElfConstants.PtLoad && (h.Flags & ElfConstants.PfX) != 0
+                ? h with { FileSize = textSize, MemorySize = textSize }
+                : h.Type == ElfConstants.PtLoad
+                    ? h with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : h)
+            .ToList();
+        var sectionsList = original.SectionHeaders.ToList();
+        var strBytes = Encoding.ASCII.GetBytes(includeEhFrameFde
+            ? "\0.gopclntab\0.text\0.eh_frame\0"
+            : "\0.gopclntab\0.text\0");
+        strBytes.CopyTo(source.AsSpan(0x40));
+        sectionsList[1] = sectionsList[1] with { Size = (ulong)strBytes.Length };
+        sectionsList[2] = sectionsList[2] with { Size = (ulong)pcln.Length };
+        sectionsList[3] = sectionsList[3] with { Size = textSize };
+        if (includeEhFrameFde)
+        {
+            frame.CopyTo(source.AsSpan(ehOffset));
+            headersList.Add(new ProgramHeader(ElfConstants.PtLoad, ElfConstants.PfR, ehOffset, ehAddress, 0, (ulong)frame.Length, (ulong)frame.Length, 8));
+            sectionsList.Add(new SectionHeader(18, ElfConstants.ShtProgbits, ElfConstants.ShfAlloc, ehAddress, ehOffset, (ulong)frame.Length, 0, 0, 8, 0));
+        }
+
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 8);
+        return (BuildGoElf(
+            source,
+            original,
+            headersList.ToArray(),
+            sectionsList.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected }), selected);
+    }
+
+    private static ElfFile BuildGoElf(
+        byte[] source,
+        ElfFile original,
+        ProgramHeader[] programHeaders,
+        SectionHeader[] sections,
+        DynamicEntry[] dynamicEntries,
+        RelaRelocation[] relocations,
+        DynamicSymbol[] dynamicSymbols,
+        ElfFunctionSymbol[] functionSymbols) =>
+        new(
+            source,
+            original.Header with
+            {
+                ProgramHeaderCount = checked((ushort)programHeaders.Length),
+                SectionHeaderCount = checked((ushort)sections.Length),
+            },
+            programHeaders,
+            sections,
+            LoadMap.Create(programHeaders),
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            dynamicEntries,
+            relocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            dynamicSymbols,
+            functionSymbols,
+            original.TlsMetadata);
+
+    private static ulong AlignPage(ulong value) => checked((value + 0xFFFUL) & ~0xFFFUL);
+
+    private static uint EncodeAdrpX16(int pageDelta)
+    {
+        var immediate = checked((uint)pageDelta) & 0x1FFFFFu;
+        return 0x90000010u | ((immediate & 0x3u) << 29) | ((immediate >> 2) << 5);
+    }
+
+    private static byte[] CreateGoPclntabBytes(int functionCount, uint finalPcOffset)
+    {
+        var functionNames = Enumerable.Range(0, functionCount)
+            .Select(index => $"fn{index}")
+            .ToArray();
+        var functionOffsets = Enumerable.Range(0, functionCount)
+            .Select(index => checked((uint)(index * 8)))
+            .ToArray();
+        return CreateGoPclntabBytes(functionNames, functionOffsets, finalPcOffset);
+    }
+
+    private static byte[] CreateGoPclntabBytes(
+        IReadOnlyList<string> functionNames,
+        IReadOnlyList<uint> functionOffsets,
+        uint finalPcOffset)
+    {
+        Assert.Equal(functionNames.Count, functionOffsets.Count);
+        var names = new StringBuilder();
+        var nameOffsets = new uint[functionNames.Count];
+        for (var index = 0; index < functionNames.Count; index++)
+        {
+            nameOffsets[index] = checked((uint)names.Length);
+            names.Append(functionNames[index]).Append('\0');
+        }
+
+        var nameBytes = Encoding.UTF8.GetBytes(names.ToString());
+        const int namesOffset = 72;
+        var namesEnd = checked(namesOffset + nameBytes.Length);
+        var cuOffset = Align4(namesEnd);
+        var fileOffset = checked(cuOffset + sizeof(uint));
+        var functionTableOffset = Align4(checked(fileOffset + sizeof(uint)));
+        var functionCount = functionNames.Count;
+        var functionTableLength = checked(((functionCount * 2) + 1) * sizeof(uint));
+        var functionDataOffset = checked(functionTableOffset + functionTableLength);
+        var pcln = new byte[checked(functionDataOffset + functionCount * 8)];
+        WriteUInt32(pcln, 0, 0xFFFFFFF0);
+        pcln[6] = sizeof(uint);
+        pcln[7] = sizeof(ulong);
+        WriteUInt64(pcln, 8, checked((ulong)functionCount));
+        WriteUInt64(pcln, 16, 0);
+        WriteUInt64(pcln, 24, 0x1200);
+        WriteUInt64(pcln, 32, namesOffset);
+        WriteUInt64(pcln, 40, checked((ulong)namesEnd));
+        WriteUInt64(pcln, 48, checked((ulong)cuOffset));
+        WriteUInt64(pcln, 56, checked((ulong)fileOffset));
+        WriteUInt64(pcln, 64, checked((ulong)functionTableOffset));
+        nameBytes.CopyTo(pcln.AsSpan(namesOffset));
+
+        for (var index = 0; index < functionCount; index++)
+        {
+            var pcOffset = functionOffsets[index];
+            var entryOffset = checked(functionTableOffset + (index * 2 * sizeof(uint)));
+            WriteUInt32(pcln, entryOffset, pcOffset);
+            WriteUInt32(pcln, entryOffset + sizeof(uint), checked((uint)(functionTableLength + (index * 8))));
+            var dataOffset = checked(functionTableOffset + functionTableLength + (index * 8));
+            WriteUInt32(pcln, dataOffset, pcOffset);
+            WriteUInt32(pcln, dataOffset + sizeof(uint), nameOffsets[index]);
+        }
+
+        WriteUInt32(pcln, checked(functionTableOffset + (functionCount * 2 * sizeof(uint))), finalPcOffset);
+        return pcln;
+    }
+
+    private static int Align4(int value) => checked((value + sizeof(uint) - 1) & ~(sizeof(uint) - 1));
 
     private static byte[] CreateGoPclntabBytes()
     {
