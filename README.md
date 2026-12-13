@@ -852,21 +852,29 @@ sections, unsupported unwind routes, and budget exhaustion fail closed.
 Nonselected computed transfers fail closed except exact executable PLT `BR
 X17` stubs, the bounded undefined weak-function `GLOB_DAT`
 `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's fully validated read-only indexed
-`BR X27` tables. PLT and weak-hook routes require exact stub entry, no
-mid-sequence ingress, the expected branch mnemonic/register, and exclusive
-relocation ownership; weak hooks also require one `PT_INTERP`, a writable
-file-backed slot, exact file-offset and memory coverage by one
+`BR X27` tables. ELF entry, lifecycle, function-symbol, FDE, IRELATIVE, and
+IFUNC roots into PLT code fail closed, as does fallthrough from outside PLT
+code into it. A modeled in-image transfer may enter PLT code only at an exact
+validated stub entry; internal PLT fallthrough remains part of that stub route. Weak-hook
+routes require exact hook entry with no mid-sequence ingress, the expected
+branch mnemonic/register, and exclusive relocation ownership; weak hooks also
+require one `PT_INTERP`, a writable file-backed slot, exact file-offset and
+memory coverage by one
 `PT_GNU_RELRO`, no same-name loader-visible definition in dynamic symbols or
 the at-most-2,000,000-row bounded static-symbol scan (malformed or over-budget
 tables fail closed), and no overlapping RELA or RELR writer. Go table routes
 require the exact guard and base/load sequence, bounded immutable table
-bytes, and validated destinations; no startup, async-preemption, signal-return,
-or other runtime callback waiver closes an unbounded computed route. An FDE
-identifies a call site's source range but never bounds its BLR destination. The image-wide
-X30 route proof checks modeled roots and reachable flow; it does not accept
-unknown returns or destinations in non-decoded executable memory. Rehydration
-rederives the closed-entry inventory from the same source digest before Native
-Image publication. HostContext X0 callback evidence can only come from the
+bytes, and validated destinations. The bounded Go CFG follows intra-owner BL
+targets and exact validated sibling `BR X27` table edges; any reachable
+unmodeled sibling indirect branch or out-of-range index fails closed. No
+startup, async-preemption, signal-return, or other runtime callback waiver
+closes an unbounded computed route. An FDE identifies a call site's source
+range but never bounds its BLR destination. The image-wide X30 route proof
+checks modeled roots and reachable flow; both returns and
+external exits reject an X30 value inside `PF_X` memory when that address is
+absent from the decoded route inventory. Unknown returns and exits also fail
+closed. Rehydration rederives the closed-entry inventory from the same source
+digest before Native Image publication. HostContext X0 callback evidence can only come from the
 exact HostContext proof context; a generic function-owner provider cannot
 substitute for missing HostContext closed-entry evidence.
 
@@ -977,7 +985,7 @@ failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
 passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
 gate checked 100 projects and all layers.
 
-The last green hosted observation recorded here is run
+An earlier green hosted observation recorded here is run
 [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165):
 PR #63 `pull_request`, branch `feat/closed-entry-inventory`, full head
 `e70956d5e1476ecd9e348bde75f88f27058d3246`, conclusion `success`; all required
@@ -1002,9 +1010,18 @@ creation, not a FIFO timeout. The local correction distinguishes shared-object
 read-only metadata load and separate code load, and aligns review regressions
 with the exact HostContext planning/publication checks. Release build passed;
 90 direct focused test-method invocations passed. Local VSTest could not
-connect to testhost within 90 seconds, and the local fix has no hosted result.
-The run #49129630165 artifact still verifies the prior 18 positives with no
-new positives; it does not verify this fix.
+connect to testhost within 90 seconds, so no local VSTest suite pass is claimed.
+The earlier #49129630165 artifact still verifies the prior 18 positives with
+no new positives; it predates and does not verify that correction.
+
+The latest hosted baseline is run
+[#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
+at code head `a25a9a99ae975cfde75c5cfed83bfeebc8a46964`: CI was green and its
+artifact verifies the 18 existing positives with no new positives. It
+confirms the correction for run #49157854152, but
+predates the local review-follow-up checkpoints `fad9575`, `7a2ffa6`, and
+`adab292`, so it does not verify these changes. No fresh six-row replay or
+support promotion is claimed; `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified

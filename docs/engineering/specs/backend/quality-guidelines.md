@@ -275,10 +275,13 @@ tests plus the relevant malformed-input path:
   the selected dynamic-symbol row supplies the HostContext ABI seed. Nonselected
   computed transfers fail closed except exact executable PLT `BR X17` stubs,
   the bounded undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16`
-  hook, and Go's validated bounded read-only indexed `BR X27` tables. PLT and
-  weak-hook routes require exact stub entry and reject mid-sequence ingress;
-  their indirect branch mnemonic/register and complete instruction sequence
-  are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
+  hook, and Go's validated bounded read-only indexed `BR X27` tables. ELF
+  entry, lifecycle, function-symbol, FDE, IRELATIVE, and IFUNC roots into PLT
+  code fail closed, as does fallthrough from outside PLT code into it. A
+  modeled in-image transfer may enter PLT code only at an exact validated
+  stub entry; internal PLT fallthrough remains part of that stub route. Weak-hook routes require
+  exact hook entry and reject mid-sequence ingress; their indirect branch
+  mnemonic/register and complete instruction sequence are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
   slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, no
   same-name loader-visible definition, and exclusive RELA/RELR
   relocation-writer proof; a slot outside RELRO remains mutable. The same-name
@@ -286,17 +289,21 @@ tests plus the relevant malformed-input path:
   aggregate `SHT_SYMTAB` rows, including non-function symbol types; malformed
   or over-budget static tables make the weak-hook inventory unavailable. Go
   table routes require the exact guard, ADRP/ADD base, and indexed-load
-  sequence, immutable table bytes, and validated destinations. No Go
+  sequence, immutable table bytes, and validated destinations. The bounded Go
+  CFG follows intra-owner BL targets and exact validated sibling `BR X27`
+  table edges; any reachable unmodeled sibling indirect branch or out-of-range
+  index fails closed. No Go
   startup-main, async-preemption, SVC, or runtime callback
   waiver bounds a computed destination. An FDE identifies a call site's source
   range but does not bound its BLR destination. Selected
   non-call computed transfers fail closed, and selected BLR self-recursion is
   rejected because its callee-entry state is not merged into the original
-  function-entry seed. The X30 return provenance is followed over modeled
-  roots and reachable flow, including sibling Go functions and modeled call
-  targets;
-  unknown, clobbered, or selected-interior return routes are not treated as
-  ordinary exits. Generic inventories use at most 1,000,000 route facts and
+  function-entry seed. The X30 provenance is followed over modeled roots and
+  reachable flow, including sibling Go functions and modeled call targets.
+  Both returns and external exits reject an X30 value inside `PF_X` memory
+  when its address is absent from the decoded route inventory; unknown,
+  clobbered, or selected-interior return routes and unknown exits fail closed.
+  Generic inventories use at most 1,000,000 route facts and
   8 MiB of route-identity text. A source-digest-bound producer rejection
   disposition may identify the first unsupported route in diagnostics, but it
   never satisfies inventory validation or authorizes a call.
@@ -367,12 +374,10 @@ tests plus the relevant malformed-input path:
   documented HostContext argument. The inventory does not enumerate jump-table
   owners or establish general BLR support; `child.general-ownership` remains
   open.
-- Hosted Slice 10 evidence is run
-  [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165),
-  the last green observation at code/evidence head `e70956d5e1476ecd9e348bde75f88f27058d3246`.
-  Its artifact verifies 18 existing positives and no new positives. It predates
-  review-fix checkpoints `1270131` and `eb16965` and does not verify that code
-  or a later docs update. Later run
+- Hosted Slice 10 evidence includes the earlier green run
+  [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165)
+  at `e70956d`, whose artifact verifies 18 existing positives and no new
+  positives. The later run
   [#49157854152](https://github.com/SMlc666/urprotect/actions/runs/49157854152)
   at `4bdf019` failed managed tests 38/1,387. The failures were reproducible
   producer/test-fixture expectations around shared-object `e_entry`, synthetic
@@ -380,10 +385,14 @@ tests plus the relevant malformed-input path:
   override the exact HostContext inventory. The local fix preserves the
   fail-closed gates; its direct focused invocation passed 90/90 cases. The
   local VSTest host failed to connect within 90 seconds, so no local VSTest
-  suite pass is claimed. There is no hosted green result for the review-fix
-  head. The follow-up has focused local test evidence only;
-  sanitized local evidence did not retain the six raw row inputs for a new
-  replay.
+  suite pass is claimed. The subsequent green run
+  [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
+  at `a25a9a99ae975cfde75c5cfed83bfeebc8a46964` had green CI and verifies the
+  18 existing positives with no new positives, confirming that earlier correction. It
+  predates local review-follow-up checkpoints `fad9575`, `7a2ffa6`, and
+  `adab292`, so there is no hosted result for the current review-follow-up
+  head. The follow-up has focused local test evidence only; sanitized local
+  evidence did not retain the six raw row inputs for a new replay.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

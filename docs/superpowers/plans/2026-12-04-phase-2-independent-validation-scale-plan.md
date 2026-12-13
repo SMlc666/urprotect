@@ -1689,21 +1689,22 @@ are distinct from interior bypasses.
 
 The full route, lifecycle, and memory-effect surface was enumerated before the
 producer changes. The table below retains that coverage and records the
-fail-closed dispositions after review-fix checkpoints `1270131` and `eb16965`.
+fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
+`fad9575`, `7a2ffa6`, and `adab292`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
-| ELF `e_entry`; every dynamic/static function symbol and alias | `e_entry` is a root for executable ELF kinds; a `SharedObject`'s header entry is not a dynamic-loader transfer. Defined function and lifecycle roots remain bounded. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
+| ELF `e_entry`; every dynamic/static function symbol and alias | `e_entry` is a root for executable ELF kinds; a `SharedObject`'s header entry is not a dynamic-loader transfer. Defined function and lifecycle roots remain bounded. Every `GetEntryRoots.AddRoot` source, including symbols, FDEs, lifecycle arrays, IRELATIVE, and IFUNC, rejects an address in a PLT code range. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
 | Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as runtime memory-permission authority. Every executable load must be file-backed without a memory tail, aligned, non-overlapping, and contain a mapped allocated executable section; isolated data-only loads fail closed. Require every executable section to map exactly once to a load, every word to decode, and `e_entry`, defined-function/lifecycle/FDE roots, direct targets, and fallthroughs into executable memory to resolve to a decoded section. Allocated non-`SHF_EXEC` sections sharing `PF_X` loads are bounded-probed for control-transfer/exception encodings. Raw aligned data-pointer checks include non-code regions and gaps in `PF_X` loads; non-allocated metadata is skipped because it is not runtime mapped. These bounded scans do not treat data as functions or create a general BLR-owner set. |
 | Direct `B`, conditional `B`, `BL`, compare/test branches, and direct tail transfers | Enumerate source targets across bounded executable loads. A source-derived edge into a selected interior rejects; an edge to the exact function start is a modeled entry root with its LR/call disposition retained. Selected-local edges remain in the selected CFG. |
-| Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. |
-| `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its exact source owner proof. Authenticated forms have no owner contract and fail closed. Nonselected computed transfers fail closed except exact executable PLT `BR X17` stubs, the strict undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's fully validated bounded read-only indexed `BR X27` table routes. PLT/weak-GOT routes require exact stub entry, no mid-sequence ingress, the expected mnemonic/register and complete sequence, and exclusive RELA/RELR writer proof; weak-GOT additionally requires one `PT_INTERP`, an exact writable file-backed slot covered by one `PT_GNU_RELRO` with matching file offset, and no same-name loader-visible definition in dynamic symbols or the at-most-2,000,000 bounded `SHT_SYMTAB` rows, including non-function symbols; malformed or over-budget tables fail closed. Go table routes require the exact guard/base/load chain, immutable table bytes, and all destinations validated. An FDE bounds the call site's source only, never its BLR destination. Git's observed sibling BLR at `0x207c4` (`LDR X3,[X19,#8]; BLR X3`) reads from 141 RELATIVE pointer slots in writable `.data` outside RELRO; initial values do not prove runtime immutability. Do not collect a general image-wide BLR owner set. |
-| Go `runtime.asyncPreempt` saved-PC restore, runtime callbacks, and indexed `BR X27` transfers | PCLN/FDE membership does not bound a saved PC or callback destination. Runtime `BLR`, authenticated branches, `SVC`, resume/callback branches, and other computed transfers fail closed unless they match an exact supported route; the former startup-main/no-return waiver is removed. A bounded read-only indexed X27 table is accepted only after exact compare/guard, ADRP/ADD base, indexed-load, immutability, and all-destination checks. Observed Caddy/Git-LFS tables have 13 entries at `0x405624`/`0x4046e4` and 10 at `0x406afc`/`0x405bbc`; these addresses describe the prior locked-image evidence, not a generalized table-owner claim. |
-| `RET X30`, non-default `RET Xn`, X30 values, saved-link slots, and call continuations | Model ordinary X30 returns only. Run LR route closure over generic decoded roots and across sibling Go functions plus modeled call targets. Propagate state only over modeled roots/reachable edges; every decoded word is still checked for unsupported computed transfers and structural direct/fallthrough routes. Unknown, selected-interior, unmapped-executable, and unmodeled call-continuation values reject. Restore only exact full-width X30 provenance from the exact slot/lane; W30, duplicate destinations, pair/writeback ambiguity, or uncertain memory effects make provenance unknown. |
+| Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. Fallthrough from outside a PLT code range into it rejects; internal PLT fallthrough remains modeled. |
+| `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its exact source owner proof. Authenticated forms have no owner contract and fail closed. Nonselected computed transfers fail closed except exact executable PLT `BR X17` stubs, the strict undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's validated bounded read-only indexed `BR X27` table routes. A modeled in-image transfer may enter PLT code only at a validated exact stub entry; roots and outside fallthrough into PLT code reject. Weak-hook routes require exact hook entry, no mid-sequence ingress, the expected mnemonic/register and complete sequence, and exclusive RELA/RELR writer proof; weak-GOT additionally requires one `PT_INTERP`, an exact writable file-backed slot covered by one `PT_GNU_RELRO` with matching file offset, and no same-name loader-visible definition in dynamic symbols or the at-most-2,000,000 bounded `SHT_SYMTAB` rows, including non-function symbols; malformed or over-budget tables fail closed. Go table routes require the exact guard/base/load chain, immutable table bytes, and validated destinations. The bounded Go CFG follows intra-owner BL targets and validated sibling B.HI/constant-index `BR X27` edges; a reachable unmodeled sibling indirect branch or out-of-range index fails closed. An FDE bounds the call site's source only, never its BLR destination. Git's observed sibling BLR at `0x207c4` (`LDR X3,[X19,#8]; BLR X3`) reads from 141 RELATIVE pointer slots in writable `.data` outside RELRO; initial values do not prove runtime immutability. Do not collect a general image-wide BLR owner set. |
+| Go `runtime.asyncPreempt` saved-PC restore, runtime callbacks, and indexed `BR X27` transfers | PCLN/FDE membership does not bound a saved PC or callback destination. Runtime `BLR`, authenticated branches, `SVC`, resume/callback branches, and other computed transfers fail closed unless they match an exact supported route; the former startup-main/no-return waiver is removed. A bounded read-only indexed X27 table is accepted only after exact compare/guard, ADRP/ADD base, indexed-load, immutability, and destination checks. The owner-bounded CFG includes reachable intra-function BL targets and validated sibling B.HI/constant-index X27 table edges; reachable unmodeled sibling indirect branches reject. Observed Caddy/Git-LFS tables have 13 entries at `0x405624`/`0x4046e4` and 10 at `0x406afc`/`0x405bbc`; these addresses describe the prior locked-image evidence, not a generalized table-owner claim. |
+| `RET X30`, non-default `RET Xn`, X30 values, saved-link slots, and call continuations | Model ordinary X30 returns only. Run LR route closure over generic decoded roots and across sibling Go functions plus modeled call targets. Propagate state only over modeled roots/reachable edges; every decoded word is still checked for unsupported computed transfers and structural direct/fallthrough routes. Unknown, selected-interior, unmapped-executable, and unmodeled call-continuation values reject. Both returns and external exits reject X30 into PF_X memory when the address is absent from the decoded route inventory. Restore only exact full-width X30 provenance from the exact slot/lane; W30, duplicate destinations, pair/writeback ambiguity, or uncertain memory effects make provenance unknown. |
 | `DT_INIT`, `DT_FINI`, dynamic preinit/init/fini arrays, and section-backed `.preinit_array`, `.init_array`, `.fini_array`, `.ctors`, and `.dtors` | Require unique bounded tags, file-backed aligned slots, exact loader-stable ownership, RELRO for writable arrays, exact relocation resolution, and the existing aggregate byte/slot budget. Every resolved in-image target is a root; a selected target or unsupported slot rejects. |
 | Dynamic and section relocations, RELR/Android RELR, data pointers, raw aligned words, vtables, and function-pointer entries | Reuse the shared bounded relocation index and full write-range checks, including RELR writers. Classify relocation targets by type: only supported absolute pointer kinds resolve as pointer values; known PC-relative/instruction/TLS kinds do not use a generic `S + A` rule, and unknown or unsupported write kinds fail closed. A pointer alone is not execution; unknown computed consumers remain unresolved. No table-owner enumeration is inferred. |
 | IRELATIVE and defined GNU IFUNC resolver results | Reject until the loader's returned target is modeled. Do not infer a target from resolver body bytes or an FDE. |
-| PLT/PLT0 lazy binding and `JUMP_SLOT` transfers | Keep exact PLTGOT header, whole-stub-entry, ingress, instruction, RELA/RELR writer, and relocation ownership checks. An unresolved in-image computed transfer remains a closed failure; the dynamic loader itself is outside the source-image inventory. |
+| PLT/PLT0 lazy binding and `JUMP_SLOT` transfers | Keep exact PLTGOT header, whole-stub-entry, ingress, instruction, RELA/RELR writer, and relocation ownership checks. Entry roots and outside fallthrough into PLT code reject; a source-validated transfer may enter only a canonical exact stub start, while PLT-internal flow is retained. An unresolved in-image computed transfer remains a closed failure; the dynamic loader itself is outside the source-image inventory. |
 | `.eh_frame`, FDEs, CIE augmentation, personality/LSDA, `.gcc_except_table`, ARM exidx/extab, `SVC`, `ERET`, `DRPS`, `HVC`, `SMC`, `BRK`, and `HLT` | Require exactly one source-derived selected FDE when unwind metadata is present and no unmodeled landing-pad/exception route. Go `SVC` and exception returns have no blanket function-name waiver. Malformed or unsupported metadata retains its precise diagnostic; otherwise the inventory is unavailable. |
 | `setjmp` buffers, `longjmp`, `setcontext`, kernel signal delivery, vDSO return, external handlers, and external DSO/host callback re-entry | In-image computed/exception routes remain fail-closed. External implementations and process-wide callers remain outside the declared image-local claim; no process-wide closure is claimed. |
 
@@ -1813,7 +1814,7 @@ harness ran 17 weak-GOT cases successfully, including the static `STT_OBJECT`
 collision, dynamic collision, RELA/RELR writer, RELRO, alias, and ingress
 negatives. This is focused local evidence, not a VSTest-suite or hosted result.
 
-**Final hosted evidence before the review follow-up.** Run
+**Earlier hosted evidence before the review follow-up.** Run
 [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165)
 was green at full code/evidence head
 `e70956d5e1476ecd9e348bde75f88f27058d3246`; its artifact verifies 18 existing
@@ -1911,8 +1912,61 @@ invocation of 90 relevant xUnit test methods/theory cases passed across dynamic
 imports, static function pointers, fixture inventories, HostContext, and
 generic rehydration. The normal focused `dotnet test` attempt aborted before
 test execution because VSTest did not connect to testhost within 90 seconds;
-this is a local runner limitation, not the hosted failure cause. The run
-#49129630165 result at `e70956d` remains the last hosted green baseline with
-18 existing positives and no new positives. There is no hosted result for the
-local root fix, no fresh locked-row replay claim, and no support-promotion
-change; `child.general-ownership` remains open.
+this is a local runner limitation, not the hosted failure cause. Run
+#49129630165 at `e70956d` was the baseline recorded at that checkpoint, with
+18 existing positives and no new positives. It was superseded by run
+#49166608113 at `a25a9a9`, which was green and verified those 18 positives
+with no new positives, confirming the earlier root correction. That run
+predates the current local re-review fixes; no hosted result for this round,
+fresh locked-row replay claim, or support-promotion change is available.
+`child.general-ownership` remains open.
+
+**Formal re-review 2 findings and local fixes.** The full re-review at
+`elim10-agy-review2.txt` identified PLT entry-root ingress, missed Go CFG
+successors, an X30 external-exit gap, and stale fixture currency. Before
+patching, the shared inventory routes were enumerated: function symbols,
+`e_entry`, `DT_INIT`/`DT_FINI`, dynamic and section lifecycle arrays,
+IRELATIVE, IFUNC, and FDE entries all reach `GetEntryRoots.AddRoot`; direct
+branches/calls use their separate target validation; outside fallthrough is
+handled in route construction; X30 returns use `IsUnsafeReturn`; and all
+unknown indirect exits, external direct targets, known indirect targets
+outside the decoded slice, and external fallthroughs share `IsUnsafeExit`.
+
+1. **Checkpoint `fad9575` — PLT roots and fallthrough.** PLT code ranges now
+   reject every ELF/static/lifecycle/FDE/resolver root. Fallthrough from
+   outside a PLT range into it rejects, while internal PLT flow remains
+   modeled. Direct targets continue to allow only the separately validated
+   exact PLT stub route. Four root variants and an outside-fallthrough
+   regression were red before the fix; the exact-stub baseline remains a
+   positive.
+2. **Checkpoint `7a2ffa6` — Go CFG successor closure.** The bounded
+   intra-owner CFG now enqueues reachable BL targets with X30/flags cleared
+   and keeps the existing call-return successor with caller clobbers. Every
+   reachable sibling `BR X27` is either connected through a separately
+   validated B.HI or constant-index read-only table, or fails closed as an
+   unmodeled sibling branch. Out-of-range target indexes retain a precise
+   source-bound reason. The intra-function BL mutation, sibling constant-table
+   back-edge, and diagnostic assertions were red before the change. This is
+   bounded to the pclntab owner; it is not a full-code owner scan.
+3. **Checkpoint `adab292` — X30 external exits.** Return and external-exit
+   checks now share the predicate that rejects X30 addresses inside PF_X loads
+   when the address is absent from the decoded route inventory. The regression
+   drove a root LR into an executable load gap before a BR X16 external tail;
+   it was red before the guard and green after it. The separate RET path stays
+   covered by the same predicate.
+
+After the fixes, the Release direct-invocation harness passed 30 focused
+cases: PLT root/fallthrough negatives; exact guarded-table positives; Go CFG,
+out-of-range, and transfer negatives; Go reflectcall unresolved cases; and
+the executable-gap exit negative. The sibling-table failure reports
+`go-intra-function-cfg:cfg-index-out-of-range:122C:x2`. `git diff --check`
+passed. The focused VSTest runner remains unable to connect to testhost within
+90 seconds; no VSTest suite pass is claimed.
+
+The latest hosted baseline is run
+[#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
+at code head `a25a9a99ae975cfde75c5cfed83bfeebc8a46964`: CI was green and its
+artifact verifies the 18 existing positives with no new positives. It
+predates `fad9575`, `7a2ffa6`, and `adab292`, and does not verify this local
+review round. No fresh six-row replay or new positive is claimed; support
+promotion remains open and `child.general-ownership` remains open.
