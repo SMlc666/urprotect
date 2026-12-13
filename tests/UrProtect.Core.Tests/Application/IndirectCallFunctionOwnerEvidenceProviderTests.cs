@@ -523,6 +523,79 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void GoWeakGotInventoryRejectsSameNameDefinedStaticExport()
+    {
+        var baseFile = CreateGoWeakGotRelocationElf(includeOverlappingWriter: false);
+        var source = baseFile.Bytes.ToArray();
+        const ulong staticSymbolTableOffset = 0x3A0;
+        const ulong staticStringTableOffset = 0x3D0;
+        var staticStrings = Encoding.ASCII.GetBytes("\0weak_hook\0");
+        staticStrings.CopyTo(source.AsSpan(checked((int)staticStringTableOffset)));
+
+        // The second SHT_SYMTAB row is a defined, globally visible object
+        // with the same name as the undefined weak-function GLOB_DAT import.
+        var definitionOffset = checked((int)staticSymbolTableOffset + (int)ElfConstants.SymbolEntrySize64);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(definitionOffset), 1);
+        source[definitionOffset + 4] = 0x11; // STB_GLOBAL | STT_OBJECT
+        source[definitionOffset + 5] = 0; // STV_DEFAULT
+        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(definitionOffset + 6), 1);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(definitionOffset + 8), 0x3000);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(definitionOffset + 16), sizeof(ulong));
+
+        var sections = baseFile.SectionHeaders
+            .Append(new SectionHeader(
+                0,
+                ElfConstants.ShtStrTab,
+                0,
+                0,
+                staticStringTableOffset,
+                (ulong)staticStrings.Length,
+                0,
+                0,
+                1,
+                0))
+            .Append(new SectionHeader(
+                0,
+                ElfConstants.ShtSymTab,
+                0,
+                0,
+                staticSymbolTableOffset,
+                2 * ElfConstants.SymbolEntrySize64,
+                checked((uint)baseFile.SectionHeaders.Count),
+                1,
+                sizeof(ulong),
+                ElfConstants.SymbolEntrySize64))
+            .ToArray();
+        var collision = new ElfFile(
+            source,
+            baseFile.Header with { SectionHeaderCount = checked((ushort)sections.Length) },
+            baseFile.ProgramHeaders,
+            sections,
+            baseFile.LoadMap,
+            baseFile.Notes,
+            baseFile.DynamicMetadata,
+            baseFile.SymbolVersions,
+            baseFile.DynamicEntries,
+            baseFile.RelaRelocations,
+            baseFile.SectionRelocations,
+            baseFile.RelrWords,
+            baseFile.AndroidPackedRelocations,
+            baseFile.DynamicSymbols,
+            baseFile.FunctionSymbols,
+            baseFile.TlsMetadata);
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            collision.RelaRelocations,
+            collision.SectionRelocations,
+            out var relocations));
+        Assert.False(HostContextClosedEntryInventory.TryCreateWeakGotRouteInventory(
+            collision,
+            relocations!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void GoWeakGotInventoryRejectsRelrWriterOverProtectedSlot()
     {
         var file = CreateGoWeakGotRelocationElf(includeOverlappingWriter: false);

@@ -9,6 +9,8 @@ internal readonly record struct ElfAddressRange(ulong Start, ulong Size);
 
 internal static class ElfParserUtilities
 {
+    private const ulong MaximumStaticExportSymbolRows = 2_000_000;
+
     internal static bool TryFindDefinedLoaderVisibleDynamicSymbol(
         ElfFile file,
         string symbolName,
@@ -41,6 +43,101 @@ internal static class ElfParserUtilities
             {
                 found = true;
                 return true;
+            }
+        }
+
+        return true;
+    }
+
+    internal static bool TryGetDefinedLoaderVisibleSymbolNames(
+        ElfFile file,
+        out HashSet<string> symbolNames)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        symbolNames = new HashSet<string>(StringComparer.Ordinal);
+        // FunctionSymbols omits STT_OBJECT and other non-function rows. Read
+        // the bounded static tables directly so a same-name definition cannot
+        // masquerade as an unresolved weak import.
+        foreach (var symbol in file.DynamicSymbols)
+        {
+            var binding = (byte)(symbol.Info >> 4);
+            var visibility = (byte)(symbol.Other & 0x03);
+            if (symbol.SectionIndex == 0
+                || binding is not (1 or 2 or 10) // GLOBAL, WEAK, or GNU_UNIQUE.
+                || visibility is not (0 or 3)) // DEFAULT or PROTECTED.
+            {
+                continue;
+            }
+
+            if (!TryReadString(file.DynamicMetadata.StringTable, symbol.Name, out var name))
+            {
+                return false;
+            }
+
+            symbolNames.Add(name);
+        }
+
+        var examinedStaticSymbolRows = 0UL;
+        foreach (var symbolTable in file.SectionHeaders.Where(section => section.Type == ElfConstants.ShtSymTab))
+        {
+            if (symbolTable.EntrySize != ElfConstants.SymbolEntrySize64
+                || symbolTable.Size % symbolTable.EntrySize != 0
+                || symbolTable.Link >= (uint)file.SectionHeaders.Count
+                || symbolTable.Offset > (ulong)file.Bytes.Length
+                || symbolTable.Size > (ulong)file.Bytes.Length - symbolTable.Offset)
+            {
+                return false;
+            }
+
+            var stringTable = file.SectionHeaders[checked((int)symbolTable.Link)];
+            if (stringTable.Type != ElfConstants.ShtStrTab
+                || stringTable.Offset > (ulong)file.Bytes.Length
+                || stringTable.Size > (ulong)file.Bytes.Length - stringTable.Offset)
+            {
+                return false;
+            }
+
+            var symbolCount = symbolTable.Size / symbolTable.EntrySize;
+            if (symbolCount > MaximumStaticExportSymbolRows - examinedStaticSymbolRows)
+            {
+                return false;
+            }
+
+            examinedStaticSymbolRows += symbolCount;
+            var strings = file.Bytes.Slice(
+                checked((int)stringTable.Offset),
+                checked((int)stringTable.Size));
+            for (var index = 0UL; index < symbolCount; index++)
+            {
+                if (!TryElementOffset(
+                        symbolTable.Offset,
+                        symbolTable.EntrySize,
+                        index,
+                        out var symbolOffset))
+                {
+                    return false;
+                }
+
+                var entry = file.Bytes.Span.Slice(
+                    checked((int)symbolOffset),
+                    ElfConstants.SymbolEntrySize64);
+                var nameOffset = BinaryPrimitives.ReadUInt32LittleEndian(entry);
+                var binding = (byte)(entry[4] >> 4);
+                var visibility = (byte)(entry[5] & 0x03);
+                var sectionIndex = BinaryPrimitives.ReadUInt16LittleEndian(entry[6..]);
+                if (sectionIndex == 0
+                    || binding is not (1 or 2 or 10) // GLOBAL, WEAK, or GNU_UNIQUE.
+                    || visibility is not (0 or 3)) // DEFAULT or PROTECTED.
+                {
+                    continue;
+                }
+
+                if (!TryReadString(strings, nameOffset, out var name))
+                {
+                    return false;
+                }
+
+                symbolNames.Add(name);
             }
         }
 

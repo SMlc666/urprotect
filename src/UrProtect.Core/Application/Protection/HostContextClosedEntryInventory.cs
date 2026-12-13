@@ -3464,8 +3464,7 @@ internal static class HostContextClosedEntryInventory
         inventory = WeakGotRouteInventory.Empty;
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(relocations);
-        var symbolBySlot = new Dictionary<ulong, string>();
-        var protectedRanges = new List<GoProtectedRelocationRange>();
+        var weakFunctionImports = new List<(RelaRelocation Relocation, string Name)>();
         foreach (var relocation in relocations.DynamicRelocations)
         {
             if (relocation.IsPlt || relocation.Type != ElfConstants.RArm64GlobDat)
@@ -3492,11 +3491,29 @@ internal static class HostContextClosedEntryInventory
             }
 
             if (!ElfParserUtilities.TryReadString(file.DynamicMetadata.StringTable, symbol.Name, out var symbolName)
-                || !ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(
-                    file,
-                    symbolName,
-                    out var hasDefinedSymbol)
-                || hasDefinedSymbol)
+                || string.IsNullOrEmpty(symbolName))
+            {
+                return false;
+            }
+
+            weakFunctionImports.Add((relocation, symbolName));
+        }
+
+        if (weakFunctionImports.Count == 0)
+        {
+            return true;
+        }
+
+        if (!ElfParserUtilities.TryGetDefinedLoaderVisibleSymbolNames(file, out var definedSymbolNames))
+        {
+            return false;
+        }
+
+        var symbolBySlot = new Dictionary<ulong, string>();
+        var protectedRanges = new List<GoProtectedRelocationRange>();
+        foreach (var (relocation, symbolName) in weakFunctionImports)
+        {
+            if (definedSymbolNames.Contains(symbolName))
             {
                 return false;
             }
