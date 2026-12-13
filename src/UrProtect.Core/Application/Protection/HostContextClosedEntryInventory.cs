@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Diagnostics;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.UnwindMetadata;
 
@@ -66,7 +67,6 @@ internal static class HostContextClosedEntryInventory
     private const ulong ShfAlloc = 0x2;
     private const ulong ShfExecInstr = 0x4;
     private const ushort ShnUndefined = 0;
-    private const int MaximumRelrRelocationSlots = 1_048_576;
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
@@ -249,7 +249,7 @@ internal static class HostContextClosedEntryInventory
                         && directTarget >= selectedFunction.Value
                         && directTarget - selectedFunction.Value < selectedFunction.Size;
                     if (instruction.DirectTarget is not { } target
-                        || HasRelocationAt(relocationIndex, address)
+                        || HasRelocationAt(file, relocationIndex, address)
                         || (!isSelectedInstruction
                             && targetIsInSelectedExtent)
                         || (isSelectedInstruction
@@ -583,27 +583,21 @@ internal static class HostContextClosedEntryInventory
             ElfConstants.DtAuxiliary,
             ElfConstants.DtFilter,
             ElfConstants.DtTextRel,
-            ElfConstants.DtRel,
-            ElfConstants.DtRelSz,
-            ElfConstants.DtRelEnt,
-            ElfConstants.DtAndroidRel,
-            ElfConstants.DtAndroidRelsz,
-            ElfConstants.DtAndroidRela,
-            ElfConstants.DtAndroidRelasz,
-            ElfConstants.DtAndroidRelr,
-            ElfConstants.DtAndroidRelrsz,
-            ElfConstants.DtAndroidRelrent,
         };
-        if (file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
-                || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0)
-            || file.AndroidPackedRelocations.Count != 0)
+        if (ElfParserUtilities.HasUnsupportedDynamicRelocationMetadata(
+                file,
+                relocations.DynamicNonPltCount,
+                relocations.DynamicPltCount,
+                relocations.DynamicRelocations)
+            || file.DynamicEntries.Any(entry => unmodeledTags.Contains(entry.Tag)
+                || entry.Tag == ElfConstants.DtFlags && (entry.Value & ElfConstants.DfTextRel) != 0))
         {
             return true;
         }
 
         if (relocations.Rows.Any(row => row.IsDynamic
-                && IsExecutableLoadAddress(file, row.Relocation.Offset))
-            || relrRelocationSlots.Any(address => IsExecutableLoadAddress(file, address)))
+                && HasDynamicWriteIntoExecutableLoad(file, row.Relocation))
+            || relrRelocationSlots.Any(address => IsExecutableLoadRange(file, address, sizeof(ulong))))
         {
             return true;
         }
@@ -613,85 +607,35 @@ internal static class HostContextClosedEntryInventory
                 or ElfConstants.ShtAndroidRelr);
     }
 
-    private static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots)
+    internal static bool TryGetRelrRelocationSlots(ElfFile file, out ulong[] slots) =>
+        ElfParserUtilities.TryGetRelrRelocationSlots(file, out slots);
+
+    private static bool HasDynamicWriteIntoExecutableLoad(ElfFile file, RelaRelocation relocation)
     {
-        slots = Array.Empty<ulong>();
-        if (file.RelrWords.Count == 0)
+        if (!ElfParserUtilities.TryGetRelocationWriteSize(file, relocation, out var writeSize))
         {
-            return !file.DynamicEntries.Any(entry => entry.Tag is ElfConstants.DtRelr
-                or ElfConstants.DtRelrSz
-                or ElfConstants.DtRelrEnt);
-        }
-
-        var result = new List<ulong>();
-        var seen = new HashSet<ulong>();
-        var cursor = 0UL;
-        var hasCursor = false;
-        foreach (var word in file.RelrWords)
-        {
-            if ((word.Value & 1) == 0)
-            {
-                if (word.Value % sizeof(ulong) != 0
-                    || !AddSlot(word.Value)
-                    || word.Value > ulong.MaxValue - sizeof(ulong))
-                {
-                    return false;
-                }
-
-                cursor = word.Value + sizeof(ulong);
-                hasCursor = true;
-                continue;
-            }
-
-            if (!hasCursor || cursor > ulong.MaxValue - (63 * sizeof(ulong)))
-            {
-                return false;
-            }
-
-            var bitmap = word.Value >> 1;
-            for (var bit = 0; bit < 63; bit++)
-            {
-                if ((bitmap & (1UL << bit)) == 0)
-                {
-                    continue;
-                }
-
-                var address = cursor + checked((ulong)bit * sizeof(ulong));
-                if (!AddSlot(address))
-                {
-                    return false;
-                }
-            }
-
-            cursor += 63 * sizeof(ulong);
-        }
-
-        slots = result.ToArray();
-        return true;
-
-        bool AddSlot(ulong address)
-        {
-            if (result.Count >= MaximumRelrRelocationSlots
-                || !seen.Add(address)
-                || !file.LoadMap.TryVirtualAddressToFileOffset(
-                    new VirtualAddress(address),
-                    sizeof(ulong),
-                    out var fileOffset)
-                || fileOffset.Value > (ulong)file.Bytes.Length
-                || sizeof(ulong) > (ulong)file.Bytes.Length - fileOffset.Value)
-            {
-                return false;
-            }
-
-            result.Add(address);
             return true;
         }
+
+        return writeSize != 0 && IsExecutableLoadRange(file, relocation.Offset, writeSize);
     }
 
-    private static bool IsExecutableLoadAddress(ElfFile file, ulong address) =>
-        file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
+    private static bool IsExecutableLoadRange(ElfFile file, ulong address, ulong size)
+    {
+        if (size == 0)
+        {
+            return false;
+        }
+
+        if (size > ulong.MaxValue - address)
+        {
+            return true;
+        }
+
+        return file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
             && (header.Flags & ElfConstants.PfX) != 0
-            && ContainsPoint(header.VirtualAddress, header.MemorySize, address));
+            && RangesOverlap(address, size, header.VirtualAddress, header.MemorySize));
+    }
 
     private static bool HasLoaderLifecycleEntryIntoRange(
         ElfFile file,
@@ -856,7 +800,7 @@ internal static class HostContextClosedEntryInventory
             var slotAddress = checked(arrayAddress + relative);
             var slotOffset = checked((int)(fileOffset.Value + relative));
             var rawTarget = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(slotOffset, sizeof(ulong)));
-            if (!lifecycleRelocations.TryResolve(slotAddress, rawTarget, out var target))
+            if (!lifecycleRelocations.TryResolve(file, slotAddress, rawTarget, out var target))
             {
                 return false;
             }
@@ -1082,11 +1026,19 @@ internal static class HostContextClosedEntryInventory
         && point >= rangeStart
         && point - rangeStart < rangeSize;
 
-    private static bool HasRelocationAt(BoundedRelocationOffsetIndex relocations, ulong address) =>
-        relocations.HasAny(address);
+    private static bool HasRelocationAt(
+        ElfFile file,
+        BoundedRelocationOffsetIndex relocations,
+        ulong address) =>
+        relocations.HasAnyInRange(file, address, sizeof(uint));
 
     private static bool ContainsRange(ulong outerStart, ulong outerSize, ulong innerStart, ulong innerSize) =>
         innerStart >= outerStart
         && innerStart - outerStart <= outerSize
         && innerSize <= outerSize - (innerStart - outerStart);
+
+    private static bool RangesOverlap(ulong leftStart, ulong leftSize, ulong rightStart, ulong rightSize) =>
+        leftSize > ulong.MaxValue - leftStart
+        || rightSize > ulong.MaxValue - rightStart
+        || leftStart < rightStart + rightSize && rightStart < leftStart + leftSize;
 }

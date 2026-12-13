@@ -346,7 +346,26 @@ public static class ElfLayoutMaterializer
             if (fixup.AccessModel is TlsAccessModel.GeneralDynamic
                 && (fixup.ModuleOwner is null
                     || fixup.DtpRelOwner is null
-                    || !ValidateDynamicOwnerPairPreserved(sourceFile, outputFile, output, fixup.ModuleOwner, fixup.DtpRelOwner, diagnostics)))
+                    || fixup.Symbol is null
+                    || !ValidateDynamicOwnerPairPreserved(
+                        sourceFile,
+                        outputFile,
+                        output,
+                        fixup.ModuleOwner,
+                        fixup.DtpRelOwner,
+                        fixup.Symbol,
+                        diagnostics)))
+            {
+                return false;
+            }
+            if (fixup.AccessModel == TlsAccessModel.LocalDynamic
+                && (fixup.ModuleOwner is null
+                    || !ValidateLocalDynamicModuleOwnerPreserved(
+                        sourceFile,
+                        outputFile,
+                        output,
+                        fixup.ModuleOwner,
+                        diagnostics)))
             {
                 return false;
             }
@@ -998,6 +1017,33 @@ public static class ElfLayoutMaterializer
             return false;
         }
 
+        var outputModule = TlsStructuralAdapter.CreateImageModule(outputFile);
+        var outputProjection = outputModule.IsSuccess
+            ? TlsStructuralAdapter.ProjectDescriptorOwner(outputFile, outputModule.Value!, owner.Symbol, owner.Addend)
+            : null;
+        var outputOwner = outputProjection?.Value;
+        if (outputProjection is null
+            || !outputProjection.IsSuccess
+            || outputOwner is null
+            || outputOwner.DescriptorRange != owner.DescriptorRange
+            || outputOwner.Relocation.RawInfo != owner.Relocation.RawInfo
+            || outputOwner.Relocation.Addend != owner.Relocation.Addend
+            || outputOwner.Relocation.RelocationTableAddress != owner.Relocation.RelocationTableAddress
+            || outputOwner.Symbol != owner.Symbol
+            || outputOwner.Addend != owner.Addend
+            || outputOwner.DescriptorPlt != owner.DescriptorPlt
+            || outputOwner.DescriptorGot != owner.DescriptorGot
+            || outputOwner.PltGot != owner.PltGot
+            || outputOwner.ResolverPltRange != owner.ResolverPltRange
+            || outputOwner.ResolverGotRange != owner.ResolverGotRange)
+        {
+            diagnostics.Error(
+                DiagnosticCode.TlsLayoutMismatch,
+                "The materialized TLSDESC owner failed output re-projection or lost exclusive resolver and writer ownership.",
+                owner.DescriptorRange.FileOffset.Value);
+            return false;
+        }
+
         return ValidateTlsOwnedRangePreserved(
                 sourceFile,
                 outputFile,
@@ -1079,10 +1125,25 @@ public static class ElfLayoutMaterializer
         byte[] output,
         TlsModuleOwnerBinding moduleOwner,
         TlsDtpRelOwnerBinding dtpRelOwner,
+        TlsSymbolIdentity expectedSymbol,
         DiagnosticBag diagnostics)
     {
-        if (!ValidateDynamicOwnerPreserved(sourceFile, outputFile, output, moduleOwner.SourceRange, moduleOwner.Relocation, diagnostics)
-            || !ValidateDynamicOwnerPreserved(sourceFile, outputFile, output, dtpRelOwner.SourceRange, dtpRelOwner.Relocation, diagnostics))
+        if (!ValidateDynamicOwnerPreserved(
+                sourceFile,
+                outputFile,
+                output,
+                moduleOwner.SourceRange,
+                moduleOwner.Relocation,
+                expectedSymbol,
+                diagnostics)
+            || !ValidateDynamicOwnerPreserved(
+                sourceFile,
+                outputFile,
+                output,
+                dtpRelOwner.SourceRange,
+                dtpRelOwner.Relocation,
+                expectedSymbol,
+                diagnostics))
         {
             return false;
         }
@@ -1099,6 +1160,7 @@ public static class ElfLayoutMaterializer
         byte[] output,
         SemanticSourceRange ownerRange,
         RelocationBinding ownerRelocation,
+        TlsSymbolIdentity expectedSymbol,
         DiagnosticBag diagnostics)
     {
         var sourceFacts = sourceFile.TlsMetadata.Dynamic.Relocations
@@ -1106,16 +1168,36 @@ public static class ElfLayoutMaterializer
                 && fact.Relocation.Offset == ownerRange.VirtualAddress.Value
                 && fact.Relocation.Info == ownerRelocation.RawInfo
                 && fact.Relocation.Addend == ownerRelocation.Addend
-                && fact.Relocation.SourceAddress == ownerRelocation.RelocationTableAddress?.Value)
+                && fact.Relocation.SourceAddress == ownerRelocation.RelocationTableAddress?.Value
+                && fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Symbol is not null
+                && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, expectedSymbol))
             .ToArray();
         var outputFacts = outputFile.TlsMetadata.Dynamic.Relocations
             .Where(fact => fact.Relocation.Type == ownerRelocation.RelocationType
                 && fact.Relocation.Offset == ownerRange.VirtualAddress.Value
                 && fact.Relocation.Info == ownerRelocation.RawInfo
                 && fact.Relocation.Addend == ownerRelocation.Addend
-                && fact.Relocation.SourceAddress == ownerRelocation.RelocationTableAddress?.Value)
+                && fact.Relocation.SourceAddress == ownerRelocation.RelocationTableAddress?.Value
+                && fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Symbol is not null
+                && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, expectedSymbol))
             .ToArray();
         if (sourceFacts.Length != 1 || outputFacts.Length != 1
+            || ownerRange.VirtualAddress.Value % sizeof(ulong) != 0
+            || ownerRange.FileOffset.Value % sizeof(ulong) != 0
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                sourceFile,
+                sourceFacts[0].Relocation,
+                sizeof(ulong))
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                outputFile,
+                outputFacts[0].Relocation,
+                sizeof(ulong))
             || !sourceFile.LoadMap.TryVirtualAddressToFileOffset(ownerRange.VirtualAddress, sizeof(ulong), out var sourceOffset)
             || !outputFile.LoadMap.TryVirtualAddressToFileOffset(ownerRange.VirtualAddress, sizeof(ulong), out var outputOffset)
             || sourceOffset != ownerRange.FileOffset
@@ -1149,6 +1231,8 @@ public static class ElfLayoutMaterializer
         var sourceFacts = sourceFile.TlsMetadata.Dynamic.Relocations
             .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
                 && fact.Relocation.Offset == owner.SourceRange.VirtualAddress.Value
+                && fact.Relocation.Info == owner.Relocation.RawInfo
+                && !fact.Relocation.IsPlt
                 && fact.Relocation.SymbolIndex == 0
                 && fact.Relocation.Addend == owner.Relocation.Addend
                 && fact.Relocation.SourceAddress == owner.Relocation.RelocationTableAddress?.Value
@@ -1158,6 +1242,8 @@ public static class ElfLayoutMaterializer
         var outputFacts = outputFile.TlsMetadata.Dynamic.Relocations
             .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
                 && fact.Relocation.Offset == owner.SourceRange.VirtualAddress.Value
+                && fact.Relocation.Info == owner.Relocation.RawInfo
+                && !fact.Relocation.IsPlt
                 && fact.Relocation.SymbolIndex == 0
                 && fact.Relocation.Addend == owner.Relocation.Addend
                 && fact.Relocation.SourceAddress == owner.Relocation.RelocationTableAddress?.Value
@@ -1165,6 +1251,16 @@ public static class ElfLayoutMaterializer
                 && fact.WriteSize == sizeof(ulong))
             .ToArray();
         if (sourceFacts.Length != 1 || outputFacts.Length != 1
+            || owner.SourceRange.VirtualAddress.Value % sizeof(ulong) != 0
+            || owner.SourceRange.FileOffset.Value % sizeof(ulong) != 0
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                sourceFile,
+                sourceFacts[0].Relocation,
+                sizeof(ulong))
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                outputFile,
+                outputFacts[0].Relocation,
+                sizeof(ulong))
             || !sourceFile.LoadMap.TryVirtualAddressToFileOffset(
                 owner.SourceRange.VirtualAddress,
                 sizeof(ulong),
@@ -1252,11 +1348,30 @@ public static class ElfLayoutMaterializer
                 && fact.Symbol is not null
                 && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, gotEntry.Symbol))
             .ToArray();
-        if (sourceFacts.Length != 1)
+        var outputFacts = outputFile.TlsMetadata.StaticRelocations
+            .Concat(outputFile.TlsMetadata.Dynamic.Relocations)
+            .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsTprel64
+                && fact.Relocation.Offset == gotEntry.SourceRange.VirtualAddress.Value
+                && fact.Relocation.Info == gotEntry.Relocation.RawInfo
+                && !fact.Relocation.IsPlt
+                && fact.Relocation.Addend == gotEntry.Addend
+                && fact.Symbol is not null
+                && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, gotEntry.Symbol))
+            .ToArray();
+        if (sourceFacts.Length != 1
+            || outputFacts.Length != 1
+            || !TlsStructuralAdapter.HasExclusiveTlsGotOwnership(
+                sourceFile,
+                sourceFacts[0],
+                sizeof(ulong))
+            || !TlsStructuralAdapter.HasExclusiveTlsGotOwnership(
+                outputFile,
+                outputFacts[0],
+                sizeof(ulong)))
         {
             diagnostics.Error(
                 DiagnosticCode.TlsLayoutMismatch,
-                "The TLSIE GOT entry does not retain exactly one source R_AARCH64_TLS_TPREL64 owner.",
+                "The TLSIE GOT entry does not retain one source and output R_AARCH64_TLS_TPREL64 owner with exclusive loader-write ranges.",
                 gotEntry.SourceRange.FileOffset.Value);
             return false;
         }

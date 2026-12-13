@@ -2013,6 +2013,7 @@ internal static partial class ElfFixture
             (ElfConstants.DtJmpRel, pltRelaOffset),
             (ElfConstants.DtPltRelSz, ElfConstants.RelaEntrySize64),
             (ElfConstants.DtPltRel, ElfConstants.DtRela),
+            (ElfConstants.DtPltGot, 0x280),
             (ElfConstants.DtFlags1, ElfConstants.Df1Pie),
             (ElfConstants.DtNull, 0),
         };

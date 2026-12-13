@@ -1537,6 +1537,7 @@ public static partial class SemanticPlanSnapshotCodec
             && resolverCall.SourceRange.Size == sizeof(uint)
             && resolverCall.Relocation.Kind == Aarch64RelocationKind.Call26
             && resolverCall.Relocation.RelocationType == ElfConstants.RArm64Call26
+            && resolverCall.Relocation.Addend == 0
             && !resolverCall.Relocation.IsPlt
             && resolverCall.Relocation.RelocationAddress == resolverCall.SourceRange.VirtualAddress
             && resolverCall.Relocation.SymbolName == "__tls_get_addr"
@@ -1587,6 +1588,7 @@ public static partial class SemanticPlanSnapshotCodec
             && resolverCall.SourceRange.Size == sizeof(uint)
             && resolverCall.Relocation.Kind == Aarch64RelocationKind.Call26
             && resolverCall.Relocation.RelocationType == ElfConstants.RArm64Call26
+            && resolverCall.Relocation.Addend == 0
             && !resolverCall.Relocation.IsPlt
             && resolverCall.Relocation.RelocationAddress == resolverCall.SourceRange.VirtualAddress
             && resolverCall.Relocation.SymbolName == "__tls_get_addr"
@@ -1645,9 +1647,6 @@ public static partial class SemanticPlanSnapshotCodec
             && binding.Symbol is not null
             && owner.Symbol == binding.Symbol
             && owner.Addend == binding.Addend
-            && owner.DescriptorRange.Size == 2 * sizeof(ulong)
-            && owner.DescriptorRange.FileOffset.Value % sizeof(ulong) == 0
-            && owner.DescriptorRange.VirtualAddress.Value % sizeof(ulong) == 0
             && owner.Relocation.Kind == Aarch64RelocationKind.ThreadLocal
             && owner.Relocation.RelocationType == ElfConstants.RArm64TlsDesc
             && owner.Relocation.IsPlt
@@ -1658,16 +1657,7 @@ public static partial class SemanticPlanSnapshotCodec
             && owner.Relocation.Target.RuntimeBinding == $"tls-descriptor:{binding.Module.Identity}:{owner.Symbol.Name}"
             && owner.DescriptorPlt == owner.ResolverPltRange.VirtualAddress
             && owner.DescriptorGot == owner.ResolverGotRange.VirtualAddress
-            && owner.ResolverPltRange.Size == 6 * sizeof(uint)
-            && owner.ResolverGotRange.Size == sizeof(ulong)
-            && owner.ResolverGotRange.FileOffset.Value % sizeof(ulong) == 0
-            && owner.ResolverGotRange.VirtualAddress.Value % sizeof(ulong) == 0
-            && owner.DescriptorGot != owner.DescriptorRange.VirtualAddress
-            && !RangesOverlap(
-                owner.DescriptorGot.Value,
-                sizeof(ulong),
-                owner.DescriptorRange.VirtualAddress.Value,
-                owner.DescriptorRange.Size)
+            && TlsStructuralAdapter.AreTlsDescriptorRangesDisjoint(owner)
             && owner.Relocation.IsKindConsistent;
         if (!valid)
         {

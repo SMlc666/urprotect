@@ -248,6 +248,7 @@ public static class GenericRehydrationEngine
             }
         }
 
+        var terminalCalls = new List<TerminalCallSite>();
         SemanticPlanSnapshot? semanticSnapshot = null;
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
         if (document is not null && sourceFile is not null)
@@ -259,7 +260,8 @@ public static class GenericRehydrationEngine
                 options.IndirectCallOwnerEvidenceProviderFactory,
                 options.ExpectedProfile,
                 options.ExpectedEntrySymbol);
-            if (semanticSnapshot is not null && !diagnostics.HasErrors)
+            if (semanticSnapshot is not null && !diagnostics.HasErrors
+                && ValidateTerminalCalls(sourceFile, document, semanticSnapshot, terminalCalls, diagnostics))
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
                     sourceFile,
@@ -284,6 +286,7 @@ public static class GenericRehydrationEngine
                 && layoutResult.Plan is not null
                 && !diagnostics.HasErrors
                 && ValidateNativeImage(sourceFile, layoutResult.ParsedOutput, layoutResult.Bytes, layoutResult.Plan, diagnostics)
+                && ValidatePlacedCalls(layoutResult.ParsedOutput, layoutResult.Plan, terminalCalls, diagnostics)
                 && SemanticStaticFunctionPointerPublicationValidator.ValidateRehydratedImage(
                     sourceFile,
                     layoutResult.ParsedOutput,
@@ -527,16 +530,70 @@ public static class GenericRehydrationEngine
                 valid = false;
             }
 
-            if (binding.AccessModel is TlsAccessModel.LocalDynamic or TlsAccessModel.GeneralDynamic
-                && (binding.ResolverCall is null
-                    || binding.ModuleOwner is null
-                    || (binding.AccessModel == TlsAccessModel.GeneralDynamic && binding.DtpRelOwner is null)))
+            if (binding.AccessModel is TlsAccessModel.LocalDynamic or TlsAccessModel.GeneralDynamic)
             {
-                diagnostics.Error(
-                    DiagnosticCode.TlsBindingUnresolved,
-                    "The transformed TLSLD binding has no exact resolver-call and module-owner carriers.",
-                    binding.SourceRange.FileOffset.Value);
-                valid = false;
+                if (binding.ResolverCall is null
+                    || binding.ModuleOwner is null
+                    || (binding.AccessModel == TlsAccessModel.GeneralDynamic && binding.DtpRelOwner is null))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSLD binding has no exact resolver-call and module-owner carriers.",
+                        binding.SourceRange.FileOffset.Value);
+                    valid = false;
+                }
+                else
+                {
+                    var resolverProjection = TlsStructuralAdapter.ProjectResolverCall(
+                        source,
+                        binding.ResolverCall.SourceRange);
+                    diagnostics.AddRange(resolverProjection.Diagnostics);
+                    if (!resolverProjection.IsSuccess || resolverProjection.Value != binding.ResolverCall)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed dynamic TLS binding does not match an exclusive source-preserved __tls_get_addr resolver call.",
+                            binding.ResolverCall.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
+
+                if (binding.AccessModel == TlsAccessModel.LocalDynamic && binding.ModuleOwner is { } localDynamicOwner)
+                {
+                    var moduleProjection = TlsStructuralAdapter.ProjectModuleOwner(source, sourceModule.Value);
+                    diagnostics.AddRange(moduleProjection.Diagnostics);
+                    if (!moduleProjection.IsSuccess || moduleProjection.Value != localDynamicOwner)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed TLSLD module owner does not match one source-preserved exclusive DTPMOD64 writer.",
+                            localDynamicOwner.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
+
+                if (binding.AccessModel == TlsAccessModel.GeneralDynamic
+                    && binding.ModuleOwner is { } generalDynamicModuleOwner
+                    && binding.DtpRelOwner is { } generalDynamicDtpRelOwner
+                    && binding.Symbol is { } generalDynamicSymbol)
+                {
+                    var ownerProjection = TlsStructuralAdapter.ProjectGeneralDynamicOwners(
+                        source,
+                        sourceModule.Value,
+                        generalDynamicSymbol,
+                        generalDynamicDtpRelOwner.Relocation.Addend);
+                    diagnostics.AddRange(ownerProjection.Diagnostics);
+                    if (!ownerProjection.IsSuccess
+                        || ownerProjection.Value!.ModuleOwner != generalDynamicModuleOwner
+                        || ownerProjection.Value.DtpRelOwner != generalDynamicDtpRelOwner)
+                    {
+                        diagnostics.Error(
+                            DiagnosticCode.TlsBindingUnresolved,
+                            "The transformed TLSGD module/symbol owners do not match two source-preserved exclusive 64-bit writers.",
+                            generalDynamicModuleOwner.SourceRange.FileOffset.Value);
+                        valid = false;
+                    }
+                }
             }
 
             if (binding.AccessModel == TlsAccessModel.InitialExec)
@@ -551,22 +608,46 @@ public static class GenericRehydrationEngine
                 }
                 else
                 {
-                    var gotFacts = source.TlsMetadata.StaticRelocations
-                        .Concat(source.TlsMetadata.Dynamic.Relocations)
-                        .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsTprel64
-                            && fact.Relocation.Offset == binding.GotEntry.SourceRange.VirtualAddress.Value
-                            && fact.Relocation.Addend == binding.GotEntry.Addend
-                            && fact.Symbol is not null
-                            && TlsStructuralAdapter.SymbolsMatch(fact.Symbol, binding.GotEntry.Symbol))
-                        .ToArray();
-                    if (gotFacts.Length != 1)
+                    var gotProjection = TlsStructuralAdapter.ProjectGotEntry(
+                        source,
+                        sourceModule.Value,
+                        binding.GotEntry.Symbol,
+                        binding.GotEntry.Addend);
+                    diagnostics.AddRange(gotProjection.Diagnostics);
+                    if (!gotProjection.IsSuccess || gotProjection.Value != binding.GotEntry)
                     {
                         diagnostics.Error(
                             DiagnosticCode.TlsBindingUnresolved,
-                            "The transformed initial-exec binding does not match exactly one source-preserved TLSIE GOT relocation.",
+                            "The transformed initial-exec binding does not match one source-preserved exclusive TLSIE GOT writer.",
                             binding.GotEntry.SourceRange.FileOffset.Value);
                         valid = false;
                     }
+                }
+            }
+
+            if (binding.AccessModel == TlsAccessModel.TlsDesc)
+            {
+                if (binding.DescriptorOwner is null || binding.Symbol is null)
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSDESC binding has no exact descriptor owner or symbol.",
+                        binding.SourceRange.FileOffset.Value);
+                    valid = false;
+                }
+                else if (!TryValidateTlsDescriptorOwnerAgainstSource(
+                    source,
+                    sourceModule.Value,
+                    binding.Symbol,
+                    binding.Addend,
+                    binding.DescriptorOwner,
+                    diagnostics))
+                {
+                    diagnostics.Error(
+                        DiagnosticCode.TlsBindingUnresolved,
+                        "The transformed TLSDESC binding does not match an exclusive source-preserved descriptor and resolver owner.",
+                        binding.DescriptorOwner.DescriptorRange.FileOffset.Value);
+                    valid = false;
                 }
             }
 
@@ -1487,6 +1568,136 @@ public static class GenericRehydrationEngine
         return true;
     }
 
+    private readonly record struct TerminalCallSite(string Region, ulong Offset, ulong Target);
+
+    // Discover terminal calls from the bounded source regions, even if their
+    // instruction carriers were removed. Logical map addresses are relative
+    // to each function. Only the final placement gives the actual BL PC.
+    private static bool ValidateTerminalCalls(
+        ElfFile source,
+        ProtectedImageDocument document,
+        SemanticPlanSnapshot snapshot,
+        List<TerminalCallSite> terminalCalls,
+        DiagnosticBag diagnostics)
+    {
+        var decoder = new AsmStoneAdapter();
+        var proof = new NonReturningCallEvidenceProvider(source, decoder, new UnwindFdeOwnerEvidenceProvider(source));
+        var instructions = snapshot.Plan.Instructions.ToLookup(instruction => instruction.SourceVirtualAddress);
+        var functions = snapshot.AddressMap.Functions.ToLookup(function => function.SourceAddress);
+        var fixups = snapshot.Plan.Fixups.ToLookup(fixup => fixup.SourceAddress);
+        foreach (var region in document.Operations.OfType<ProtectedImageEmitRegion>())
+        {
+            // Source ranges have passed the aggregate bounded decode gate.
+            var address = new VirtualAddress(checked(region.SourceAddress.Value + (region.SourceSize - sizeof(uint))));
+            var retained = instructions[address];
+            if (!source.LoadMap.TryVirtualAddressToFileOffset(address, sizeof(uint), out var offset))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed, "Unmapped terminal BL site.", address.Value);
+                return false;
+            }
+
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(source.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            var decoded = decoder.Decode(word, address.Value);
+            if (decoded.Instruction?.ControlFlow != Aarch64ControlFlowKind.DirectCall
+                && !retained.Any(instruction => instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall))
+            {
+                continue;
+            }
+
+            var projection = Aarch64SemanticInstructionProjector.Project(
+                new Aarch64FunctionInstruction(offset.Value, address.Value, word, decoded));
+            if (!projection.IsSuccess || projection.Instruction is null
+                || retained.Count() != 1
+                || !SemanticDynamicImportCallContract.SameDecodedInstruction(projection.Instruction, retained.Single())
+                || decoded.Instruction?.DirectTarget is not { } target
+                || !proof.TryResolveCall(address.Value, target, out _))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks its exact source instruction or non-returning owner.", address.Value);
+                return false;
+            }
+
+            var calls = fixups[address];
+            if (calls.Count() != 1 || calls.Single().Kind != SemanticFixupKind.Call26
+                || calls.Single().SourceRange != projection.Instruction.SourceRange
+                || calls.Single().SourceFileOffset != offset || calls.Single().OriginalEncoding != word
+                || calls.Single().Target.SourceAddress?.Value != target)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks its exact CALL26 fixup.", address.Value);
+                return false;
+            }
+
+            // The preceding semantic owner validators bind function ranges
+            // to exact source ELF extents. Require that same emitted extent.
+            var owners = functions[region.SourceAddress];
+            var identity = RegionIdentity(region.RegionId);
+            if (owners.Count() != 1
+                || owners.Single().SourceRange.Size != region.SourceSize
+                || owners.Single().OutputRange.Size != (ulong)region.CodeBytes.Length
+                || !snapshot.AddressMap.TryGet(SemanticEntityId.Instruction(address), out var entry)
+                || entry.SourceRange != projection.Instruction.SourceRange
+                || entry.OutputRange.Size != sizeof(uint)
+                || !ContainsSemanticRange(owners.Single().OutputRange, entry.OutputRange))
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "A terminal BL lacks one bounded source/output map.", address.Value);
+                return false;
+            }
+
+            var owner = owners.Single();
+            var delta = entry.OutputAddress.Value - owner.OutputAddress.Value;
+            // The producer encodes at zero-based logical offsets. CALL26
+            // materialization overwrites this word, so check the template too.
+            var template = BinaryPrimitives.ReadUInt32LittleEndian(region.CodeBytes.AsSpan(checked((int)delta), sizeof(uint)));
+            if (entry.OutputAddress.Value < region.SourceAddress.Value
+                || decoder.Decode(template, entry.OutputAddress.Value - region.SourceAddress.Value).Instruction is not
+                    { ControlFlow: Aarch64ControlFlowKind.DirectCall, DirectTarget: { } templateTarget }
+                || templateTarget != target
+                || delta % sizeof(uint) != 0 || delta != entry.OutputFileOffset.Value - owner.OutputFileOffset.Value)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "The terminal BL template does not reach its proven target.", address.Value);
+                return false;
+            }
+
+            terminalCalls.Add(new TerminalCallSite(identity, delta, target));
+        }
+
+        return true;
+    }
+
+    private static bool ValidatePlacedCalls(
+        ElfFile output,
+        ElfLayoutPlan layout,
+        List<TerminalCallSite> terminalCalls,
+        DiagnosticBag diagnostics)
+    {
+        var placements = layout.Placements.ToLookup(placement => placement.Identity);
+        foreach (var (region, delta, target) in terminalCalls)
+        {
+            var locations = placements[region];
+            if (locations.Count() != 1 || locations.Single().SourceIdentity != region)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed, "A terminal BL has no unique output placement.");
+                return false;
+            }
+
+            var placement = locations.Single();
+            if (delta > placement.Size || sizeof(uint) > placement.Size - delta
+                || placement.VirtualAddress.Value > ulong.MaxValue - delta
+                || !TryDecodeSourceInstruction(output, placement.VirtualAddress.Value + delta, out var emitted)
+                || emitted.ControlFlow != Aarch64ControlFlowKind.DirectCall || emitted.DirectTarget != target)
+            {
+                diagnostics.Error(DiagnosticCode.SemanticPlanMalformed,
+                    "The emitted terminal BL does not reach its proven target.", placement.VirtualAddress.Value);
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     private static bool TryDecodeSourceInstruction(
         ElfFile source,
         ulong address,
@@ -1728,12 +1939,12 @@ public static class GenericRehydrationEngine
             return false;
         }
 
-        var descriptor = TlsStructuralAdapter.ProjectDescriptorOwner(source, module.Value, symbol, binding.Addend);
-        if (!descriptor.IsSuccess || descriptor.Value is not { } expected
-            || (expected with { Relocation = owner.Relocation }) != owner
-            || (expected.Relocation with { Target = owner.Relocation.Target }) != owner.Relocation
-            || !owner.Relocation.Target.IsRuntimeResolved
-            || expected.Relocation.Target.RuntimeBinding != owner.Relocation.Target.RuntimeBinding)
+        if (!TryValidateTlsDescriptorOwnerAgainstSource(
+                source,
+                module.Value,
+                symbol,
+                binding.Addend,
+                owner))
         {
             return false;
         }
@@ -1773,7 +1984,28 @@ public static class GenericRehydrationEngine
         }
 
         return Aarch64TlsInstructionSemantics.IsSupportedTlsDescSequence(
-            instructions, binding.RelocationSites, expected);
+            instructions, binding.RelocationSites, owner);
+    }
+
+    private static bool TryValidateTlsDescriptorOwnerAgainstSource(
+        ElfFile source,
+        TlsModuleIdentity module,
+        TlsSymbolIdentity symbol,
+        long addend,
+        TlsDescriptorOwnerBinding owner,
+        DiagnosticBag? diagnostics = null)
+    {
+        var descriptor = TlsStructuralAdapter.ProjectDescriptorOwner(source, module, symbol, addend);
+        diagnostics?.AddRange(descriptor.Diagnostics);
+        return descriptor.IsSuccess
+            && descriptor.Value is { } expected
+            && (expected with { Relocation = owner.Relocation }) == owner
+            && (expected.Relocation with { Target = owner.Relocation.Target }) == owner.Relocation
+            && owner.Relocation.Target.IsRuntimeResolved
+            && string.Equals(
+                expected.Relocation.Target.RuntimeBinding,
+                owner.Relocation.Target.RuntimeBinding,
+                StringComparison.Ordinal);
     }
 
     private static bool TryFindSemanticRangeOwner(

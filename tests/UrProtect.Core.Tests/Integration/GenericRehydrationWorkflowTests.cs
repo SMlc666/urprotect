@@ -23,6 +23,192 @@ public sealed class GenericRehydrationTests
     private const string ConsumerId = "urprotect.rehydrator.v1";
     private static readonly string ProducerBuild = new('a', 64);
     private static readonly string ConsumerBuild = new('b', 64);
+    [Theory]
+    [InlineData("terminal", true)]
+    [InlineData("return", false)]
+    [InlineData("local-epilogue", false)]
+    public void RecursiveTerminalProofChecksLocalCalleeAtBothBoundaries(string body, bool accepted)
+    {
+        var source = Cli.CliApplicationTests.StackFailureFixture();
+        // Give register_tm_clones an exact five-word extent. The selected
+        // caller at 0x6a0 has only a final BL to this unselected body.
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(0x10038 + 33 * 24 + 16), 20);
+        Write(0x6a0, 0x97ffffd8);
+        Write(0x600, 0xa9bf7bfd); // save incoming LR
+        Write(0x604, 0xd503201f);
+        Write(0x608, 0x97ffffe6); // BL __stack_chk_fail@plt
+        Write(0x60c, 0xa8c17bfd); // restore incoming LR
+        Write(0x610, 0xd65f03c0);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, 9) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var hash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var baseline = EmitCaller();
+        Assert.True(baseline.IsSuccess, string.Join(Environment.NewLine, baseline.Diagnostics));
+        var image = ProtectedImageCodec.Decode(baseline.ArtifactBytes!, Sha256(source), hash).Image!;
+
+        if (body == "local-epilogue")
+        {
+            Write(0x604, 0x94000002); // BL 0x60c, bypassing the terminal continuation
+        }
+        else if (body == "return")
+        {
+            Write(0x608, 0xd503201f);
+        }
+
+        var file = Assert.IsType<ElfFile>(ElfParser.Parse(source).File);
+        var helper = Assert.Single(file.FunctionSymbols, symbol => symbol.Value == 0x600 && symbol.Size == 20);
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(file, helper);
+        Assert.True(analysis.IsComplete, string.Join(Environment.NewLine, analysis.Diagnostics));
+        Assert.Equal(Aarch64ControlFlowKind.Return, analysis.Instructions[^1].Decode.Instruction!.ControlFlow);
+        var producer = EmitCaller();
+        var rebound = ProtectedImageCodec.Encode(image with { SourceSha256 = Sha256(source) });
+        Assert.True(rebound.IsSuccess);
+        var consumer = GenericRehydrationEngine.Rehydrate(source, rebound.ArtifactBytes!, Options(source, hash));
+        Assert.Equal((accepted, accepted), (producer.IsSuccess, consumer.IsSuccess));
+        if (!accepted)
+        {
+            Assert.Null(producer.ArtifactBytes);
+            Assert.Null(consumer.NativeImage);
+            Assert.Contains(producer.Diagnostics, d => d.Code == DiagnosticCode.ProtectionUnsupportedInstruction
+                && d.Message.Contains("non-returning call", StringComparison.Ordinal));
+            Assert.Contains(consumer.Diagnostics, d => d.Code == DiagnosticCode.SemanticPlanMalformed
+                && d.Message.Contains("non-returning owner", StringComparison.Ordinal));
+        }
+
+        void Write(int offset, uint instruction) =>
+            BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(offset), instruction);
+
+        ProtectedImageEmissionResult EmitCaller() => new ProtectedImageProducer().Emit(source, request,
+            new ProtectedImageProducerOptions(UnitId, ProtectedImageProfile.OuterExecveat, ProducerId,
+                ProducerBuild, ConsumerId, Sha256(source), hash));
+    }
+
+    [Theory]
+    [InlineData("valid", true)]
+    [InlineData("wrong-call-source", false)]
+    [InlineData("wrong-continuation-source", false)]
+    [InlineData("wrong-target", false)]
+    [InlineData("missing-continuation", false)]
+    [InlineData("extra-edge", false)]
+    [InlineData("premature-end", false)]
+    [InlineData("empty-proof", false)]
+    [InlineData("duplicate-proof", false)]
+    public void TerminalBlRequiresExactSuccessors(string mutation, bool expected)
+    {
+        var file = ElfParser.Parse(Cli.CliApplicationTests.StackFailureFixture()).File!;
+        var selected = Assert.Single(file.FunctionSymbols, symbol => symbol.IsDynamic && symbol.Name == "selected_unknown");
+        var analysis = new Aarch64FunctionAnalyzer().Analyze(file, selected);
+        var block = Assert.Single(analysis.Blocks);
+        var edges = block.Successors.ToList();
+        var target = edges[0].TargetAddress!.Value;
+        var proof = new Aarch64NonReturningCallResolution(selected.Value, target, mutation == "empty-proof" ? "" : "test");
+        switch (mutation)
+        {
+            case "wrong-call-source": edges[0] = edges[0] with { SourceAddress = 0 }; break;
+            case "wrong-continuation-source": edges[1] = edges[1] with { SourceAddress = 0 }; break;
+            case "wrong-target": edges[0] = edges[0] with { TargetAddress = target + 4 }; break;
+            case "missing-continuation": edges.RemoveAt(1); break;
+            case "extra-edge": edges.Add(edges[0] with { Kind = Aarch64ControlFlowEdgeKind.Return }); break;
+            case "premature-end": selected = selected with { Size = selected.Size + 4 }; break;
+        }
+
+        var changed = analysis with
+        {
+            Function = selected,
+            Blocks = new[] { block with { Successors = edges } },
+            NonReturningCallResolutions = mutation == "duplicate-proof" ? new[] { proof, proof } : new[] { proof },
+        };
+        Assert.Equal(expected, FunctionProtectionService.HasClosedBoundedControlFlow(changed));
+    }
+
+    [Theory]
+    [InlineData("valid")]
+    [InlineData("owner")]
+    [InlineData("output")]
+    [InlineData("omitted")]
+    [InlineData("both-omitted")]
+    [InlineData("extent")]
+    [InlineData("encoding")]
+    public void TerminalCallPublicationRechecksSourceAndOutput(string mutation)
+    {
+        var source = Cli.CliApplicationTests.StackFailureFixture();
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(ElfSymbolTableKind.Dynamic, 9) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var emitted = new ProtectedImageProducer().Emit(source, request, new ProtectedImageProducerOptions(
+            UnitId, ProtectedImageProfile.OuterExecveat, ProducerId, ProducerBuild, ConsumerId,
+            Sha256(source), requestHash));
+        Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+        var image = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, Sha256(source), requestHash).Image!;
+        var operation = Assert.Single(image.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes).Snapshot!;
+        var call = Assert.Single(snapshot.Plan.Instructions);
+        var region = Assert.Single(image.Operations.OfType<ProtectedImageEmitRegion>());
+        if (mutation == "owner")
+        {
+            source[0x340 + 0x33] = (byte)'X';
+            image = image with { SourceSha256 = Sha256(source) };
+        }
+        else if (mutation == "output")
+        {
+            Assert.True(snapshot.AddressMap.TryGet(SemanticEntityId.Instruction(call.SourceVirtualAddress), out var entry));
+            var relative = entry.OutputAddress.Value - Assert.Single(snapshot.AddressMap.Functions).OutputAddress.Value;
+            region.CodeBytes[checked((int)relative)] ^= 1;
+        }
+        else if (mutation == "extent")
+        {
+            // Strip only the selected dynamic symbol's extent (static alias
+            // has the same extent, so remove both size fields).
+            var file = ElfParser.Parse(source).File!;
+            foreach (var symbol in file.FunctionSymbols.Where(item => item.Value == region.SourceAddress.Value))
+            {
+                var table = file.SectionHeaders.Single(section => section.Type == (symbol.IsDynamic ? 11u : 2u));
+                BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(checked((int)(table.Offset
+                    + (ulong)symbol.TableIndex * 24 + 16))), 0);
+            }
+
+            image = image with { SourceSha256 = Sha256(source) };
+        }
+        else if (mutation is "omitted" or "both-omitted" or "encoding")
+        {
+            var fixup = Assert.Single(snapshot.Plan.Fixups);
+            var changed = new SemanticFixup(fixup.Kind, fixup.SourceAddress, fixup.SourceFileOffset,
+                fixup.OriginalEncoding ^ 1u, fixup.Target, fixup.SourceRange, fixup.Expression,
+                fixup.Relocation, fixup.Relaxation, fixup.RelaxationOptions);
+            var stripped = SemanticPlanSnapshotCodec.Create(new SemanticRewritePlan(
+                snapshot.AddressMap,
+                mutation == "encoding" ? snapshot.Plan.Instructions : Array.Empty<SemanticInstruction>(),
+                mutation switch
+                {
+                    "encoding" => new[] { changed },
+                    "both-omitted" => Array.Empty<SemanticFixup>(),
+                    _ => snapshot.Plan.Fixups,
+                },
+                snapshot.Extensions, snapshot.Plan.Diagnostics));
+            Assert.True(stripped.IsSuccess, string.Join(Environment.NewLine, stripped.Diagnostics));
+            image = image with
+            {
+                Operations = image.Operations.Select(item => item == operation
+                    ? new ProtectedImageSemanticPlanSnapshot(stripped.Snapshot!) : item).ToArray(),
+            };
+        }
+
+        var encoded = ProtectedImageCodec.Encode(image);
+        Assert.True(encoded.IsSuccess, string.Join(Environment.NewLine, encoded.Diagnostics));
+        var result = GenericRehydrationEngine.Rehydrate(source, encoded.ArtifactBytes!, Options(source, requestHash));
+        if (mutation == "valid")
+        {
+            Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+            return;
+        }
+
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains(mutation == "extent" ? "exact source ELF function" : "terminal BL", StringComparison.Ordinal));
+    }
+
 
     [Fact]
     [Trait("Category", "Rehydration")]

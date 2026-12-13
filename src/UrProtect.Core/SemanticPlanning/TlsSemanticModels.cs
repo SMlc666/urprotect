@@ -179,8 +179,9 @@ public sealed record TlsDtpRelOwnerBinding(
 /// <remarks>
 /// <see cref="DescriptorRange"/> is the complete 16-byte descriptor, while
 /// <see cref="Relocation"/> describes only the loader-owned first eight-byte
-/// word. <see cref="ResolverGotRange"/> is the distinct DT_TLSDESC_GOT
-/// resolver slot and is never treated as the per-symbol descriptor.
+/// word. <see cref="ResolverGotRange"/> represents the DT_TLSDESC_GOT resolver
+/// slot, never the per-symbol descriptor. It may intentionally alias GOT[2] of
+/// <see cref="PltGot"/>; GOT[0], GOT[1], and partial aliases remain invalid.
 /// </remarks>
 public sealed record TlsDescriptorOwnerBinding(
     SemanticEntityId SourceIdentity,
@@ -469,15 +470,11 @@ public static class Aarch64TlsInstructionSemantics
         ArgumentNullException.ThrowIfNull(descriptorOwner);
         if (instructions.Count < 8
             || relocationSites.Count != 4
-            || descriptorOwner.DescriptorRange.Size != 2 * sizeof(ulong)
-            || descriptorOwner.ResolverPltRange.Size != 6 * sizeof(uint)
-            || descriptorOwner.ResolverGotRange.Size != sizeof(ulong)
             || descriptorOwner.Relocation.RelocationType != ElfConstants.RArm64TlsDesc
             || descriptorOwner.Relocation.Kind != Aarch64RelocationKind.ThreadLocal
             || descriptorOwner.Relocation.Addend != 0
             || descriptorOwner.Addend != 0
-            || descriptorOwner.DescriptorRange.VirtualAddress.Value % sizeof(ulong) != 0
-            || descriptorOwner.DescriptorRange.FileOffset.Value % sizeof(ulong) != 0)
+            || !TlsStructuralAdapter.AreTlsDescriptorRangesDisjoint(descriptorOwner))
         {
             return false;
         }
@@ -828,6 +825,7 @@ public static class Aarch64TlsInstructionSemantics
             || resolverCall.SourceRange.Size != sizeof(uint)
             || resolverCall.Relocation.RelocationType != ElfConstants.RArm64Call26
             || resolverCall.Relocation.Kind != Aarch64RelocationKind.Call26
+            || resolverCall.Relocation.Addend != 0
             || resolverCall.Relocation.SymbolName != "__tls_get_addr"
             || resolverCall.Relocation.IsPlt)
         {
@@ -952,6 +950,7 @@ public static class Aarch64TlsInstructionSemantics
             || resolverCall.SourceRange.Size != sizeof(uint)
             || resolverCall.Relocation.RelocationType != ElfConstants.RArm64Call26
             || resolverCall.Relocation.Kind != Aarch64RelocationKind.Call26
+            || resolverCall.Relocation.Addend != 0
             || resolverCall.Relocation.SymbolName != "__tls_get_addr"
             || resolverCall.Relocation.IsPlt)
         {

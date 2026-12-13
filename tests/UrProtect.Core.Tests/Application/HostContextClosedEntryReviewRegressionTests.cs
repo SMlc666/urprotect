@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Reflection;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.StructuralElf;
@@ -1279,6 +1280,71 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RelocationWriteRangeSpanningIntoExecutableLoadInvalidatesClosedEntryInventory()
+    {
+        var (_, file, _) = ReadDynamicFixture();
+        var executableLoad = Assert.Single(file.ProgramHeaders, header =>
+            header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
+        Assert.True(executableLoad.VirtualAddress >= sizeof(uint));
+        var original = Assert.Single(file.RelaRelocations);
+        var spanning = original with
+        {
+            Offset = executableLoad.VirtualAddress - sizeof(uint),
+            Info = (1UL << 32) | ElfConstants.RArm64Abs64,
+        };
+        var mutated = WithDynamicRelocations(file, new[] { spanning });
+        Assert.True(spanning.Offset < executableLoad.VirtualAddress
+            && spanning.Offset + sizeof(ulong) > executableLoad.VirtualAddress);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            mutated.RelaRelocations,
+            mutated.SectionRelocations,
+            out var index));
+        var check = typeof(HostContextClosedEntryInventory).GetMethod(
+            "HasUnmodeledLoaderMutationOrInterposition",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(check);
+
+        var rejects = Assert.IsType<bool>(check!.Invoke(
+            null,
+            new object[] { mutated, Array.Empty<ulong>(), index! }));
+
+        Assert.True(rejects);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void PartialRelocationWriteIntoDirectBranchInstructionIsDetected()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var partial = new ElfSectionRelocation(
+            0,
+            new FileOffset(0),
+            new VirtualAddress(0),
+            0,
+            0,
+            new RelaRelocation(
+                selected.Value + 1,
+                ElfConstants.RArm64Abs32,
+                0,
+                0,
+                IsPlt: false),
+            null);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations.Append(partial),
+            out var index));
+        var check = typeof(HostContextClosedEntryInventory).GetMethod(
+            "HasRelocationAt",
+            BindingFlags.Static | BindingFlags.NonPublic);
+        Assert.NotNull(check);
+
+        var detected = Assert.IsType<bool>(check!.Invoke(null, new object[] { file, index!, selected.Value }));
+
+        Assert.True(detected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void UnmappedRelrRelocationSlotInvalidatesClosedEntryInventory()
     {
         var (source, file, selected) = ReadDynamicFixture();
@@ -1295,6 +1361,79 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             0x1F000); // Aligned RELR target slot outside every PT_LOAD.
 
         AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DuplicateOrPartialRelrAndAndroidRelrMetadataInvalidatesClosedEntryInventory()
+    {
+        var (validSource, validFile, selected) = ReadDynamicFixture();
+        const ulong firstRelrAddress = 0x1FFE8;
+        const ulong secondRelrAddress = 0x1FFF0;
+        Assert.True(validFile.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(firstRelrAddress), sizeof(ulong), out var firstOffset));
+        Assert.True(validFile.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(secondRelrAddress), sizeof(ulong), out var secondOffset));
+
+        // 1. Valid single RELR with unrelated slot inside RW PT_LOAD.
+        var validWithRelr = validSource.ToArray();
+        BinaryPrimitives.WriteUInt64LittleEndian(validWithRelr.AsSpan(checked((int)firstOffset.Value)), 0x1FFF8);
+        AppendDynamicEntries(
+            validWithRelr,
+            new DynamicEntry(ElfConstants.DtRelr, firstRelrAddress),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)));
+        var parsedValid = ElfParser.Parse(validWithRelr);
+        Assert.True(parsedValid.IsSuccess, string.Join(Environment.NewLine, parsedValid.Diagnostics));
+        var selectedValid = Assert.Single(parsedValid.File!.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(parsedValid.File, selectedValid, out _));
+
+        // 2. Duplicate DT_RELR (first unrelated, second pointing to executable entry) must fail closed even on parsed.File.
+        var duplicateRelr = validSource.ToArray();
+        BinaryPrimitives.WriteUInt64LittleEndian(duplicateRelr.AsSpan(checked((int)firstOffset.Value)), 0x1FFF8);
+        BinaryPrimitives.WriteUInt64LittleEndian(duplicateRelr.AsSpan(checked((int)secondOffset.Value)), selected.Value);
+        AppendDynamicEntries(
+            duplicateRelr,
+            new DynamicEntry(ElfConstants.DtRelr, firstRelrAddress),
+            new DynamicEntry(ElfConstants.DtRelr, secondRelrAddress),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)));
+        AssertInventoryRejectsRegardlessOfParseErrors(duplicateRelr, selected);
+
+        // 3. Complete unrelated DT_RELR plus partial DT_ANDROID_RELR must fail closed even on parsed.File.
+        var mixedPartial = validSource.ToArray();
+        BinaryPrimitives.WriteUInt64LittleEndian(mixedPartial.AsSpan(checked((int)firstOffset.Value)), 0x1FFF8);
+        AppendDynamicEntries(
+            mixedPartial,
+            new DynamicEntry(ElfConstants.DtRelr, firstRelrAddress),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtAndroidRelr, secondRelrAddress));
+        AssertInventoryRejectsRegardlessOfParseErrors(mixedPartial, selected);
+
+        // 4. Complete unrelated DT_RELR plus DT_ANDROID_RELRCOUNT must fail closed.
+        var mixedAndroidCount = validSource.ToArray();
+        BinaryPrimitives.WriteUInt64LittleEndian(mixedAndroidCount.AsSpan(checked((int)firstOffset.Value)), 0x1FFF8);
+        AppendDynamicEntries(
+            mixedAndroidCount,
+            new DynamicEntry(ElfConstants.DtRelr, firstRelrAddress),
+            new DynamicEntry(ElfConstants.DtRelrSz, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtRelrEnt, sizeof(ulong)),
+            new DynamicEntry(ElfConstants.DtAndroidRelrCount, 1));
+        AssertInventoryRejectsRegardlessOfParseErrors(mixedAndroidCount, selected);
+
+        // 5. DT_RELCOUNT alone must fail closed.
+        var relCount = validSource.ToArray();
+        AppendDynamicEntries(relCount, new DynamicEntry(ElfConstants.DtRelCount, 1));
+        AssertInventoryRejectsRegardlessOfParseErrors(relCount, selected);
+
+        static void AssertInventoryRejectsRegardlessOfParseErrors(byte[] mutated, ElfFunctionSymbol originalSelected)
+        {
+            var parsed = ElfParser.Parse(mutated);
+            Assert.NotNull(parsed.File);
+            var target = Assert.Single(parsed.File!.FunctionSymbols, function =>
+                function.Table == originalSelected.Table && function.TableIndex == originalSelected.TableIndex);
+            Assert.Null(HostContextClosedEntryInventory.TryCreate(parsed.File, target, out _));
+        }
     }
 
     [Fact]
@@ -1584,6 +1723,24 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             && function.TableIndex == originalSelected.TableIndex);
         Assert.Null(HostContextClosedEntryInventory.TryCreate(file, selected, out _));
     }
+
+    private static ElfFile WithDynamicRelocations(ElfFile file, IReadOnlyList<RelaRelocation> relocations) => new(
+        file.Bytes,
+        file.Header,
+        file.ProgramHeaders,
+        file.SectionHeaders,
+        file.LoadMap,
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        relocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        file.DynamicSymbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
 
     private static void AppendDynamicEntries(byte[] source, params DynamicEntry[] additions)
     {

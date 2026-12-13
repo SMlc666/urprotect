@@ -33,8 +33,16 @@ SemanticPlanSnapshotCodec.Create(SemanticRewritePlan)
 `TlsDescriptorOwnerBinding.DescriptorRange` is the complete 16-byte per-symbol
 descriptor. Its `Relocation` is the loader-owned 8-byte
 `R_AARCH64_TLSDESC` first-word record. `ResolverPltRange` and `ResolverGotRange`
-are separate ranges owned by the paired `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT`
-metadata.
+are owned by the paired `DT_TLSDESC_PLT` and `DT_TLSDESC_GOT` metadata. The
+resolver GOT slot may intentionally be `DT_PLTGOT + 2 * sizeof(ulong)` (GOT[2]);
+this alias is valid only when no lazy `DT_JMPREL` `R_AARCH64_JUMP_SLOT` can
+initialize GOT[2]. With lazy binding present, reject the alias unless eager
+binding is explicitly declared by `DT_BIND_NOW`, `DT_FLAGS & DF_BIND_NOW`, or
+`DT_FLAGS_1 & DF_1_NOW`. Duplicate binding-mode tags and malformed dynamic
+relocation metadata fail closed. The resolver GOT must otherwise be disjoint
+from the complete three-word `DT_PLTGOT` header.
+The descriptor and resolver PLT must remain disjoint from that header and each
+other, and GOT[0], GOT[1], and partial aliases are rejected.
 
 ### 3. Contracts
 
@@ -42,7 +50,12 @@ metadata.
   ordered adjacent static markers, one dynamic `R_AARCH64_TLSDESC` owner, a
   writable file-backed 16-byte descriptor, paired nonzero
   `DT_TLSDESC_PLT`/`DT_TLSDESC_GOT` tags, and the exact six-word resolver PLT/GOT
-  shape. It does not infer a resolver target from `BLR X1`.
+  shape. It permits the `DT_TLSDESC_GOT` slot to alias exactly GOT[2] only if
+  the validated `DT_JMPREL` records have no lazy `R_AARCH64_JUMP_SLOT`, or one
+  of the explicit eager-binding signals is present. The output is re-projected
+  under the same check before publication. It still excludes every competing
+  relocation writer from the full `DT_PLTGOT` header.
+  It does not infer a resolver target from `BLR X1`.
 - The exact instruction flow is `ADRP X0`, `LDR X1,[X0]`, `ADD X0,X0,#0`,
   `BLR X1`, `MRS X1,TPIDR_EL0`, `ADD X0,X1,X0`, one scalar `LDR/STR [X0]`,
   and `RET`. The `BLR X1` site is a TLSDESC marker, never a `CALL26` site.
@@ -74,10 +87,11 @@ metadata.
 | ordinary indirect branch or unmarked `BLR` | `FunctionAnalysisIncomplete` or `ProtectionUnsupportedInstruction`; no artifact |
 | missing, duplicated, non-writable, or unmapped descriptor owner | stable TLS binding/metadata diagnostic; no publication |
 | missing or mismatched `DT_TLSDESC_PLT/GOT` pair | stable TLS metadata diagnostic; no publication |
+| GOT[2] resolver alias plus lazy `DT_JMPREL` `JUMP_SLOT` without BIND_NOW | reject; no publication |
 | wrong marker order, symbol, addend, register, width, scale, or resolver stub | stable TLS sequence diagnostic; no publication |
 | `TLSDESC_CALL` treated as `CALL26` | semantic/layout diagnostic; no output |
 | noncontiguous flattened output sequence | `TlsLayoutMismatch`; no Native Image |
-| changed descriptor/PLT/GOT/PT_TLS identity or permission | `TlsLayoutMismatch`; no publication |
+| changed descriptor/PLT/GOT/PT_TLS identity, competing output writer, or permission | `TlsLayoutMismatch`; no publication |
 | malformed snapshot, digest, or missing snapshot operation | bounded snapshot diagnostic; no rehydration output |
 | unavailable runtime/toolchain evidence | explicit `environment-unavailable`; no runtime promotion |
 

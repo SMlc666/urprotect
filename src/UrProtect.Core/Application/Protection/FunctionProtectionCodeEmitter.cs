@@ -246,6 +246,26 @@ public sealed partial class FunctionProtectionService
                 return false;
             }
         }
+        else
+        {
+            // A RET or external B elsewhere does not close a different BL.
+            // This also covers the non-flattening emission path.
+            var blocks = analysis.Blocks.ToDictionary(block => block.StartAddress);
+            foreach (var block in analysis.Blocks)
+            {
+                var last = block.Instructions[^1];
+                if (last.Decode.Instruction?.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                    && !HasValidCallSuccessor(analysis, block, blocks))
+                {
+                    diagnostic = new Diagnostic(
+                        DiagnosticSeverity.Error,
+                        DiagnosticCode.ProtectionUnsupportedInstruction,
+                        "The direct call does not have one in-function fallthrough successor or a proven terminal target.",
+                        last.FileOffset);
+                    return false;
+                }
+            }
+        }
 
         var scratchRegister = flatten && permutation ? (byte)17 : (byte)16;
         var tlsFacts = sourceFile.TlsMetadata.StaticRelocations
@@ -611,7 +631,14 @@ public sealed partial class FunctionProtectionService
                 out _);
     }
 
-    private static bool HasClosedBoundedControlFlow(Aarch64FunctionAnalysis analysis)
+    private static bool HasValidCallSuccessor(
+        Aarch64FunctionAnalysis analysis,
+        Aarch64BasicBlock block,
+        Dictionary<ulong, Aarch64BasicBlock> blocksByStart) =>
+        Aarch64FunctionAnalysis.TryGetCallContinuation(block, analysis.Function, out var next)
+        && (next.HasValue ? blocksByStart.ContainsKey(next.Value) : analysis.HasTerminalCallProof(block));
+
+    internal static bool HasClosedBoundedControlFlow(Aarch64FunctionAnalysis analysis)
     {
         if (!analysis.Function.TryGetEnd(out var functionEnd))
         {
@@ -619,9 +646,6 @@ public sealed partial class FunctionProtectionService
         }
 
         var blocksByStart = analysis.Blocks.ToDictionary(block => block.StartAddress);
-        var nonReturningCalls = analysis.NonReturningCallResolutions
-            .Where(resolution => !string.IsNullOrWhiteSpace(resolution.Evidence))
-            .ToDictionary(resolution => resolution.SourceAddress);
         foreach (var block in analysis.Blocks)
         {
             if (block.Instructions.Count == 0)
@@ -641,21 +665,9 @@ public sealed partial class FunctionProtectionService
                 continue;
             }
 
-            var fallthroughs = block.Successors
-                .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough)
-                .ToArray();
-            if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
-                && fallthroughs.Length == 1
-                && fallthroughs[0].TargetAddress is null)
+            if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall)
             {
-                var calls = block.Successors
-                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Call)
-                    .ToArray();
-                if (calls.Length != 1
-                    || calls[0].TargetAddress != decoded.DirectTarget
-                    || decoded.DirectTarget is not { } target
-                    || !nonReturningCalls.TryGetValue(last.Address, out var resolution)
-                    || resolution.TargetAddress != target)
+                if (!HasValidCallSuccessor(analysis, block, blocksByStart))
                 {
                     return false;
                 }
@@ -868,14 +880,7 @@ public sealed partial class FunctionProtectionService
                 var isExternalJumpTableConsumerTerminator = Source.ExternalJumpTableConsumerProofs.Any(
                     proof => proof.BranchAddress == last.Address);
                 var isStableDirectCallTerminator = StableDirectCallAddresses.Contains(last.Address);
-                var isNonReturningDirectCallTerminator = Source.NonReturningCallResolutions.Any(resolution =>
-                    resolution.SourceAddress == last.Address
-                    && last.Decode.Instruction is
-                    {
-                        ControlFlow: Aarch64ControlFlowKind.DirectCall,
-                        DirectTarget: { } target,
-                    }
-                    && resolution.TargetAddress == target);
+                var isNonReturningDirectCallTerminator = Source.HasTerminalCallProof(block);
                 if (last.Decode.Instruction!.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
                     && !isTlsDescCallTerminator
                     && !isRuntimeIndirectCallTerminator

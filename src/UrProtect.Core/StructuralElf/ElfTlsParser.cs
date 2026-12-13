@@ -611,110 +611,41 @@ internal static class ElfTlsParser
     {
         var reader = new BoundedReader(bytes);
         var result = new List<TlsRelocationTableFacts>();
-        ValidateTable(
-            new[] { ElfConstants.DtRela, ElfConstants.DtRelaSz, ElfConstants.DtRelaEnt },
-            isPlt: false);
-        ValidateTable(
-            new[] { ElfConstants.DtJmpRel, ElfConstants.DtPltRelSz, ElfConstants.DtPltRel },
-            isPlt: true);
+        ValidateTable(ElfParserUtilities.RelaTableSpec, isPlt: false);
+        ValidateTable(ElfParserUtilities.PltRelaTableSpec, isPlt: true);
         return result;
 
-        void ValidateTable(ulong[] tags, bool isPlt)
+        void ValidateTable(ElfParserUtilities.DynamicRelocationTableSpec spec, bool isPlt)
         {
-            var entriesByTag = tags.ToDictionary(
-                tag => tag,
-                tag => dynamicEntries.Where(entry => entry.Tag == tag).ToArray());
-            foreach (var (tag, matches) in entriesByTag)
-            {
-                if (matches.Length > 1)
-                {
-                    diagnostics.Error(
-                        DiagnosticCode.RelocationTableMalformed,
-                        $"TLS relocation metadata tag 0x{tag:X} is duplicated.");
-                }
-            }
-
-            var totalTags = entriesByTag.Values.Sum(matches => matches.Length);
-            var addressTag = tags[0];
-            var sizeTag = tags[1];
-            var formatTag = tags[2];
-            if (totalTags == 0)
-            {
-                return;
-            }
-
-            if (!isPlt
-                && entriesByTag[addressTag].Length == 0
-                && entriesByTag[sizeTag].Length == 0)
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    "The RELA metadata contains an entry-size tag without a bounded address and size tuple.",
-                    dynamicEntries.First(entry => tags.Contains(entry.Tag)).Value);
-                return;
-            }
-
-            if (entriesByTag[addressTag].Length != 1
-                || entriesByTag[sizeTag].Length != 1
-                || (isPlt && entriesByTag[formatTag].Length != 1))
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    isPlt
-                        ? "The PLT RELA address/size/format metadata is partial or inconsistent."
-                        : "The RELA address/size metadata is partial or inconsistent.");
-                return;
-            }
-
-            var address = entriesByTag[addressTag][0].Value;
-            var size = entriesByTag[sizeTag][0].Value;
-            ulong entrySize = ElfConstants.RelaEntrySize64;
-            if (!isPlt && entriesByTag[formatTag].Length == 1)
-            {
-                entrySize = entriesByTag[formatTag][0].Value;
-            }
-
-            if (isPlt && entriesByTag[formatTag][0].Value != ElfConstants.DtRela)
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    "The PLT relocation table does not use the required RELA format.",
-                    address);
-                return;
-            }
-
-            if (entrySize != ElfConstants.RelaEntrySize64 || size % entrySize != 0)
-            {
-                diagnostics.Error(
-                    DiagnosticCode.RelocationTableMalformed,
-                    "A TLS relocation table has an unsupported entry size or partial record.",
-                    address);
-                return;
-            }
-
-            if (size == 0)
+            if (!ElfParserUtilities.TryReadDynamicRelocationTableMetadata(
+                    dynamicEntries,
+                    spec,
+                    out var table,
+                    diagnostics)
+                || !table.IsPresent
+                || table.Size == 0)
             {
                 return;
             }
 
             if (!loadMap.TryVirtualAddressToFileOffset(
-                    new VirtualAddress(address),
-                    size,
+                    new VirtualAddress(table.Address),
+                    table.Size,
                     out var fileOffset)
-                || !reader.Contains(fileOffset.Value, size))
+                || !reader.Contains(fileOffset.Value, table.Size))
             {
                 diagnostics.Error(
                     DiagnosticCode.RelocationTableMalformed,
                     "A TLS relocation table has an unsupported format, partial record, or unmapped bounded range.",
-                    address);
+                    table.Address);
                 return;
             }
 
             result.Add(new TlsRelocationTableFacts(
-                new VirtualAddress(address),
+                new VirtualAddress(table.Address),
                 fileOffset,
-                size,
-                entrySize,
+                table.Size,
+                table.EntrySize,
                 isPlt));
         }
     }

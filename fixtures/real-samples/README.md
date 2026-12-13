@@ -678,9 +678,11 @@ the AArch64 targets; hosted run `48233350534` supplies the behavior evidence.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier evidence of record is run
+The historical Slice 8 hosted PR-tier evidence of record was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-bound to code/evidence head `986bec0`. Its green, PR-clean artifact records
+bound to code/evidence head `986bec0` (superseded by Slice 9 run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`, recorded below). Its green, PR-clean artifact recorded
 **14 validated positives / 20 rejections across all 34 selected rows**. All
 six Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`,
 with no candidate and matching the local outcomes; locked local CLI results
@@ -781,9 +783,9 @@ Release CLI rows exit 4 without a candidate and retain
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at the offsets in the
 table; the diagnostic says symbol/FDE and relocation evidence do not
 establish the source-digest-bound closed-entry inventory. These x86_64 replays
-do not execute AArch64 target behavior. Run #48896046842 is the current hosted
-record for code/evidence head `986bec0` and confirms re-review 9 code fix
-`de2561b`.
+do not execute AArch64 target behavior. Run #48896046842 was the Slice 8 hosted
+record for code/evidence head `986bec0` and confirmed re-review 9 code fix
+`de2561b`; it is superseded by run #48914386014 at `6dc68f7`.
 No Slice 8 row is a validated positive under the stricter local proof.
 
 **Final PR #59 hosted evidence.** The director-verified artifact for run
@@ -875,3 +877,70 @@ quality gate succeeded); this confirms `f163cef`. The **14 positives / 20
 rejections** still belong to run #48424666886 at `a424d30`. This docs-only
 commit is the PR head; CI on it confirms documentation only, not a new evidence
 run. Nightly and release remain open.
+
+### Elimination Slice 9 — locked terminal BL replay
+
+Both archive and source SHA-256 values matched the glibc policy for all five
+members. Release CLI replay used the existing `control-flow-flattening` pass
+and exact dynamic symbol indices. Each final BL reaches a PLT stub owned by
+`__stack_chk_fail@GLIBC_2.17` from `libc.so.6`.
+
+| Project | Selector | BL offset | Local outcome |
+|---|---|---|---|
+| gawk | `dynsym:316` error | +0xcc | Native candidate rehydrated |
+| graphviz | `dynsym:46` main | +0x2e0 | Semantic plan rejected, no artifact |
+| irssi | `dynsym:483` main | +0x554 | Native candidate rehydrated |
+| tig | `dynsym:197` warn | +0xec | Native candidate rehydrated |
+| lua | `dynsym:107` lua_pushfstring@@LUA_5.4 | +0xcc | Native candidate rehydrated |
+
+Graphviz's `dot_builtins` imports `Agdirected` at `0x1ffa0`, `GvExitOnUsage`
+at `0x1ffc8` and `MemTest` at `0x1ffd0` through `R_AARCH64_GLOB_DAT`.
+Each lacks the required non-global version and unique provider binding.
+These three `IndirectTargetUnresolved` diagnostics are local CLI observations
+for those object owners.
+
+The dated replay table above and post-fix replays record local CLI and
+rehydration outcomes only. The preceding hosted PR-tier success was
+director-verified [run #49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738)
+at `e1572f2cc31fcb46c5b751c852ec6dbf67091aff`: 18 successful checks, 0
+failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
+passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
+gate checked 100 projects and all layers.
+
+The latest hosted observation recorded here is director-verified
+[run #49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127):
+PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
+`3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`. It reported
+18 successful checks, 0 failing, and 24 skipped; `managed-tests` passed
+1249/1249; `protection-and-tls` passed its 60-row transformed TLS runtime
+matrix (10 accepted, 15 profile-inapplicable, 35 open, 0 outer
+environment-unavailable) and promoted the glibc current-thread HostContext
+general-dynamic, initial-exec, local-dynamic, and TLSDESC tuples; and the
+PR-tier real-sample gate checked 100 projects and all layers. This hosted run
+verifies `3d58203` only, before the round-8 local changes below; it does not
+verify those later edits. The preceding failed run
+[#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557)
+remains historical: it recorded 1248/1249 managed tests and the architecture
+boundary failure, both corrected by the commits included in `3d58203`.
+
+The row-level **18 validated positives / 16 rejections** result remains
+attributed to director-verified
+[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
+perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
+`perl` all pass candidate, protected-image, rehydration, and behavioral-oracle
+checks with status 0 and equal streams). **Lua** passes candidate,
+protected-image, and rehydration and records `BehaviorValidationFailed` at stage
+`baseline-target-behavior`
+(`behavioral-oracle.json` reports equal stdout and stderr streams with
+`baselineStatus: 1` and `targetStatus: 1`, so no stream mismatch is supported).
+**Graphviz** records `CandidateUnavailable` / `status=rejected` at stage
+`candidate`, with hosted `producerOutcome` `Unknown` /
+`ProducerOutcomeUnavailable`; its three `R_AARCH64_GLOB_DAT`
+`IndirectTargetUnresolved` diagnostics remain local-only. Keep the historical
+**14 validated positives / 20 rejections** record at
+[run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
+on `986bec0` and the baseline at
+[run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+on `a424d30`. Nightly, release, and support promotion remain open; these
+PR-tier records do not promote support classifications.

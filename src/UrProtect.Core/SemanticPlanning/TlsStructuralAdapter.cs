@@ -104,10 +104,12 @@ public static class TlsStructuralAdapter
         if (fact.Relocation.IsPlt
             || fact.WriteSize != sizeof(ulong)
             || fact.Relocation.Offset % sizeof(ulong) != 0
+            || !HasExclusiveTlsGotOwnership(file, fact, sizeof(ulong))
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
                 out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
             || file.LoadMap.Segments.Count(segment => segment.ContainsVirtualAddress(fact.Relocation.Offset, sizeof(ulong))
                 && segment.ContainsFileOffset(fileOffset.Value, sizeof(ulong))
                 && (segment.Flags & ElfConstants.PfW) != 0) != 1)
@@ -179,14 +181,19 @@ public static class TlsStructuralAdapter
         }
 
         var fact = facts[0];
-        if (fact.WriteSize != sizeof(ulong)
+        if (!fact.IsDynamic
+            || fact.Relocation.IsPlt
+            || fact.WriteSize != sizeof(ulong)
+            || fact.Relocation.Offset % sizeof(ulong) != 0
             || fact.Symbol is not null
             || fact.Relocation.SymbolIndex != 0
             || fact.Relocation.Addend != 0
+            || !HasExclusiveRelocationWriteRange(file, fact.Relocation, sizeof(ulong))
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
                 out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
             || file.LoadMap.Segments.Count(segment =>
                 segment.ContainsVirtualAddress(fact.Relocation.Offset, sizeof(ulong))
                 && segment.ContainsFileOffset(fileOffset.Value, sizeof(ulong))
@@ -230,13 +237,21 @@ public static class TlsStructuralAdapter
         var diagnostics = new DiagnosticBag();
         var dynamicFacts = file.TlsMetadata.Dynamic.Relocations;
         var moduleFacts = dynamicFacts
-            .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
-                && string.Equals(fact.Symbol?.Name, symbol.Name, StringComparison.Ordinal)
+            .Where(fact => fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Relocation.Type == ElfConstants.RArm64TlsDtpMod64
+                && fact.Symbol is not null
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == 0)
             .ToArray();
         var dtpRelFacts = dynamicFacts
-            .Where(fact => fact.Relocation.Type == ElfConstants.RArm64TlsDtpRel64
-                && string.Equals(fact.Symbol?.Name, symbol.Name, StringComparison.Ordinal)
+            .Where(fact => fact.IsDynamic
+                && !fact.Relocation.IsPlt
+                && fact.WriteSize == sizeof(ulong)
+                && fact.Relocation.Type == ElfConstants.RArm64TlsDtpRel64
+                && fact.Symbol is not null
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == addend)
             .ToArray();
         if (moduleFacts.Length != 1 || dtpRelFacts.Length != 1)
@@ -303,10 +318,16 @@ public static class TlsStructuralAdapter
         out FileOffset fileOffset)
     {
         fileOffset = default;
-        if (!file.LoadMap.TryVirtualAddressToFileOffset(
+        if (!fact.IsDynamic
+            || fact.Relocation.IsPlt
+            || fact.WriteSize != sizeof(ulong)
+            || fact.Relocation.Offset % sizeof(ulong) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 sizeof(ulong),
-                out fileOffset))
+                out fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0
+            || !HasExclusiveRelocationWriteRange(file, fact.Relocation, sizeof(ulong)))
         {
             return false;
         }
@@ -378,11 +399,12 @@ public static class TlsStructuralAdapter
         var jumpSlot = candidates[0].relocation;
         var writable = IsWritableFileBackedRange(file, jumpSlot.Offset, sizeof(ulong));
         var exactStub = IsExactAarch64PltStub(file, resolverStubAddress, jumpSlot.Offset);
-        if (!writable || !exactStub)
+        var exclusive = HasExclusivePltImportBinding(file, resolverStubAddress, jumpSlot);
+        if (!writable || !exactStub || !exclusive)
         {
             diagnostics.Error(
                 DiagnosticCode.TlsBindingUnresolved,
-                "The dynamic TLS CALL26 target is not an executable AArch64 PLT stub owned by the __tls_get_addr JUMP_SLOT.",
+                "The dynamic TLS CALL26 target is not an executable AArch64 PLT stub exclusively owned by one zero-addend __tls_get_addr JUMP_SLOT.",
                 sourceRange.FileOffset.Value);
             return Failure<TlsResolverCallBinding>(diagnostics);
         }
@@ -432,6 +454,20 @@ public static class TlsStructuralAdapter
 
             var word = BinaryPrimitives.ReadUInt32LittleEndian(
                 file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            // Require the canonical ADRP/LDR/ADD/BR forms. In particular,
+            // rounding an ADR target down to a page can hide a different base.
+            var canonical = index switch
+            {
+                0 => (word & 0x9f00001fu) == 0x90000010u,
+                1 => (word & 0xffc003ffu) == 0xf9400211u,
+                2 => (word & 0xffc003ffu) == 0x91000210u,
+                _ => word == 0xd61f0220u,
+            };
+            if (!canonical)
+            {
+                return false;
+            }
+
             instructions[index] = adapter.Decode(word, address);
             if (!instructions[index].IsSuccess)
             {
@@ -510,12 +546,321 @@ public static class TlsStructuralAdapter
                 } memoryBase
                 && memoryBase.Index == index)));
 
-    private static bool IsWritableFileBackedRange(ElfFile file, ulong address, ulong size) =>
+    private readonly record struct ProtectedAddressRange(ulong Start, ulong Size);
+    private const ulong PltGotHeaderSize = 3 * sizeof(ulong);
+
+    /// <summary>
+    /// Verifies that the approved zero-addend PLT <c>R_AARCH64_JUMP_SLOT</c>
+    /// relocation and its 16-byte canonical PLT stub are disjoint, free of
+    /// RELR/Android packed relocations, and subject to no competing RELA writer.
+    /// </summary>
+    internal static bool HasExclusivePltImportBinding(
+        ElfFile file,
+        ulong stub,
+        RelaRelocation approved)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var slot = approved.Offset;
+        var slotRange = new ProtectedAddressRange(slot, sizeof(ulong));
+        var stubRange = new ProtectedAddressRange(stub, 4 * sizeof(uint));
+        if (slot % sizeof(ulong) != 0
+            || !TryGetWritablePltGotRange(file, out var pltGot)
+            || !AreRangesPairwiseDisjoint(
+                slotRange,
+                stubRange,
+                new ProtectedAddressRange(pltGot, PltGotHeaderSize)))
+        {
+            return false;
+        }
+
+        return ElfParserUtilities.HasExclusiveRelocationOwnership(
+                file,
+                approved,
+                new ElfAddressRange(slotRange.Start, slotRange.Size),
+                new[]
+                {
+                    new ElfAddressRange(stubRange.Start, stubRange.Size),
+                    new ElfAddressRange(pltGot, PltGotHeaderSize),
+                });
+    }
+
+    /// <summary>
+    /// Verifies one source relocation as the exclusive writer of its complete
+    /// loader-effective write range. Unlike the PLT/TLSDESC owner checks, this
+    /// accepts nonzero addends for relocations such as <c>R_AARCH64_RELATIVE</c>.
+    /// </summary>
+    internal static bool HasExclusiveRelocationWriteRange(
+        ElfFile file,
+        RelaRelocation approved,
+        ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        return ElfParserUtilities.HasExclusiveRelocationWriteRange(file, approved, writeSize);
+    }
+
+    /// <summary>
+    /// Verifies one exclusive dynamic writer using a previously bounded
+    /// relocation snapshot. The ordered snapshot preserves RELACOUNT prefix
+    /// validation while avoiding repeated enumeration of ElfFile's tables.
+    /// </summary>
+    internal static bool HasExclusiveRelocationWriteRange(
+        ElfFile file,
+        RelaRelocation approved,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation> boundedDynamicRelocations,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(boundedDynamicRelocations);
+        return ElfParserUtilities.HasExclusiveRelocationWriteRange(
+            file,
+            approved,
+            writeSize,
+            boundedDynamicRelocations,
+            dynamicNonPltCount,
+            dynamicPltCount);
+    }
+
+    /// <summary>
+    /// Verifies that the source pointer range has no possible loader writer.
+    /// This shares relocation widths, RELR decoding, unsupported metadata, and
+    /// PLTGOT-header exclusion with exclusive relocation-owner proofs.
+    /// </summary>
+    internal static bool HasNoRelocationWriteOverlap(ElfFile file, ulong address, ulong writeSize)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        if (writeSize == 0)
+        {
+            return false;
+        }
+
+        return ElfParserUtilities.HasExclusiveRelocationOwnership(
+            file,
+            approved: null,
+            new ElfAddressRange(address, writeSize),
+            Array.Empty<ElfAddressRange>(),
+            requireZeroAddend: false);
+    }
+
+    internal static bool HasNoRelocationWriteOverlap(
+        ElfFile file,
+        ulong address,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation> boundedDynamicRelocations,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(boundedDynamicRelocations);
+        return writeSize != 0
+            && ElfParserUtilities.HasExclusiveRelocationOwnership(
+                file,
+                approved: null,
+                new ElfAddressRange(address, writeSize),
+                Array.Empty<ElfAddressRange>(),
+                requireZeroAddend: false,
+                knownDynamicRelocations: boundedDynamicRelocations,
+                actualDynamicNonPltCount: dynamicNonPltCount,
+                actualDynamicPltCount: dynamicPltCount);
+    }
+
+    /// <summary>
+    /// Verifies the loader-write range for a TLS GOT owner whether its source
+    /// record was retained in PT_DYNAMIC or only in a section RELA table. A
+    /// section-only owner is checked against the same dynamic writer, RELR,
+    /// unsupported metadata, and PLTGOT exclusions; it contributes no dynamic
+    /// writer of its own.
+    /// </summary>
+    internal static bool HasExclusiveTlsGotOwnership(
+        ElfFile file,
+        TlsRelocationFacts fact,
+        ulong writeSize,
+        IReadOnlyList<RelaRelocation>? boundedDynamicRelocations = null,
+        ulong? dynamicNonPltCount = null,
+        ulong? dynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(fact);
+        if (writeSize != sizeof(ulong)
+            || fact.WriteSize != writeSize
+            || fact.Relocation.IsPlt
+            || fact.Relocation.Offset % sizeof(ulong) != 0
+            || !TryGetRelocationWriteSize(file, fact.Relocation, out var relocationWriteSize)
+            || relocationWriteSize != writeSize
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(fact.Relocation.Offset),
+                writeSize,
+                out var fileOffset)
+            || fileOffset.Value % sizeof(ulong) != 0)
+        {
+            return false;
+        }
+
+        if (fact.IsDynamic)
+        {
+            return boundedDynamicRelocations is null
+                ? HasExclusiveRelocationWriteRange(file, fact.Relocation, writeSize)
+                : dynamicNonPltCount is { } nonPltCount
+                    && dynamicPltCount is { } pltCount
+                    && HasExclusiveRelocationWriteRange(
+                        file,
+                        fact.Relocation,
+                        writeSize,
+                        boundedDynamicRelocations,
+                        nonPltCount,
+                        pltCount);
+        }
+
+        if (boundedDynamicRelocations is null)
+        {
+            return HasNoRelocationWriteOverlap(file, fact.Relocation.Offset, writeSize);
+        }
+
+        var actualNonPltCount = dynamicNonPltCount
+            ?? (ulong)boundedDynamicRelocations.Count(relocation => !relocation.IsPlt);
+        var actualPltCount = dynamicPltCount
+            ?? (ulong)boundedDynamicRelocations.Count(relocation => relocation.IsPlt);
+        return HasNoRelocationWriteOverlap(
+            file,
+            fact.Relocation.Offset,
+            writeSize,
+            boundedDynamicRelocations,
+            actualNonPltCount,
+            actualPltCount);
+    }
+
+    /// <summary>Returns the bounded loader-effective width of one RELA write.</summary>
+    internal static bool TryGetRelocationWriteSize(
+        ElfFile file,
+        RelaRelocation relocation,
+        out ulong writeSize) =>
+        ElfParserUtilities.TryGetRelocationWriteSize(file, relocation, out writeSize);
+
+    /// <summary>
+    /// Verifies that the approved zero-addend <c>R_AARCH64_TLSDESC</c> 16-byte
+    /// descriptor, the 24-byte resolver PLT stub, <c>DT_TLSDESC_GOT</c>, and
+    /// <c>DT_PLTGOT</c> are pairwise disjoint, free of RELR/Android packed
+    /// relocations, and subject to no competing RELA writer.
+    /// </summary>
+    internal static bool HasExclusiveTlsDescBinding(
+        ElfFile file,
+        ulong pltAddress,
+        ulong resolverGotAddress,
+        ulong pltGotAddress,
+        RelaRelocation approved,
+        IReadOnlyList<RelaRelocation>? boundedDynamicRelocations = null,
+        ulong? dynamicNonPltCount = null,
+        ulong? dynamicPltCount = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        var descriptor = approved.Offset;
+        var pltRange = new ProtectedAddressRange(pltAddress, 6 * sizeof(uint));
+        var resolverGotRange = new ProtectedAddressRange(resolverGotAddress, sizeof(ulong));
+        var pltGotRange = new ProtectedAddressRange(pltGotAddress, PltGotHeaderSize);
+        return descriptor % sizeof(ulong) == 0
+            && resolverGotAddress % sizeof(ulong) == 0
+            && pltGotAddress % sizeof(ulong) == 0
+            && pltAddress % sizeof(uint) == 0
+            && TryGetWritablePltGotRange(file, out var declaredPltGot)
+            && declaredPltGot == pltGotAddress
+            && AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(descriptor, 2 * sizeof(ulong)),
+                pltRange,
+                resolverGotRange,
+                pltGotRange)
+            && (!IsTlsDescResolverGotAtPltGotGOT2(resolverGotAddress, pltGotAddress)
+                || !ElfParserUtilities.HasLazyPltJumpSlotWithoutBindNow(
+                    file,
+                    boundedDynamicRelocations,
+                    dynamicNonPltCount,
+                    dynamicPltCount))
+            && ElfParserUtilities.HasExclusiveRelocationOwnership(
+                file,
+                approved,
+                new ElfAddressRange(descriptor, 2 * sizeof(ulong)),
+                new[]
+                {
+                    new ElfAddressRange(pltRange.Start, pltRange.Size),
+                    new ElfAddressRange(resolverGotRange.Start, resolverGotRange.Size),
+                    new ElfAddressRange(pltGotRange.Start, pltGotRange.Size),
+                },
+                knownDynamicRelocations: boundedDynamicRelocations,
+                actualDynamicNonPltCount: dynamicNonPltCount,
+                actualDynamicPltCount: dynamicPltCount);
+    }
+
+    internal static bool AreTlsDescriptorRangesDisjoint(TlsDescriptorOwnerBinding owner)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        return owner.DescriptorRange.Size == 2 * sizeof(ulong)
+            && owner.ResolverPltRange.Size == 6 * sizeof(uint)
+            && owner.ResolverGotRange.Size == sizeof(ulong)
+            && owner.DescriptorRange.FileOffset.Value % sizeof(ulong) == 0
+            && owner.DescriptorRange.VirtualAddress.Value % sizeof(ulong) == 0
+            && owner.ResolverPltRange.FileOffset.Value % sizeof(uint) == 0
+            && owner.ResolverPltRange.VirtualAddress.Value % sizeof(uint) == 0
+            && owner.ResolverGotRange.FileOffset.Value % sizeof(ulong) == 0
+            && owner.ResolverGotRange.VirtualAddress.Value % sizeof(ulong) == 0
+            && owner.PltGot.Value % sizeof(ulong) == 0
+            && AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(owner.DescriptorRange.VirtualAddress.Value, owner.DescriptorRange.Size),
+                new ProtectedAddressRange(owner.ResolverPltRange.VirtualAddress.Value, owner.ResolverPltRange.Size),
+                new ProtectedAddressRange(owner.ResolverGotRange.VirtualAddress.Value, owner.ResolverGotRange.Size),
+                new ProtectedAddressRange(owner.PltGot.Value, PltGotHeaderSize))
+            && AreRangesPairwiseDisjoint(
+                new ProtectedAddressRange(owner.DescriptorRange.FileOffset.Value, owner.DescriptorRange.Size),
+                new ProtectedAddressRange(owner.ResolverPltRange.FileOffset.Value, owner.ResolverPltRange.Size),
+                new ProtectedAddressRange(owner.ResolverGotRange.FileOffset.Value, owner.ResolverGotRange.Size));
+    }
+
+    private static bool AreTlsDescriptorOwnershipRangesDisjoint(
+        ProtectedAddressRange descriptorRange,
+        ProtectedAddressRange resolverPltRange,
+        ProtectedAddressRange resolverGotRange,
+        ProtectedAddressRange pltGotRange) =>
+        AreRangesPairwiseDisjoint(descriptorRange, resolverPltRange, pltGotRange)
+        && AreRangesPairwiseDisjoint(descriptorRange, resolverPltRange, resolverGotRange)
+        // DT_TLSDESC_GOT may name the AArch64 resolver slot at PLTGOT[2].
+        && (IsTlsDescResolverGotAtPltGotGOT2(resolverGotRange.Start, pltGotRange.Start)
+            || AreRangesPairwiseDisjoint(resolverGotRange, pltGotRange));
+
+    private static bool IsTlsDescResolverGotAtPltGotGOT2(ulong resolverGot, ulong pltGot) =>
+        TryAdd(pltGot, 2 * sizeof(ulong), out var got2Address)
+        && resolverGot == got2Address;
+
+    private static bool AreRangesPairwiseDisjoint(params ProtectedAddressRange[] ranges)
+    {
+        for (var left = 0; left < ranges.Length; left++)
+        {
+            if (ranges[left].Size == 0 || ranges[left].Size > ulong.MaxValue - ranges[left].Start)
+            {
+                return false;
+            }
+
+            for (var right = left + 1; right < ranges.Length; right++)
+            {
+                if (RangesOverlap(ranges[left].Start, ranges[left].Size, ranges[right].Start, ranges[right].Size))
+                {
+                    return false;
+                }
+            }
+        }
+
+        return true;
+    }
+
+    internal static bool IsWritableFileBackedRange(ElfFile file, ulong address, ulong size) =>
         file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var fileOffset)
         && file.LoadMap.Segments.Count(segment =>
             segment.ContainsVirtualAddress(address, size)
             && segment.ContainsFileOffset(fileOffset.Value, size)
             && (segment.Flags & ElfConstants.PfW) != 0) == 1;
+
+    private static bool TryGetWritablePltGotRange(ElfFile file, out ulong pltGot) =>
+        TryGetDynamicAddress(file, ElfConstants.DtPltGot, out pltGot)
+        && pltGot % sizeof(ulong) == 0
+        && IsWritableFileBackedRange(file, pltGot, PltGotHeaderSize);
 
     private static bool IsExecutableFileBackedRange(ElfFile file, ulong address, ulong size) =>
         file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var fileOffset)
@@ -597,7 +942,7 @@ public static class TlsStructuralAdapter
             .Where(fact => fact.IsDynamic
                 && fact.Relocation.IsPlt
                 && fact.Symbol is not null
-                && string.Equals(fact.Symbol.Name, symbol.Name, StringComparison.Ordinal)
+                && SymbolsMatch(fact.Symbol, symbol)
                 && fact.Relocation.Addend == addend)
             .ToArray();
         var allOwners = file.TlsMetadata.Dynamic.Relocations
@@ -623,25 +968,52 @@ public static class TlsStructuralAdapter
             || fact.WriteSize != sizeof(ulong)
             || fact.Relocation.Addend != 0
             || addend != 0
+            || fact.Relocation.Offset % sizeof(ulong) != 0
             || !TryGetDynamicAddress(file, ElfConstants.DtTlsDescPlt, out var descriptorPlt)
             || !TryGetDynamicAddress(file, ElfConstants.DtTlsDescGot, out var descriptorGot)
             || !TryGetDynamicAddress(file, ElfConstants.DtPltGot, out var pltGot)
-            || fact.Relocation.Offset > ulong.MaxValue - (2 * sizeof(ulong))
+            || descriptorGot % sizeof(ulong) != 0
+            || pltGot % sizeof(ulong) != 0
+            || descriptorPlt % sizeof(uint) != 0
             || !file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(fact.Relocation.Offset),
                 2 * sizeof(ulong),
                 out var descriptorFileOffset)
+            || descriptorFileOffset.Value % sizeof(ulong) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(descriptorPlt),
+                6 * sizeof(uint),
+                out var resolverPltOffset)
+            || resolverPltOffset.Value % sizeof(uint) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(descriptorGot),
+                sizeof(ulong),
+                out var resolverGotOffset)
+            || resolverGotOffset.Value % sizeof(ulong) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(pltGot),
+                PltGotHeaderSize,
+                out var pltGotOffset)
+            || pltGotOffset.Value % sizeof(ulong) != 0
             || !IsWritableFileBackedRange(file, fact.Relocation.Offset, 2 * sizeof(ulong))
             || !IsWritableFileBackedRange(file, descriptorGot, sizeof(ulong))
-            || !IsWritableFileBackedRange(file, pltGot, sizeof(ulong))
-            || descriptorGot == fact.Relocation.Offset
-            || RangesOverlap(descriptorGot, sizeof(ulong), fact.Relocation.Offset, 2 * sizeof(ulong))
-            || !IsExecutableFileBackedRange(file, descriptorPlt, 6 * sizeof(uint))
-            || !IsExactTlsDescResolverStub(file, descriptorPlt, descriptorGot, pltGot))
+            || !IsWritableFileBackedRange(file, pltGot, PltGotHeaderSize)
+            || !AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(fact.Relocation.Offset, 2 * sizeof(ulong)),
+                new ProtectedAddressRange(descriptorPlt, 6 * sizeof(uint)),
+                new ProtectedAddressRange(descriptorGot, sizeof(ulong)),
+                new ProtectedAddressRange(pltGot, PltGotHeaderSize))
+            || !AreTlsDescriptorOwnershipRangesDisjoint(
+                new ProtectedAddressRange(descriptorFileOffset.Value, 2 * sizeof(ulong)),
+                new ProtectedAddressRange(resolverPltOffset.Value, 6 * sizeof(uint)),
+                new ProtectedAddressRange(resolverGotOffset.Value, sizeof(ulong)),
+                new ProtectedAddressRange(pltGotOffset.Value, PltGotHeaderSize))
+            || !IsExactTlsDescResolverStub(file, descriptorPlt, descriptorGot, pltGot)
+            || !HasExclusiveTlsDescBinding(file, descriptorPlt, descriptorGot, pltGot, fact.Relocation))
         {
             diagnostics.Error(
                 DiagnosticCode.TlsMetadataMalformed,
-                "The TLSDESC owner must be a defined TLS symbol with a writable file-backed 16-byte descriptor, paired tags, and the exact resolver PLT/GOT shape.",
+                "The TLSDESC owner must be a defined TLS symbol with an exclusive, disjoint writable file-backed 16-byte descriptor, paired GOT slots, and exact resolver stub.",
                 fact.Relocation.Offset);
             return Failure<TlsDescriptorOwnerBinding>(diagnostics);
         }
@@ -650,24 +1022,12 @@ public static class TlsStructuralAdapter
             descriptorFileOffset,
             new VirtualAddress(fact.Relocation.Offset),
             2 * sizeof(ulong));
-        var resolverPltFileOffset = file.LoadMap.TryVirtualAddressToFileOffset(
-            descriptorPlt,
-            6 * sizeof(uint),
-            out var resolverPltOffset)
-            ? resolverPltOffset
-            : default;
-        var resolverGotFileOffset = file.LoadMap.TryVirtualAddressToFileOffset(
-            descriptorGot,
-            sizeof(ulong),
-            out var resolverGotOffset)
-            ? resolverGotOffset
-            : default;
         var resolverPltRange = new SemanticSourceRange(
-            new FileOffset(resolverPltFileOffset),
+            resolverPltOffset,
             new VirtualAddress(descriptorPlt),
             6 * sizeof(uint));
         var resolverGotRange = new SemanticSourceRange(
-            new FileOffset(resolverGotFileOffset),
+            resolverGotOffset,
             new VirtualAddress(descriptorGot),
             sizeof(ulong));
         var relocation = RelocationBinding.FromRelocation(
@@ -696,12 +1056,19 @@ public static class TlsStructuralAdapter
         return entries.Length == 1 && value != 0;
     }
 
-    private static bool IsExactTlsDescResolverStub(
+    internal static bool IsExactTlsDescResolverStub(
         ElfFile file,
         ulong pltAddress,
         ulong resolverGotAddress,
         ulong pltGotAddress)
     {
+        ArgumentNullException.ThrowIfNull(file);
+        if (pltAddress % sizeof(uint) != 0
+            || !IsExecutableFileBackedRange(file, pltAddress, 6 * sizeof(uint)))
+        {
+            return false;
+        }
+
         var adapter = new AsmStoneAdapter();
         var instructions = new Aarch64DecodeResult[6];
         for (var index = 0; index < instructions.Length; index++)

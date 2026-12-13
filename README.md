@@ -782,10 +782,12 @@ run. Nightly and release remain open.
 
 ### Elimination Slice 8: BLR target provenance — hosted record and review fixes
 
-The current hosted PR-tier evidence of record is run
+Historical Slice 8 PR-tier evidence of record was run
 [#48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842),
-bound to code/evidence head `986bec0`. Its green, PR-clean artifact records
-**14 validated positives / 20 rejections among 34 selected rows**. All six
+bound to code/evidence head `986bec0` (superseded by run
+[#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`, recorded under Slice 9 below). Its green, PR-clean artifact
+recorded **14 validated positives / 20 rejections among 34 selected rows**. All six
 Slice 8 rows are `CandidateNeedsValidation` / `IndirectTargetUnresolved`, with
 no candidate, matching local outcomes: `aria2` `dynsym:27` at 4,740; `cpio`
 `dynsym:141` at 92,644; `gnu-tar` `dynsym:240` at 262,292; `git`
@@ -847,8 +849,9 @@ Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
 All six locked Release CLI rows still reject before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
 offsets. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
-run #48896046842 is the current hosted record through code/evidence head
-`986bec0` and confirms re-review 9 code fix `de2561b`.
+run #48896046842 was the Slice 8 hosted record through code/evidence head
+`986bec0` (confirming re-review 9 code fix `de2561b`), now superseded by run
+#48914386014 at `6dc68f7`.
 
 The ratified Slice 4 measurement ceilings are 600,000 ms runtime and 16 MiB
 sanitized evidence per row, plus 512 MiB of uncompressed uploaded evidence per
@@ -881,6 +884,57 @@ project IDs, feature/layer, oracle, expected result, and evidence path. A new
 support claim still requires a controlled positive fixture, nearest-negative
 fixture, stable diagnostic, layer-specific oracle, contract update, and
 retained real-sample evidence.
+
+### Elimination Slice 9 — terminal direct calls
+
+Local replay produced independently rehydrated AArch64 candidates for
+**gawk, irssi, tig and Lua**. All five reviewed selectors now pass the
+terminal BL check. Graphviz still stops at three unversioned object imports.
+The proof requires a versioned libc symbol, exclusive relocation slot and
+exact PLT instructions. Rehydration checks the source call, retained map and
+fixup, and final branch target. No selector or function extent changed.
+
+The preceding hosted PR-tier success was director-verified
+[#49007590738](https://github.com/SMlc666/urprotect/actions/runs/49007590738)
+at `e1572f2cc31fcb46c5b751c852ec6dbf67091aff`: 18 successful checks, 0
+failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
+passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
+gate checked 100 projects and all layers.
+
+The latest hosted observation recorded here is director-verified run
+[#49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127):
+PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
+`3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`. It reported
+18 successful checks, 0 failing, and 24 skipped; `managed-tests` passed
+1249/1249; `protection-and-tls` passed its 60-row transformed TLS runtime
+matrix (10 accepted, 15 profile-inapplicable, 35 open, 0 outer
+environment-unavailable) and promoted the glibc current-thread HostContext
+general-dynamic, initial-exec, local-dynamic, and TLSDESC tuples; and the
+PR-tier real-sample gate checked 100 projects and all layers. This hosted run
+verifies `3d58203` only, before the round-8 local changes below; it does not
+verify those later edits. The preceding failed run
+[#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557)
+remains historical: it recorded 1248/1249 managed tests and the architecture
+boundary failure, both corrected by the commits included in `3d58203`.
+
+The row-level **18 validated positives / 16 rejections** outcome remains
+attributed to director-verified
+[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
+perl** with none of the prior 14 positives lost. **Lua** passed candidate,
+protected-image, and rehydration, and
+recorded `BehaviorValidationFailed` at `baseline-target-behavior` (equal
+stdout/stderr streams and both exit statuses 1, so no stream mismatch is
+claimed). **Graphviz** recorded `CandidateUnavailable` with hosted
+`producerOutcome` `Unknown` / `ProducerOutcomeUnavailable`; its three
+unversioned `R_AARCH64_GLOB_DAT` `IndirectTargetUnresolved` diagnostics remain
+local CLI observations. The historical **14 validated positives / 20
+rejections** record remains at
+[run #48896046842](https://github.com/SMlc666/urprotect/actions/runs/48896046842)
+(`986bec0`) and the baseline at
+[run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
+(`a424d30`). Nightly, release, and support promotion remain open; no support
+classification is promoted by these PR-tier records.
 
 ## CI Cache Policy
 

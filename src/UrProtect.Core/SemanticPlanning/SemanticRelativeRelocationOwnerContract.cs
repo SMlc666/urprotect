@@ -46,9 +46,10 @@ internal static class SemanticRelativeRelocationOwnerContract
             || relocation.Addend < 0
             || reference.AccessSize != PointerSize
             || slotAddress % PointerSize != 0
-            || relocation.Offset != slotAddress)
+            || relocation.Offset != slotAddress
+            || !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(source, relocation, PointerSize))
         {
-            failure = "The selected-function R_AARCH64_RELATIVE owner is not a symbol-free, aligned 64-bit dynamic relocation.";
+            failure = "The selected-function R_AARCH64_RELATIVE owner is not a symbol-free, aligned 64-bit dynamic relocation with an exclusive width-aware loader writer.";
             return false;
         }
 

@@ -23,6 +23,7 @@ internal sealed class NonReturningCallEvidenceProvider
         ("exit", "GLIBC_2.17", "libc.so.6"),
         ("_exit", "GLIBC_2.17", "libc.so.6"),
         ("abort", "GLIBC_2.17", "libc.so.6"),
+        ("__stack_chk_fail", "GLIBC_2.17", "libc.so.6"),
         ("_Unwind_Resume", "GCC_3.0", "libgcc_s.so.1"),
     ];
 
@@ -165,44 +166,25 @@ internal sealed class NonReturningCallEvidenceProvider
                 return false;
             }
 
-            var callTargetEvidence = string.Empty;
-            var callTargetIsNonReturning = decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall
-                && decoded.DirectTarget is { } directCallTarget
-                && TryProveTarget(
-                    directCallTarget,
-                    activeTargets,
-                    depth,
-                    ref examinedFunctions,
-                    out callTargetEvidence);
-            if (callTargetIsNonReturning
-                && decoded.DirectTarget is { } provenCallTarget
-                && !string.IsNullOrWhiteSpace(callTargetEvidence))
-            {
-                terminalProofs[last.Address] = $"BL 0x{last.Address:X} -> 0x{provenCallTarget:X}: {callTargetEvidence}";
-            }
-
             if (decoded.ControlFlow == Aarch64ControlFlowKind.DirectCall)
             {
-                var calls = block.Successors
-                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Call)
-                    .ToArray();
-                var fallthroughs = block.Successors
-                    .Where(edge => edge.Kind == Aarch64ControlFlowEdgeKind.Fallthrough)
-                    .ToArray();
-                if (block.Successors.Count != 2
-                    || calls.Length != 1
-                    || calls[0].TargetAddress != decoded.DirectTarget
-                    || fallthroughs.Length != 1)
+                // An interior callee can restore the enclosing function's
+                // saved LR and return past a proven terminal continuation.
+                // This walk has no interprocedural LR/stack state.
+                if (!Aarch64FunctionAnalysis.TryGetCallContinuation(block, analysis.Function, out var continuation)
+                    || decoded.DirectTarget is not { } target
+                    || Aarch64FunctionAnalysis.IsLocalTarget(target, analysis.Function.Value, functionEnd))
                 {
                     return false;
                 }
 
-                if (callTargetIsNonReturning)
+                if (TryProveTarget(target, activeTargets, depth, ref examinedFunctions, out var evidence))
                 {
+                    terminalProofs[last.Address] = $"BL 0x{last.Address:X} -> 0x{target:X}: {evidence}";
                     continue;
                 }
 
-                if (fallthroughs[0].TargetAddress is not { } returnAddress
+                if (continuation is not { } returnAddress
                     || returnAddress < analysis.Function.Value
                     || returnAddress >= functionEnd
                     || !blocksByStart.ContainsKey(returnAddress))
@@ -340,7 +322,7 @@ internal sealed class NonReturningCallEvidenceProvider
                 && TryGetApprovedImport(relocation.SymbolIndex, out _, out _, out _))
             .ToArray();
         var owners = candidates
-            .Where(relocation => IsWritableFileBackedJumpSlot(relocation.Offset)
+            .Where(relocation => TlsStructuralAdapter.IsWritableFileBackedRange(file, relocation.Offset, sizeof(ulong))
                 && TlsStructuralAdapter.IsExactAarch64PltStub(file, targetAddress, relocation.Offset))
             .Select(relocation =>
             {
@@ -348,7 +330,9 @@ internal sealed class NonReturningCallEvidenceProvider
                 return (Relocation: relocation, Name: name, Version: version, Provider: provider);
             })
             .ToArray();
-        if (owners.Length != 1)
+        // Count competing writers even when their symbol or addend is not approved.
+        if (owners.Length != 1
+            || !TlsStructuralAdapter.HasExclusivePltImportBinding(file, targetAddress, owners[0].Relocation))
         {
             return false;
         }
@@ -389,28 +373,12 @@ internal sealed class NonReturningCallEvidenceProvider
         }
 
         var versionIndex = file.SymbolVersions.VersionIndices[checked((int)symbolIndex)];
-        if (versionIndex.IsHidden || versionIndex.Index <= 1)
-        {
-            return false;
-        }
-
-        var versionOwners = file.SymbolVersions.NeededVersions
-            .SelectMany(need => need.Auxiliaries.Select(auxiliary => (Need: need, Auxiliary: auxiliary)))
-            .Where(pair => pair.Auxiliary.Other == versionIndex.Index)
-            .ToArray();
-        if (versionOwners.Length != 1)
-        {
-            return false;
-        }
-
-        var versionOwner = versionOwners[0];
-        if (versionOwner.Need.Version != 1
-            || versionOwner.Need.AuxiliaryCount == 0
-            || versionOwner.Need.AuxiliaryCount != versionOwner.Need.Auxiliaries.Count
-            || string.IsNullOrWhiteSpace(versionOwner.Need.FileName)
-            || string.IsNullOrWhiteSpace(versionOwner.Auxiliary.Name)
-            || file.DynamicMetadata.NeededLibraries.Count(library =>
-                string.Equals(library, versionOwner.Need.FileName, StringComparison.Ordinal)) != 1)
+        if (!ElfParserUtilities.TryResolveUniqueNeededVersionOwner(
+                file,
+                versionIndex,
+                out var versionNeed,
+                out var versionAuxiliary,
+                out _))
         {
             return false;
         }
@@ -418,8 +386,8 @@ internal sealed class NonReturningCallEvidenceProvider
         foreach (var contract in NonReturningImports)
         {
             if (string.Equals(name, contract.Name, StringComparison.Ordinal)
-                && string.Equals(versionOwner.Auxiliary.Name, contract.Version, StringComparison.Ordinal)
-                && string.Equals(versionOwner.Need.FileName, contract.Provider, StringComparison.Ordinal))
+                && string.Equals(versionAuxiliary.Name, contract.Version, StringComparison.Ordinal)
+                && string.Equals(versionNeed!.FileName, contract.Provider, StringComparison.Ordinal))
             {
                 version = contract.Version;
                 provider = contract.Provider;
@@ -429,12 +397,6 @@ internal sealed class NonReturningCallEvidenceProvider
 
         return false;
     }
-
-    private bool IsWritableFileBackedJumpSlot(ulong address) =>
-        file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(ulong), out _)
-        && file.LoadMap.Segments.Count(segment =>
-            segment.ContainsVirtualAddress(address, sizeof(ulong))
-            && (segment.Flags & ElfConstants.PfW) != 0) == 1;
 
     private static bool IsUniqueExecutableSectionRange(
         ElfFile file,
