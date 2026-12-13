@@ -240,8 +240,11 @@ tests plus the relevant malformed-input path:
   allocated non-executable sections mapped by `PF_X` loads. The separate Go
   path retains its own 64 MiB source / 32 MiB executable-section / 64 MiB
   pclntab / 2,000,000 function caps and a separate 32 MiB direct-ingress probe.
-  The probe checks aligned raw words only for direct branch encodings into the
-  selected extent; it does not decode data as functions or collect owners.
+  Every nonempty file-backed `PF_X PT_LOAD` must contain a mapped allocated
+  executable section; an isolated executable load with only data/metadata
+  leaves inventory unavailable. The probe checks aligned raw words only for
+  direct branch encodings into the selected extent; it does not decode data as
+  functions or collect owners.
   Every executable section must be allocated, file-backed by
   exactly one validated executable load, aligned, non-overlapping, and within
   its path's byte budget; every word in those sections must decode. The

@@ -828,14 +828,16 @@ producer is bounded to 16 MiB of source, 4 MiB of allocated executable-section
 bytes, 1,000,000 route facts, 8 MiB of route-identity text, and 1,048,576
 link-register route instructions, plus a separate 4 MiB raw direct-ingress
 probe over allocated non-`SHF_EXEC` sections mapped by `PF_X` loads. It decodes
-mapped allocated executable sections and checks that probe only for aligned
-direct-branch encodings into the selected extent; it does not decode data as
-functions or collect BLR owners. `PF_X` loads remain the memory-permission
-authority; uncovered roots, direct targets, fallthroughs, ambiguous mappings,
-malformed sections, probe-budget exhaustion, and unsupported unwind data fail
-closed. The Go path uses its separate bounded pclntab/function inventory and
-32 MiB direct-ingress probe. FDE membership identifies a call site's source
-range but never supplies its BLR destination. The exact
+mapped allocated executable sections. Every nonempty file-backed `PF_X`
+`PT_LOAD` must contain a mapped allocated executable section; a data-only
+executable load leaves the inventory unavailable. The separate probe checks
+aligned raw words only for direct-branch encodings into the selected extent; it
+does not decode data as functions or collect BLR owners. `PF_X` loads remain
+the memory-permission authority; uncovered roots, direct targets, fallthroughs,
+ambiguous mappings, malformed sections, probe-budget exhaustion, and
+unsupported unwind data fail closed. The Go path uses its separate bounded
+pclntab/function inventory and 32 MiB direct-ingress probe. FDE membership
+identifies a call site's source range but never supplies its BLR destination. The exact
 weak-function `GLOB_DAT` hook exception requires one `PT_INTERP`, a writable
 file-backed slot wholly and exactly mapped by one `PT_GNU_RELRO`, and exclusive
 relocation-writer proof. Rehydration rederives the closed-entry inventory and

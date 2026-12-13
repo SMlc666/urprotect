@@ -740,13 +740,16 @@ HostContext producer accepts at most 16 MiB of source, 4 MiB of allocated
 executable-section bytes, 1,000,000 route facts, 8 MiB of route-identity text,
 1,048,576 link-register route instructions, and a separate 4 MiB raw
 direct-ingress probe over allocated non-`SHF_EXEC` sections mapped by `PF_X`
-loads. It decodes bounded allocated executable sections and checks that probe
-only for aligned direct-branch encodings into the selected extent; it does not
-decode data as functions or create a computed-target owner set. Load flags are
-the permission authority. Uncovered roots, direct targets, fallthroughs,
-ambiguous mappings, malformed sections, probe-budget exhaustion, and
-unsupported unwind routes fail closed. The Go function-owner path uses separate
-pclntab/function limits and a 32 MiB direct-ingress probe. An FDE identifies a
+loads. Every nonempty file-backed `PF_X PT_LOAD` must contain a mapped
+allocated executable section; a data-only executable load leaves inventory
+unavailable. The producer decodes bounded allocated executable sections, and
+the separate probe checks aligned raw words only for direct-branch encodings
+into the selected extent; it does not decode data as functions or create a
+computed-target owner set. Load flags are the permission authority. Uncovered
+roots, direct targets, fallthroughs, ambiguous mappings, malformed sections,
+probe-budget exhaustion, and unsupported unwind routes fail closed. The Go
+function-owner path uses separate pclntab/function limits and a 32 MiB
+direct-ingress probe. An FDE identifies a
 call site's source range but does not bound its BLR destination. The exact undefined weak-function
 `GLOB_DAT` hook exception requires one `PT_INTERP`, an exact writable
 file-backed slot, full file/memory coverage by one `PT_GNU_RELRO`, and exclusive

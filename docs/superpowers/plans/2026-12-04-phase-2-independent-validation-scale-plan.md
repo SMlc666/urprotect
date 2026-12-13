@@ -1665,11 +1665,14 @@ sections to 32 MiB, pclntab to 64 MiB, functions to 2,000,000, route facts to
 every word only in bounded allocated executable sections mapped by a unique
 `PF_X PT_LOAD`; the separate probe examines aligned raw words in allocated
 non-`SHF_EXEC` sections mapped by `PF_X` loads only for direct branch encodings
-into the selected extent. It does not decode these data sections as functions
-or build a general BLR owner set. `PT_LOAD` flags remain the memory-permission
-authority. Uncovered roots, direct targets, fallthroughs, section gaps that
-contain a required route, ambiguous executable-data mappings, probe-budget
-exhaustion, and unsupported unwind sections leave the inventory unavailable.
+into the selected extent. Every nonempty file-backed `PF_X PT_LOAD` must also
+contain a mapped allocated executable section; an isolated executable load
+with only data/metadata leaves the inventory unavailable. The probe does not
+decode data sections as functions or build a general BLR owner set. `PT_LOAD`
+flags remain the memory-permission authority. Uncovered roots, direct targets,
+fallthroughs, section gaps that contain a required route, ambiguous
+executable-data mappings, probe-budget exhaustion, and unsupported unwind
+sections leave the inventory unavailable.
 The locked Git image has 3,756,992 source bytes and 3,612,792
 executable bytes; Git LFS has 10,502,464 source bytes and 10,074,448 executable
 bytes; Caddy has 35,359,864 source bytes and 34,711,428 executable bytes, so
@@ -1684,7 +1687,7 @@ are distinct from interior bypasses.
 | Shared entry/transfer surface | Disposition |
 |---|---|
 | ELF `e_entry`; every dynamic/static function symbol and alias | Bounded header/symbol roots. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
-| Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as authoritative memory permissions, while section boundaries distinguish bounded code bytes from headers, dynamic metadata, and unwind data that share an executable load. Require `e_entry`, defined function roots, lifecycle roots, and every decoded direct route into executable memory to resolve to a bounded executable section; an uncovered root/target, missing section-name table, or stripped code sections leaves the inventory unavailable. Separately probe aligned words in allocated non-`SHF_EXEC` sections mapped by executable loads, within 4 MiB generic / 32 MiB Go caps, only for direct branch encodings into the selected extent. This probe creates no function or BLR-owner facts. Unknown computed transfers remain fail-closed. |
+| Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as authoritative memory permissions, while section boundaries distinguish bounded code bytes from headers, dynamic metadata, and unwind data that share an executable load. Every nonempty file-backed executable load must contain at least one mapped allocated executable section; an isolated data-only executable load leaves inventory unavailable. Require `e_entry`, defined function roots, lifecycle roots, and every decoded direct route into executable memory to resolve to a bounded executable section; an uncovered root/target, missing section-name table, or stripped code sections also leaves the inventory unavailable. Separately probe aligned words in allocated non-`SHF_EXEC` sections mapped by executable loads, within 4 MiB generic / 32 MiB Go caps, only for direct branch encodings into the selected extent. This probe creates no function or BLR-owner facts. Unknown computed transfers remain fail-closed. |
 | Direct `B`, conditional `B`, `BL`, compare/test branches, and direct tail transfers | Enumerate source targets across bounded executable loads. A source-derived edge into a selected interior rejects; an edge to the exact function start is a modeled entry root with its LR/call disposition retained. Selected-local edges remain in the selected CFG. |
 | Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. |
 | `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its existing exact source owner proof. Authenticated forms remain unsupported. Nonselected computed transfers fail closed except an exact executable PLT `BR X17` stub or the strict undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16` hook form. The latter requires one `PT_INTERP`, a writable file-backed slot, exact `PT_GNU_RELRO` coverage with matching file offset, and exclusive relocation-writer proof. An FDE identifies a call site's source range but never bounds its BLR destination. Git has an additional unresolved sibling route at `0x207c4`: `LDR X3, [X19,#8]; BLR X3`. X19 walks 141 RELATIVE pointer slots at `0x3907f8 + i*0x18`, with X3 at `+8`; the table is in writable `.data` outside `PT_GNU_RELRO`. Exact initial relocation values do not prove runtime immutability, so this selected RELATIVE owner cannot pass closed-entry inventory yet. Do not collect a general image-wide BLR owner set. |
@@ -1753,6 +1756,20 @@ fails RELRO, though inventory stops before that separate check. The selected
 cpio/tar parser callbacks and aria2 virtual-call target remain unbounded by
 this evidence.
 
+**Hosted managed-test failure review.** Run
+[#49123234798](https://github.com/SMlc666/urprotect/actions/runs/49123234798)
+at head `314eeda` failed 3 of 1,362 managed tests. The CLI test expected the
+pre-producer diagnostic text and was a stale assertion; it now checks the
+source-digest-bound producer disposition. The two rehydration failures were a
+real regression: the shared fixture adds an allocated non-`SHF_EXEC` section
+in a standalone file-backed `PF_X PT_LOAD` with no executable code section, and
+the producer had accepted that load. The producer now rejects that structural
+gap as `function-owner-executable-load-without-code-section:<index>`; it does
+not decode `.eh_frame` or `.rodata` as code. The three failing methods pass in
+the focused local run. The failure is assertion-driven, not the known FIFO
+flake. The independent-evaluator failure was downstream: its merge step could
+not find strict shard 2 after the validation job failed.
+
 **Implementation checkpoints:**
 
 1. **Verified:** Add regressions for FDE-backed unknown BLR destinations,
@@ -1772,16 +1789,19 @@ this evidence.
    the table above. Git's selected RELATIVE slot remains outside RELRO, and
    caddy/Git LFS next stop at `FunctionAnalysisIncomplete`.
 5. **Verified:** Update the README, real-sample evidence notes, and quality
-   contract. Focused owner/inventory/review suites passed 175/175; the expanded
-   non-`SHF_EXEC` direct-ingress matrix passed 5/5. The source-diagnostic
-   normalizer and sanitized evidence checker each passed their targeted test.
-   The Release CLI build completed with zero warnings/errors, and the six
-   locked Release CLI replays are recorded above. No hosted or target-runtime
-   evidence is claimed.
-6. **Verified locally:** Implementation checkpoint `7a7c7de` contains the
-   producer, tests, and diagnostic normalization. The documentation and plan
-   checkpoint is recorded in the current local commit. Never push or open the
-   PR; the director owns both actions.
+   contract. The owner/inventory/review suites passed 175/175; the three hosted
+   failure methods passed 3/3 after the fix, and the non-`SHF_EXEC`
+   direct-ingress matrix passed 5/5. Architecture checks passed, the
+   source-diagnostic normalizer and sanitized evidence checker each passed
+   their targeted test, and the Release CLI build completed with zero
+   warnings/errors. All six locked Release CLI replays retain their documented
+   outcomes. No hosted success or target-runtime evidence is claimed for the
+   follow-up head.
+6. **Verified locally:** Producer checkpoint `7a7c7de` contains the inventory
+   producer, tests, and diagnostic normalization; managed-test root-cause fix
+   is checkpoint `0be31ad`. The docs checkpoint records this run review and
+   final producer boundary. Never push or open the PR; the director owns both
+   actions.
 
 **Acceptance remains open until:** a source-digest-bound production inventory
 is emitted and independently rederived for each row that reaches an exact
