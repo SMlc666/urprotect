@@ -30,6 +30,22 @@ internal interface IAarch64IndirectCallFunctionOwnerEvidenceProvider
         ulong functionStart,
         ulong functionEnd,
         out Aarch64IndirectCallClosedEntryEvidence? evidence);
+
+    /// <summary>
+    /// Returns a source-bound rejection disposition for diagnostics only. A
+    /// rejection never satisfies closed-entry validation or authorizes a call.
+    /// Providers that do not retain these details may keep the default result.
+    /// </summary>
+    bool TryGetClosedEntryFailure(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        out Aarch64IndirectCallClosedEntryFailureEvidence? evidence)
+    {
+        evidence = null;
+        return false;
+    }
 }
 
 internal sealed record Aarch64IndirectCallFunctionOwnerEvidence(
@@ -59,3 +75,9 @@ internal sealed record Aarch64IndirectCallClosedEntryEvidence(
     ulong FunctionEnd,
     string SourceSha256,
     string EntryInventoryIdentity);
+
+internal sealed record Aarch64IndirectCallClosedEntryFailureEvidence(
+    ulong FunctionStart,
+    ulong FunctionEnd,
+    string SourceSha256,
+    string Disposition);

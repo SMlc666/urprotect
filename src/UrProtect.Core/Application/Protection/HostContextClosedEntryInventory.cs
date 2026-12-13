@@ -55,18 +55,24 @@ internal sealed class LifecycleArrayWorkBudget
 /// <summary>
 /// Derives a bounded closed-entry inventory for the exact HostContext entry
 /// from the source ELF. This is deliberately stricter than ordinary symbol/FDE
-/// ownership: it decodes every byte in every executable PT_LOAD and rejects
-/// transfers or metadata that could introduce an unbounded entry route.
+/// ownership: it decodes bounded allocated executable sections mapped by
+/// executable PT_LOADs and rejects uncovered roots, routes, or metadata that
+/// could introduce an unbounded entry route. PT_LOAD permissions remain
+/// authoritative; section metadata never becomes a computed-target owner set.
 /// </summary>
 internal static class HostContextClosedEntryInventory
 {
     internal const int MaximumSourceBytes = 16 * 1024 * 1024;
-    internal const ulong MaximumExecutableBytes = 1024 * 1024;
+    internal const ulong MaximumExecutableBytes = 4 * 1024 * 1024;
+    private const ulong MaximumExecutableDataRouteProbeBytes = 4 * 1024 * 1024;
     private const int MaximumGoSourceBytes = 64 * 1024 * 1024;
     private const ulong MaximumGoExecutableSectionBytes = 32 * 1024 * 1024;
+    private const ulong MaximumGoExecutableDataRouteProbeBytes = 32 * 1024 * 1024;
     private const ulong MaximumGoPclntabBytes = 64 * 1024 * 1024;
     private const uint MaximumGoFunctionCount = 2_000_000;
     private const int MaximumGoRouteFacts = 1_000_000;
+    private const int MaximumClosedEntryRouteFacts = 1_000_000;
+    private const int MaximumClosedEntryRouteMaterialCharacters = 8 * 1024 * 1024;
     private const ulong MaximumGoFunctionTailOffsetTableBytes = 1024;
     private const int MaximumIndexedJumpTableEntries = 4096;
     private const ulong DtGnuEhFrame = 0x6FFFFEF8;
@@ -111,13 +117,15 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         ElfFunctionSymbol selectedFunction,
         BoundedRelocationOffsetIndex relocationIndex,
-        out Diagnostic? closedEntryFailureDiagnostic)
+        out Diagnostic? closedEntryFailureDiagnostic,
+        out string? closedEntryFailureReason)
         => TryCreateCore(
             file,
             selectedFunction,
             relocationIndex,
             allowExactExternalEntry: true,
-            out closedEntryFailureDiagnostic);
+            out closedEntryFailureDiagnostic,
+            out closedEntryFailureReason);
 
     private static Aarch64IndirectCallClosedEntryEvidence? TryCreateCore(
         ElfFile file,
@@ -167,12 +175,14 @@ internal static class HostContextClosedEntryInventory
             || file.FunctionSymbols.Count(candidate => candidate == selectedFunction) != 1
             || !TryReadSectionNames(file, out var sectionNames))
         {
+            closedEntryFailureReason = "function-owner-structural-preflight";
             return null;
         }
 
         var executableSections = file.SectionHeaders
             .Select((section, index) => (Section: section, Name: sectionNames[index], Index: index))
             .Where(row => (row.Section.Flags & ShfExecInstr) != 0)
+            .OrderBy(row => row.Section.Address)
             .ToArray();
         if (executableSections.Length == 0
             || !TryGetExecutableLoadSegments(file, out var executableSegments)
@@ -186,6 +196,7 @@ internal static class HostContextClosedEntryInventory
                 selectedFunction.Size,
                 relocationIndex))
         {
+            closedEntryFailureReason = "function-owner-entry-or-loader-preflight";
             return null;
         }
 
@@ -199,21 +210,34 @@ internal static class HostContextClosedEntryInventory
             || HasRawDataPointerIntoInterior(file, selectedFunction.Value, selectedFunction.Size)
             || HasUnmodeledLoaderMutationOrInterposition(file, relrRelocationSlots, relocationIndex))
         {
+            closedEntryFailureReason = "function-owner-data-pointer-or-loader-mutation";
             return null;
         }
 
-        foreach (var row in executableSections)
+        var executableSectionBytes = 0UL;
+        for (var index = 0; index < executableSections.Length; index++)
         {
+            var row = executableSections[index];
             if (row.Section.Type != ElfConstants.ShtProgbits
                 || (row.Section.Flags & ShfAlloc) == 0
                 || row.Section.Size == 0
                 || row.Section.Address % sizeof(uint) != 0
                 || row.Section.Offset % sizeof(uint) != 0
                 || row.Section.Size % sizeof(uint) != 0
+                || row.Section.Size > MaximumExecutableBytes - executableSectionBytes
+                || (index > 0
+                    && RangesOverlap(
+                        executableSections[index - 1].Section.Address,
+                        executableSections[index - 1].Section.Size,
+                        row.Section.Address,
+                        row.Section.Size))
                 || !IsFileBackedByExecutableLoad(file, row.Section))
             {
+                closedEntryFailureReason = $"function-owner-executable-section:{row.Index}";
                 return null;
             }
+
+            executableSectionBytes += row.Section.Size;
         }
 
         if (!executableSections.Any(row => ContainsRange(
@@ -222,6 +246,14 @@ internal static class HostContextClosedEntryInventory
                 selectedFunction.Value,
                 selectedFunction.Size)))
         {
+            closedEntryFailureReason = "function-owner-selected-range-not-in-executable-section";
+            return null;
+        }
+
+        var unmodeledUnwindSection = sectionNames.FirstOrDefault(name => name is ".gcc_except_table" or ".ARM.exidx" or ".ARM.extab");
+        if (unmodeledUnwindSection is not null)
+        {
+            closedEntryFailureReason = $"function-owner-unmodeled-unwind-section:{unmodeledUnwindSection}";
             return null;
         }
 
@@ -230,8 +262,22 @@ internal static class HostContextClosedEntryInventory
                 sectionNames,
                 selectedFunction,
                 out var unwindIdentity,
-                out closedEntryFailureDiagnostic))
+                out closedEntryFailureDiagnostic,
+                out var ehFrameFdeRanges))
         {
+            closedEntryFailureReason = "function-owner-unwind-preflight";
+            return null;
+        }
+
+        if (!TryCreateGoPltRouteInventory(file, sectionNames, relocationIndex, out var pltRoutes))
+        {
+            closedEntryFailureReason = "function-owner-plt-route-preflight";
+            return null;
+        }
+
+        if (!TryCreateWeakGotRouteInventory(file, relocationIndex, out var weakGotRoutes))
+        {
+            closedEntryFailureReason = "function-owner-weak-got-route-preflight";
             return null;
         }
 
@@ -254,16 +300,39 @@ internal static class HostContextClosedEntryInventory
                 .Append(segment.VirtualAddress.ToString("X", CultureInfo.InvariantCulture)).Append(':')
                 .Append(segment.Offset.ToString("X", CultureInfo.InvariantCulture)).Append(':')
                 .Append(segment.FileSize.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
-            var fileOffset = checked((int)segment.Offset);
-            var size = checked((int)segment.FileSize);
+        }
+
+        var routeFacts = 0;
+        if (!TryRecordExecutableDataRouteProbe(
+                file,
+                selectedFunction.Value,
+                selectedFunction.Size,
+                MaximumExecutableDataRouteProbeBytes,
+                material,
+                out var dataRouteProbeFailure))
+        {
+            closedEntryFailureReason = dataRouteProbeFailure ?? "function-owner-executable-data-route-probe";
+            return null;
+        }
+
+        foreach (var sectionRow in executableSections)
+        {
+            var section = sectionRow.Section;
+            material.Append("executable-section=").Append(sectionRow.Index).Append(':')
+                .Append(section.Address.ToString("X", CultureInfo.InvariantCulture)).Append(':')
+                .Append(section.Offset.ToString("X", CultureInfo.InvariantCulture)).Append(':')
+                .Append(section.Size.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
+            var fileOffset = checked((int)section.Offset);
+            var size = checked((int)section.Size);
             for (var relativeOffset = 0; relativeOffset < size; relativeOffset += sizeof(uint))
             {
-                var address = checked(segment.VirtualAddress + (ulong)relativeOffset);
+                var address = checked(section.Address + (ulong)relativeOffset);
                 var word = BinaryPrimitives.ReadUInt32LittleEndian(
                     file.Bytes.Span.Slice(fileOffset + relativeOffset, sizeof(uint)));
                 var decoded = decoder.Decode(word, address);
                 if (!decoded.IsSuccess || decoded.Instruction is null)
                 {
+                    closedEntryFailureReason = $"function-owner-undecodable-executable-word:{address:X}";
                     return null;
                 }
 
@@ -276,6 +345,7 @@ internal static class HostContextClosedEntryInventory
                     // An in-image SVC may perform rt_sigreturn. Its signal frame can
                     // or other synchronous exception transfer can install an
                     // execution context not represented in this source-only graph.
+                    closedEntryFailureReason = $"function-owner-unmodeled-exception-transfer:{address:X}:{instruction.Mnemonic}";
                     return null;
                 }
 
@@ -284,16 +354,49 @@ internal static class HostContextClosedEntryInventory
                 {
                     // Only RET X30 is an ordinary ABI form. Its value is checked
                     // in the image-wide LR provenance graph below.
+                    closedEntryFailureReason = $"function-owner-nonstandard-return:{address:X}:{instruction.Mnemonic}";
                     return null;
                 }
 
                 if (instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch
                     && (!isSelectedInstruction || !instruction.IsIndirectCall))
                 {
-                    // Only selected-function calls are handled by the per-call
-                    // provenance proof. Any other computed transfer can enter the
-                    // selected extent without a bounded destination set.
-                    return null;
+                    if (!instruction.IsIndirectCall
+                        && pltRoutes.TryGetDisposition(address, out var pltDisposition)
+                        && IsIndirectBranchRegister(instruction, 17))
+                    {
+                        if (!AppendClosedEntryRouteFact(material, ref routeFacts, address, pltDisposition))
+                        {
+                            closedEntryFailureReason = "function-owner-route-fact-budget";
+                            return null;
+                        }
+                    }
+                    else if (!isSelectedInstruction
+                        && !instruction.IsIndirectCall
+                        && IsIndirectBranchRegister(instruction, 16)
+                        && TryResolveWeakGotLoad(
+                            file,
+                            address,
+                            16,
+                            decoder,
+                            weakGotRoutes,
+                            out var weakHookSymbol))
+                    {
+                        if (!AppendClosedEntryRouteFact(material, ref routeFacts, address, $"weak-dynamic-hook:{weakHookSymbol}"))
+                        {
+                            closedEntryFailureReason = "function-owner-route-fact-budget";
+                            return null;
+                        }
+                    }
+                    else
+                    {
+                        // FDE membership identifies the call site's source
+                        // function, not its destination. Unknown computed
+                        // transfers remain closed failures; no image-wide BLR
+                        // target-owner set is collected.
+                        closedEntryFailureReason = $"function-owner-unbounded-computed-transfer:{address:X}:{instruction.Mnemonic}";
+                        return null;
+                    }
                 }
 
                 if (!isSelectedInstruction
@@ -301,6 +404,7 @@ internal static class HostContextClosedEntryInventory
                     && address + sizeof(uint) == selectedFunction.Value
                     && CanFallThrough(instruction))
                 {
+                    closedEntryFailureReason = $"function-owner-fallthrough-entry:{address:X}";
                     return null;
                 }
 
@@ -323,12 +427,26 @@ internal static class HostContextClosedEntryInventory
                             && instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
                             && targetIsInSelectedExtent))
                     {
+                        closedEntryFailureReason = $"function-owner-unmodeled-direct-route:{address:X}";
                         return null;
                     }
 
-                    material.Append("flow=").Append(address.ToString("X", CultureInfo.InvariantCulture)).Append(':')
-                        .Append(instruction.Mnemonic).Append(':')
-                        .Append(target.ToString("X", CultureInfo.InvariantCulture)).Append('\n');
+                    if (IsExecutableAddress(file, target)
+                        && !executableSections.Any(row => ContainsPoint(row.Section.Address, row.Section.Size, target)))
+                    {
+                        closedEntryFailureReason = $"function-owner-direct-route-outside-executable-section:{address:X}:{target:X}";
+                        return null;
+                    }
+
+                    if (!AppendClosedEntryRouteFact(
+                        material,
+                        ref routeFacts,
+                        address,
+                        $"{instruction.Mnemonic}:{target.ToString("X", CultureInfo.InvariantCulture)}"))
+                    {
+                        closedEntryFailureReason = "function-owner-route-fact-budget";
+                        return null;
+                    }
                 }
             }
         }
@@ -338,8 +456,10 @@ internal static class HostContextClosedEntryInventory
                 sectionNames,
                 selectedFunction,
                 decodedInstructions,
-                relocationIndex))
+                relocationIndex,
+                ehFrameFdeRanges))
         {
+            closedEntryFailureReason = "function-owner-link-register-route-inventory";
             return null;
         }
 
@@ -427,7 +547,7 @@ internal static class HostContextClosedEntryInventory
                 sectionNames,
                 relocationIndex,
                 out var goPltRoutes)
-            || !TryCreateGoWeakGotRouteInventory(
+            || !TryCreateWeakGotRouteInventory(
                 file,
                 relocationIndex,
                 out var goWeakGotRoutes)
@@ -485,6 +605,18 @@ internal static class HostContextClosedEntryInventory
         ulong priorAddress = ulong.MaxValue;
         Aarch64Instruction? priorInstruction = null;
         var routeFacts = 0;
+        if (!TryRecordExecutableDataRouteProbe(
+                file,
+                selectedFunction.Value,
+                selectedFunction.Size,
+                MaximumGoExecutableDataRouteProbeBytes,
+                routeMaterial,
+                out failureReason))
+        {
+            failureReason ??= "go-executable-data-route-probe";
+            return true;
+        }
+
         foreach (var sectionRow in executableSections)
         {
             var section = sectionRow.Section;
@@ -940,7 +1072,8 @@ internal static class HostContextClosedEntryInventory
                 sectionNames,
                 selectedFunction,
                 reachableSelectedInstructions,
-                relocationIndex))
+                relocationIndex,
+                requireKnownRootInstructions: false))
         {
             failureReason = "go-selected-closure";
             return true;
@@ -3526,7 +3659,7 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         GoPclntabFunctionTable goTable,
         GoPltRouteInventory goPltRoutes,
-        GoWeakGotRouteInventory goWeakGotRoutes,
+        WeakGotRouteInventory goWeakGotRoutes,
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<ulong> relrRelocationSlots,
         ElfFunctionSymbol selectedFunction,
@@ -3636,15 +3769,37 @@ internal static class HostContextClosedEntryInventory
                 return false;
             }
 
-            if (register == 6 && function.Name == "gogo")
+            if (register == 6
+                && function.Name == "gogo"
+                && startupMainDisposition.Length > 0
+                && TryClassifyGoGogoSavedPcTransfer(
+                    file,
+                    goTable,
+                    function,
+                    relocations,
+                    address,
+                    instruction,
+                    startupMainDisposition,
+                    out disposition,
+                    out guardedTransferRange))
             {
-                disposition = "go-gobuf-call-continuation";
                 return true;
             }
 
-            if (register == 3 && function.Name == "runtime.systemstack")
+            if (register == 3
+                && function.Name == "runtime.systemstack"
+                && TryClassifyGoSystemstackFunctionTransfer(
+                    file,
+                    goTable,
+                    function,
+                    selectedFunction,
+                    decoder,
+                    address,
+                    instruction,
+                    out disposition,
+                    out branchTargets,
+                    out intraFunctionOwnerGuardedRange))
             {
-                disposition = "go-systemstack-function-entry";
                 return true;
             }
 
@@ -3657,9 +3812,18 @@ internal static class HostContextClosedEntryInventory
                 return true;
             }
 
-            if (register == 13 && function.Name == "runtime.cgoSigtramp")
+            if (register == 13
+                && function.Name == "runtime.cgoSigtramp"
+                && TryClassifyGoCgoSigtrampExternalCallback(
+                    file,
+                    function,
+                    selectedFunction,
+                    relocations,
+                    address,
+                    instruction,
+                    out disposition,
+                    out guardedTransferRange))
             {
-                disposition = "go-cgo-callback-function-entry";
                 return true;
             }
         }
@@ -3676,6 +3840,370 @@ internal static class HostContextClosedEntryInventory
         }
 
         return false;
+    }
+
+    private static bool TryClassifyGoGogoSavedPcTransfer(
+        ElfFile file,
+        GoPclntabFunctionTable goTable,
+        GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
+        BoundedRelocationOffsetIndex relocations,
+        ulong branchAddress,
+        Aarch64Instruction instruction,
+        string startupMainDisposition,
+        out string disposition,
+        out (ulong Start, ulong End)? guardedTransferRange)
+    {
+        disposition = string.Empty;
+        guardedTransferRange = null;
+        if (startupMainDisposition.Length == 0
+            || !string.Equals(owner.Name, "gogo", StringComparison.Ordinal)
+            || owner.FunctionSize < 2 * sizeof(uint)
+            || owner.FunctionAddress > ulong.MaxValue - owner.FunctionSize
+            || branchAddress != owner.FunctionAddress + owner.FunctionSize - sizeof(uint)
+            || instruction.Encoding != 0xD61F00C0u
+            || !instruction.Mnemonic.Equals("BR", StringComparison.OrdinalIgnoreCase)
+            || branchAddress < owner.FunctionAddress + sizeof(uint)
+            || relocations.HasAnyInRange(file, branchAddress - sizeof(uint), 2 * sizeof(uint))
+            || !TryReadCodeWord(file, branchAddress - sizeof(uint), out var savedPcLoad)
+            || !TryGetUnsignedPointerLoad(savedPcLoad, out var targetRegister, out var baseRegister, out var offset)
+            || targetRegister != 6
+            || baseRegister != 5
+            || offset != sizeof(ulong)
+            || !TryFindGoFunction(goTable, "runtime.gogo", out var wrapper)
+            || wrapper.FunctionSize != 4 * sizeof(uint)
+            || wrapper.FunctionAddress > ulong.MaxValue - wrapper.FunctionSize
+            || relocations.HasAnyInRange(file, wrapper.FunctionAddress, wrapper.FunctionSize)
+            || !TryReadCodeWord(file, wrapper.FunctionAddress, out var bufferLoad)
+            || !TryGetUnsignedPointerLoad(bufferLoad, out var bufferRegister, out var stackRegister, out var bufferOffset)
+            || bufferRegister != 5
+            || stackRegister != 31
+            || bufferOffset != sizeof(ulong)
+            || !TryReadCodeWord(file, wrapper.FunctionAddress + sizeof(uint), out var gobufGLoad)
+            || !TryGetUnsignedPointerLoad(gobufGLoad, out var gobufGRegister, out var bufferBase, out var gobufGOffset)
+            || gobufGRegister != 6
+            || bufferBase != 5
+            || gobufGOffset != 2 * sizeof(ulong)
+            || !TryReadCodeWord(file, wrapper.FunctionAddress + (2 * sizeof(uint)), out var nonNilGLoad)
+            || !TryGetUnsignedPointerLoad(nonNilGLoad, out var nonNilRegister, out var gobufGBase, out var nonNilOffset)
+            || nonNilRegister != 4
+            || gobufGBase != 6
+            || nonNilOffset != 0
+            || !TryReadCodeWord(file, wrapper.FunctionAddress + (3 * sizeof(uint)), out var wrapperBranchWord))
+        {
+            return false;
+        }
+
+        var decodedWrapperBranch = new AsmStoneAdapter().Decode(
+            wrapperBranchWord,
+            wrapper.FunctionAddress + (3 * sizeof(uint)));
+        if (!decodedWrapperBranch.IsSuccess
+            || decodedWrapperBranch.Instruction is not
+            {
+                ControlFlow: Aarch64ControlFlowKind.DirectBranch,
+                DirectTarget: { } wrapperTarget,
+            }
+            || wrapperTarget != owner.FunctionAddress
+            || !TryHashFileRange(file, wrapper.FunctionAddress, wrapper.FunctionSize, out var wrapperSha256)
+            || !TryHashFileRange(file, branchAddress - sizeof(uint), 2 * sizeof(uint), out var tailSha256))
+        {
+            return false;
+        }
+
+        disposition = $"go-gobuf-saved-pc-startup-main-no-return:{startupMainDisposition}:{wrapper.FunctionAddress.ToString("X", CultureInfo.InvariantCulture)}:{wrapperSha256}:{tailSha256}";
+        guardedTransferRange = (branchAddress - sizeof(uint), branchAddress + sizeof(uint));
+        return true;
+    }
+
+    private static bool TryClassifyGoSystemstackFunctionTransfer(
+        ElfFile file,
+        GoPclntabFunctionTable goTable,
+        GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
+        ElfFunctionSymbol selectedFunction,
+        AsmStoneAdapter decoder,
+        ulong branchAddress,
+        Aarch64Instruction instruction,
+        out string disposition,
+        out IReadOnlyList<ulong> branchTargets,
+        out (ulong OwnerStart, ulong OwnerEnd)? intraFunctionOwnerGuardedRange)
+    {
+        disposition = string.Empty;
+        branchTargets = Array.Empty<ulong>();
+        intraFunctionOwnerGuardedRange = null;
+        if (!string.Equals(owner.Name, "runtime.systemstack", StringComparison.Ordinal)
+            || instruction.ControlFlow != Aarch64ControlFlowKind.IndirectBranch
+            || owner.FunctionSize == 0
+            || owner.FunctionAddress > ulong.MaxValue - owner.FunctionSize
+            || !ContainsPoint(owner.FunctionAddress, owner.FunctionSize, branchAddress))
+        {
+            return false;
+        }
+
+        if (TryResolvePageRelativeAdd(file, branchAddress, 3, out var fixedTarget)
+            && IsExecutableAddress(file, fixedTarget)
+            && goTable.TryResolve(fixedTarget, out var fixedTargetOwner)
+            && fixedTargetOwner is not null
+            && fixedTargetOwner.FunctionAddress == fixedTarget
+            && (!ContainsPoint(selectedFunction.Value, selectedFunction.Size, fixedTarget)
+                || fixedTarget == selectedFunction.Value))
+        {
+            disposition = $"go-systemstack-fixed-function-entry:{fixedTarget.ToString("X", CultureInfo.InvariantCulture)}";
+            branchTargets = [fixedTarget];
+            return true;
+        }
+
+        if (branchAddress < owner.FunctionAddress + sizeof(uint)
+            || !TryFindGoSystemstackFuncvalLoad(file, goTable, owner, decoder, branchAddress, out var funcvalLoadAddress))
+        {
+            return false;
+        }
+
+        disposition = $"go-systemstack-funcval-function-entry:{funcvalLoadAddress.ToString("X", CultureInfo.InvariantCulture)}";
+        intraFunctionOwnerGuardedRange = (
+            checked(owner.FunctionAddress + sizeof(uint)),
+            checked(owner.FunctionAddress + owner.FunctionSize));
+        return true;
+    }
+
+    private static bool TryFindGoSystemstackFuncvalLoad(
+        ElfFile file,
+        GoPclntabFunctionTable goTable,
+        GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
+        AsmStoneAdapter decoder,
+        ulong branchAddress,
+        out ulong funcvalLoadAddress)
+    {
+        funcvalLoadAddress = default;
+        if (owner.FunctionSize > int.MaxValue
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(owner.FunctionAddress),
+                owner.FunctionSize,
+                out var ownerOffset)
+            || ownerOffset.Value > (ulong)file.Bytes.Length
+            || owner.FunctionSize > (ulong)file.Bytes.Length - ownerOffset.Value)
+        {
+            return false;
+        }
+
+        var firstWord = checked((int)((branchAddress - owner.FunctionAddress) / sizeof(uint)));
+        var ownerWordCount = checked((int)(owner.FunctionSize / sizeof(uint)));
+        var words = new uint[ownerWordCount];
+        var decoded = new Aarch64Instruction?[ownerWordCount];
+        for (var index = 0; index < ownerWordCount; index++)
+        {
+            words[index] = BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)ownerOffset.Value + (index * sizeof(uint))), sizeof(uint)));
+            var result = decoder.Decode(words[index], owner.FunctionAddress + ((ulong)index * sizeof(uint)));
+            if (!result.IsSuccess || result.Instruction is null)
+            {
+                return false;
+            }
+
+            decoded[index] = result.Instruction;
+        }
+
+        var funcvalLoadIndex = -1;
+        for (var index = Math.Max(0, firstWord - 4); index < firstWord; index++)
+        {
+            if (TryGetUnsignedPointerLoad(
+                    words[index],
+                    out var targetRegister,
+                    out var baseRegister,
+                    out var byteOffset)
+                && targetRegister == 3
+                && baseRegister == 26
+                && byteOffset == 0)
+            {
+                funcvalLoadIndex = index;
+            }
+        }
+
+        if (funcvalLoadIndex < 0
+            || Enumerable.Range(funcvalLoadIndex + 1, firstWord - funcvalLoadIndex - 1)
+                .Any(index => decoded[index] is { ControlFlow: Aarch64ControlFlowKind.None }
+                    && TryGetGeneralDestinationRegister(words[index], out var destination)
+                    && destination == 3))
+        {
+            return false;
+        }
+
+        var contextCopyIndex = -1;
+        var stackArgumentLoadIndex = -1;
+        for (var index = 0; index < funcvalLoadIndex; index++)
+        {
+            if (decoded[index] is not { } current)
+            {
+                return false;
+            }
+
+            if (TryGetRegisterCopySource(current, 26, out var sourceRegister))
+            {
+                if (sourceRegister != 3 || contextCopyIndex >= 0)
+                {
+                    return false;
+                }
+
+                contextCopyIndex = index;
+                continue;
+            }
+
+            if (TryGetUnsignedPointerLoad(
+                    words[index],
+                    out var argumentRegister,
+                    out var argumentBase,
+                    out _)
+                && argumentRegister == 3
+                && argumentBase == 31
+                && contextCopyIndex < 0)
+            {
+                if (stackArgumentLoadIndex >= 0)
+                {
+                    return false;
+                }
+
+                stackArgumentLoadIndex = index;
+                continue;
+            }
+
+            if (contextCopyIndex < 0 && current.ControlFlow != Aarch64ControlFlowKind.None)
+            {
+                return false;
+            }
+
+            if (contextCopyIndex >= 0
+                && current.ControlFlow == Aarch64ControlFlowKind.None
+                && TryGetGeneralDestinationRegister(words[index], out var destination)
+                && destination == 26)
+            {
+                return false;
+            }
+        }
+
+        if (contextCopyIndex < 0
+            || stackArgumentLoadIndex < 0
+            || stackArgumentLoadIndex >= contextCopyIndex
+            || funcvalLoadIndex <= contextCopyIndex)
+        {
+            return false;
+        }
+
+        for (var index = funcvalLoadIndex + 1; index < firstWord; index++)
+        {
+            if (decoded[index] is { ControlFlow: Aarch64ControlFlowKind.None }
+                && TryGetGeneralDestinationRegister(words[index], out var destination)
+                && destination == 26)
+            {
+                return false;
+            }
+        }
+
+        funcvalLoadAddress = owner.FunctionAddress + ((ulong)funcvalLoadIndex * sizeof(uint));
+        return goTable.TryResolveContaining(owner.FunctionAddress, out var exactOwner)
+            && exactOwner == owner;
+    }
+
+    private static bool TryClassifyGoCgoSigtrampExternalCallback(
+        ElfFile file,
+        GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
+        ElfFunctionSymbol selectedFunction,
+        BoundedRelocationOffsetIndex relocations,
+        ulong branchAddress,
+        Aarch64Instruction instruction,
+        out string disposition,
+        out (ulong Start, ulong End)? guardedTransferRange)
+    {
+        disposition = string.Empty;
+        guardedTransferRange = null;
+        const ulong suffixStartOffset = 6 * sizeof(uint);
+        if (!string.Equals(owner.Name, "runtime.cgoSigtramp", StringComparison.Ordinal)
+            || instruction.Encoding != 0xD61F01A0u
+            || !instruction.Mnemonic.Equals("BR", StringComparison.OrdinalIgnoreCase)
+            || branchAddress < suffixStartOffset
+            || branchAddress > ulong.MaxValue - sizeof(uint)
+            || owner.FunctionSize > ulong.MaxValue - owner.FunctionAddress
+            || !ContainsRange(owner.FunctionAddress, owner.FunctionSize, branchAddress - suffixStartOffset, 7 * sizeof(uint))
+            || !TryReadCodeWord(file, branchAddress - (4 * sizeof(uint)), out var callbackLoad)
+            || !TryGetUnsignedPointerLoad(callbackLoad, out var callbackRegister, out var callbackBase, out var callbackOffset)
+            || callbackRegister != 13
+            || callbackBase != 27
+            || callbackOffset != 0
+            || !TryReadCodeWord(file, branchAddress - (3 * sizeof(uint)), out var restoreLr)
+            || restoreLr != 0xAA0A03FEu
+            || !TryReadCodeWord(file, branchAddress - (2 * sizeof(uint)), out var restoreR27)
+            || restoreR27 != 0xAA0B03FBu
+            || !TryReadCodeWord(file, branchAddress - sizeof(uint), out var restoreG)
+            || restoreG != 0xAA0C03FCu
+            || !TryReadCodeWord(file, branchAddress - suffixStartOffset, out var callbackAdrp)
+            || !TryReadCodeWord(file, branchAddress - (5 * sizeof(uint)), out var callbackAdd)
+            || !TryResolveAarch64AdrpAddTarget(
+                branchAddress - suffixStartOffset,
+                callbackAdrp,
+                callbackAdd,
+                27,
+                out var callbackSlot)
+            || !IsWritableAllocatedDataSlot(file, callbackSlot, sizeof(ulong))
+            || RangesOverlap(callbackSlot, sizeof(ulong), selectedFunction.Value, selectedFunction.Size)
+            || relocations.HasAnyInRange(file, callbackSlot, sizeof(ulong))
+            || !TryHashFileRange(file, branchAddress - suffixStartOffset, 7 * sizeof(uint), out var callbackTailSha256))
+        {
+            return false;
+        }
+
+        disposition = $"go-cgo-callers-external-callback-boundary:{callbackSlot.ToString("X", CultureInfo.InvariantCulture)}:{callbackTailSha256}";
+        guardedTransferRange = (branchAddress - suffixStartOffset, branchAddress + sizeof(uint));
+        return true;
+    }
+
+    private static bool IsWritableAllocatedDataSlot(ElfFile file, ulong address, ulong size)
+    {
+        var owningSections = file.SectionHeaders.Where(section =>
+                section.Type is ElfConstants.ShtProgbits or ElfConstants.ShtNobits
+                && (section.Flags & (ShfAlloc | ElfConstants.ShfWrite)) == (ShfAlloc | ElfConstants.ShfWrite)
+                && ContainsRange(section.Address, section.Size, address, size))
+            .ToArray();
+        return owningSections.Length == 1
+            && (owningSections[0].Type == ElfConstants.ShtNobits
+                || file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out _))
+            && file.ProgramHeaders.Count(segment => segment.Type == ElfConstants.PtLoad
+                && (segment.Flags & ElfConstants.PfW) != 0
+                && ContainsRange(segment.VirtualAddress, segment.MemorySize, address, size)) == 1
+            && !file.ProgramHeaders.Any(segment => segment.Type == ElfConstants.PtLoad
+                && (segment.Flags & ElfConstants.PfX) != 0
+                && ContainsRange(segment.VirtualAddress, segment.MemorySize, address, size));
+    }
+
+    private static bool TryFindGoFunction(
+        GoPclntabFunctionTable goTable,
+        string name,
+        out GoPclntabFunctionTable.GoPclntabFunctionEntry function)
+    {
+        function = default!;
+        var matches = goTable.Functions.Where(candidate => string.Equals(candidate.Name, name, StringComparison.Ordinal)).ToArray();
+        if (matches.Length != 1)
+        {
+            return false;
+        }
+
+        function = matches[0];
+        return true;
+    }
+
+    private static bool TryHashFileRange(ElfFile file, ulong address, ulong size, out string sha256)
+    {
+        sha256 = string.Empty;
+        if (size == 0
+            || size > int.MaxValue
+            || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var offset)
+            || offset.Value > (ulong)file.Bytes.Length
+            || size > (ulong)file.Bytes.Length - offset.Value)
+        {
+            return false;
+        }
+
+        sha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span.Slice(
+                checked((int)offset.Value),
+                checked((int)size))))
+            .ToLowerInvariant();
+        return true;
     }
 
     private static bool TryCreateGoPltRouteInventory(
@@ -3816,12 +4344,12 @@ internal static class HostContextClosedEntryInventory
         return true;
     }
 
-    internal static bool TryCreateGoWeakGotRouteInventory(
+    internal static bool TryCreateWeakGotRouteInventory(
         ElfFile file,
         BoundedRelocationOffsetIndex relocations,
-        out GoWeakGotRouteInventory inventory)
+        out WeakGotRouteInventory inventory)
     {
-        inventory = GoWeakGotRouteInventory.Empty;
+        inventory = WeakGotRouteInventory.Empty;
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(relocations);
         var symbolBySlot = new Dictionary<ulong, string>();
@@ -3852,6 +4380,7 @@ internal static class HostContextClosedEntryInventory
             if (relocation.Addend != 0
                 || relocation.Offset % sizeof(ulong) != 0
                 || !TryGetWritableFileBackedRange(file, relocation.Offset, sizeof(ulong), out _)
+                || !IsLoaderRelroProtectedRange(file, relocation.Offset, sizeof(ulong))
                 || !symbolBySlot.TryAdd(
                     relocation.Offset,
                     $"dynsym:{relocation.SymbolIndex.ToString(CultureInfo.InvariantCulture)}"))
@@ -3871,7 +4400,7 @@ internal static class HostContextClosedEntryInventory
             return false;
         }
 
-        inventory = new GoWeakGotRouteInventory(symbolBySlot);
+        inventory = new WeakGotRouteInventory(symbolBySlot);
         return true;
     }
 
@@ -3939,6 +4468,36 @@ internal static class HostContextClosedEntryInventory
             segment.ContainsVirtualAddress(address, size)
             && segment.ContainsFileOffset(mappedFileOffset, size)
             && (segment.Flags & ElfConstants.PfW) != 0) == 1;
+    }
+
+    internal static bool IsLoaderRelroProtectedRange(ElfFile file, ulong address, ulong size)
+    {
+        // The dynamic loader applies GLOB_DAT before transferring control and
+        // seals PT_GNU_RELRO afterward. A uniquely owned writable relocation
+        // slot without that seal remains mutable and cannot define a closed
+        // external-hook route.
+        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
+            || !TryGetWritableFileBackedRange(file, address, size, out var slotFileOffset))
+        {
+            return false;
+        }
+
+        var overlappingRelro = file.ProgramHeaders
+            .Where(header => header.Type == ElfConstants.PtGnuRelro
+                && RangesOverlap(header.VirtualAddress, header.MemorySize, address, size))
+            .ToArray();
+        if (overlappingRelro.Length != 1)
+        {
+            return false;
+        }
+
+        var relro = overlappingRelro[0];
+        return ContainsRange(relro.VirtualAddress, relro.MemorySize, address, size)
+            && ContainsRange(relro.VirtualAddress, relro.FileSize, address, size)
+            && relro.Offset <= (ulong)file.Bytes.Length
+            && size <= (ulong)file.Bytes.Length - relro.Offset
+            && address - relro.VirtualAddress <= ulong.MaxValue - relro.Offset
+            && relro.Offset + (address - relro.VirtualAddress) == slotFileOffset.Value;
     }
 
     private static bool TryValidateGoProtectedRelocationWriters(
@@ -4041,7 +4600,7 @@ internal static class HostContextClosedEntryInventory
         ulong branchAddress,
         int branchRegister,
         AsmStoneAdapter decoder,
-        GoWeakGotRouteInventory weakGotRoutes,
+        WeakGotRouteInventory weakGotRoutes,
         out string symbolName)
     {
         symbolName = string.Empty;
@@ -4222,6 +4781,38 @@ internal static class HostContextClosedEntryInventory
         page = basePage + (ulong)delta;
         return true;
     }
+
+    private static bool AppendClosedEntryRouteFact(
+        StringBuilder material,
+        ref int routeFacts,
+        ulong address,
+        string disposition)
+    {
+        if (routeFacts >= MaximumClosedEntryRouteFacts)
+        {
+            return false;
+        }
+
+        var addressText = address.ToString("X", CultureInfo.InvariantCulture);
+        var lineLength = "route=".Length + addressText.Length + 1 + disposition.Length + 1;
+        if (lineLength > MaximumClosedEntryRouteMaterialCharacters
+            || material.Length > MaximumClosedEntryRouteMaterialCharacters - lineLength)
+        {
+            return false;
+        }
+
+        routeFacts++;
+        material.Append("route=").Append(addressText).Append(':').Append(disposition).Append('\n');
+        return true;
+    }
+
+    private static bool IsIndirectBranchRegister(Aarch64Instruction instruction, int register) =>
+        instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.Register
+                && operand.Register is { Class: Aarch64RegisterClass.General })
+            .Select(operand => (int)operand.Register!.Value.Index)
+            .DefaultIfEmpty(-1)
+            .First() == register;
 
     private static bool AppendGoRouteFact(
         StringBuilder material,
@@ -4418,6 +5009,164 @@ internal static class HostContextClosedEntryInventory
             && ContainsRange(header.VirtualAddress, header.FileSize, section.Address, section.Size)
             && ContainsRange(header.Offset, header.FileSize, section.Offset, section.Size)
             && section.Address - header.VirtualAddress == section.Offset - header.Offset);
+
+    private static bool TryRecordExecutableDataRouteProbe(
+        ElfFile file,
+        ulong selectedStart,
+        ulong selectedSize,
+        ulong maximumBytes,
+        StringBuilder material,
+        out string? failureReason)
+    {
+        // Some allocated data or metadata shares an executable PT_LOAD. Probe
+        // only its raw words for direct branches into the selected extent; this
+        // bounded ingress check never decodes a data section as a function or
+        // creates a computed-target owner set.
+        failureReason = null;
+        if (selectedSize == 0 || selectedSize > ulong.MaxValue - selectedStart)
+        {
+            failureReason = "function-owner-executable-data-route-range";
+            return false;
+        }
+
+        var selectedEnd = selectedStart + selectedSize;
+        var probedBytes = 0UL;
+        for (var index = 0; index < file.SectionHeaders.Count; index++)
+        {
+            var section = file.SectionHeaders[index];
+            if ((section.Flags & ShfAlloc) == 0
+                || (section.Flags & ShfExecInstr) != 0
+                || section.Size == 0)
+            {
+                continue;
+            }
+
+            var executableLoadOverlaps = file.ProgramHeaders.Any(header =>
+                header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfX) != 0
+                && RangesOverlap(header.VirtualAddress, header.MemorySize, section.Address, section.Size));
+            if (!executableLoadOverlaps)
+            {
+                continue;
+            }
+
+            var exactExecutableLoadMatches = file.ProgramHeaders.Count(header =>
+                header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfX) != 0
+                && ContainsRange(header.VirtualAddress, header.FileSize, section.Address, section.Size)
+                && ContainsRange(header.Offset, header.FileSize, section.Offset, section.Size)
+                && section.Address >= header.VirtualAddress
+                && section.Offset >= header.Offset
+                && section.Address - header.VirtualAddress == section.Offset - header.Offset);
+            if (section.Type == ElfConstants.ShtNobits
+                || section.Address > ulong.MaxValue - section.Size
+                || exactExecutableLoadMatches != 1
+                || !file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(section.Address),
+                    section.Size,
+                    out var mappedOffset)
+                || mappedOffset.Value != section.Offset
+                || section.Offset > (ulong)file.Bytes.Length
+                || section.Size > (ulong)file.Bytes.Length - section.Offset)
+            {
+                failureReason = $"function-owner-executable-data-section:{index}";
+                return false;
+            }
+
+            if (section.Size > maximumBytes - probedBytes)
+            {
+                failureReason = "function-owner-executable-data-route-probe-budget";
+                return false;
+            }
+
+            probedBytes += section.Size;
+            var sectionLine = $"executable-data-route-probe={index.ToString(CultureInfo.InvariantCulture)}:{section.Address.ToString("X", CultureInfo.InvariantCulture)}:{section.Offset.ToString("X", CultureInfo.InvariantCulture)}:{section.Size.ToString("X", CultureInfo.InvariantCulture)}\n";
+            if (sectionLine.Length > MaximumClosedEntryRouteMaterialCharacters
+                || material.Length > MaximumClosedEntryRouteMaterialCharacters - sectionLine.Length)
+            {
+                failureReason = "function-owner-executable-data-route-material-budget";
+                return false;
+            }
+
+            material.Append(sectionLine);
+            var firstAddress = section.Address + ((sizeof(uint) - (section.Address % sizeof(uint))) % sizeof(uint));
+            var sectionEnd = section.Address + section.Size;
+            for (var address = firstAddress;
+                address <= sectionEnd && sectionEnd - address >= sizeof(uint);
+                address += sizeof(uint))
+            {
+                var fileOffset = checked(section.Offset + (address - section.Address));
+                var word = BinaryPrimitives.ReadUInt32LittleEndian(
+                    file.Bytes.Span.Slice(checked((int)fileOffset), sizeof(uint)));
+                if (!TryGetDirectBranchTarget(word, address, out var target)
+                    || target < selectedStart
+                    || target >= selectedEnd)
+                {
+                    continue;
+                }
+
+                failureReason = $"function-owner-unmodeled-executable-data-transfer:{address:X}:{target:X}";
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool TryGetDirectBranchTarget(uint word, ulong address, out ulong target)
+    {
+        target = default;
+        if ((word & 0x7C000000u) == 0x14000000u)
+        {
+            return TryApplySignedBranchOffset(address, SignExtend((long)(word & 0x03FFFFFFu), 26) << 2, out target);
+        }
+
+        if ((word & 0xFF000010u) == 0x54000000u
+            || (word & 0x7E000000u) == 0x34000000u)
+        {
+            var immediate = (long)((word >> 5) & 0x7FFFFu);
+            return TryApplySignedBranchOffset(address, SignExtend(immediate, 19) << 2, out target);
+        }
+
+        if ((word & 0x7E000000u) == 0x36000000u)
+        {
+            var immediate = (long)((word >> 5) & 0x3FFFu);
+            return TryApplySignedBranchOffset(address, SignExtend(immediate, 14) << 2, out target);
+        }
+
+        return false;
+    }
+
+    private static long SignExtend(long value, int width)
+    {
+        var signBit = 1L << (width - 1);
+        return (value ^ signBit) - signBit;
+    }
+
+    private static bool TryApplySignedBranchOffset(ulong address, long offset, out ulong target)
+    {
+        if (offset >= 0)
+        {
+            var unsignedOffset = checked((ulong)offset);
+            if (address <= ulong.MaxValue - unsignedOffset)
+            {
+                target = address + unsignedOffset;
+                return true;
+            }
+        }
+        else
+        {
+            var unsignedOffset = checked((ulong)-offset);
+            if (address >= unsignedOffset)
+            {
+                target = address - unsignedOffset;
+                return true;
+            }
+        }
+
+        target = default;
+        return false;
+    }
 
     private static bool TryGetExecutableLoadSegments(
         ElfFile file,
@@ -5766,9 +6515,9 @@ internal static class HostContextClosedEntryInventory
             branchDispositions.TryGetValue(address, out disposition!);
     }
 
-    internal sealed class GoWeakGotRouteInventory(IReadOnlyDictionary<ulong, string> symbolBySlot)
+    internal sealed class WeakGotRouteInventory(IReadOnlyDictionary<ulong, string> symbolBySlot)
     {
-        internal static GoWeakGotRouteInventory Empty { get; } = new(new Dictionary<ulong, string>());
+        internal static WeakGotRouteInventory Empty { get; } = new(new Dictionary<ulong, string>());
 
         internal bool TryGetSymbol(ulong slotAddress, out string symbolName) =>
             symbolBySlot.TryGetValue(slotAddress, out symbolName!);

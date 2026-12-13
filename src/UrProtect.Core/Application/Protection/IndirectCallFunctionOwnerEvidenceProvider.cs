@@ -22,6 +22,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
     private bool goTableParseAttempted;
     private ElfFile? closedEntryFile;
     private readonly Dictionary<(ulong Start, ulong Size), Aarch64IndirectCallClosedEntryEvidence?> closedEntryEvidence = new();
+    private readonly Dictionary<(ulong Start, ulong Size), Aarch64IndirectCallClosedEntryFailureEvidence?> closedEntryFailures = new();
     private readonly HashSet<(ulong Start, ulong Size)> closedEntryAttempts = new();
 
     public IndirectCallFunctionOwnerEvidenceProvider(
@@ -170,26 +171,43 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
             return false;
         }
 
-        if (!TryGetRelocationIndex(file, out var indexedRelocations))
-        {
-            return false;
-        }
-
         if (!ReferenceEquals(closedEntryFile, file))
         {
             closedEntryFile = file;
             closedEntryEvidence.Clear();
+            closedEntryFailures.Clear();
             closedEntryAttempts.Clear();
         }
 
         var key = (functionStart, selectedFunction.Size);
+        if (!TryGetRelocationIndex(file, out var indexedRelocations))
+        {
+            closedEntryEvidence[key] = null;
+            closedEntryFailures[key] = CreateClosedEntryFailure(
+                file,
+                functionStart,
+                functionEnd,
+                "function-owner-relocation-index-unavailable");
+            closedEntryAttempts.Add(key);
+            return false;
+        }
+
         if (closedEntryAttempts.Add(key))
         {
-            closedEntryEvidence[key] = HostContextClosedEntryInventory.TryCreateForFunctionOwner(
+            var generatedEvidence = HostContextClosedEntryInventory.TryCreateForFunctionOwner(
                 file,
                 selectedFunction,
                 indexedRelocations,
-                out _);
+                out _,
+                out var failureReason);
+            closedEntryEvidence[key] = generatedEvidence;
+            closedEntryFailures[key] = generatedEvidence is null
+                ? CreateClosedEntryFailure(
+                    file,
+                    functionStart,
+                    functionEnd,
+                    failureReason ?? "function-owner-inventory-unavailable")
+                : null;
         }
 
         evidence = closedEntryEvidence.GetValueOrDefault(key);
@@ -202,6 +220,59 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
                 StringComparison.OrdinalIgnoreCase)
             && !string.IsNullOrWhiteSpace(evidence.EntryInventoryIdentity);
     }
+
+    public bool TryGetClosedEntryFailure(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        out Aarch64IndirectCallClosedEntryFailureEvidence? evidence)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        evidence = null;
+        if (selectedFunction.Value != functionStart
+            || selectedFunction.Size == 0
+            || selectedFunction.Size > ulong.MaxValue - selectedFunction.Value
+            || selectedFunction.Value + selectedFunction.Size != functionEnd
+            || file.FunctionSymbols.Count(candidate => candidate == selectedFunction) != 1)
+        {
+            return false;
+        }
+
+        _ = TryProveClosedFunctionEntry(
+            file,
+            selectedFunction,
+            functionStart,
+            functionEnd,
+            out _);
+        if (!ReferenceEquals(closedEntryFile, file)
+            || !closedEntryFailures.TryGetValue((functionStart, selectedFunction.Size), out var failure)
+            || failure is null
+            || failure.FunctionStart != functionStart
+            || failure.FunctionEnd != functionEnd
+            || !string.Equals(
+                failure.SourceSha256,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)),
+                StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(failure.Disposition))
+        {
+            return false;
+        }
+
+        evidence = failure;
+        return true;
+    }
+
+    private static Aarch64IndirectCallClosedEntryFailureEvidence CreateClosedEntryFailure(
+        ElfFile file,
+        ulong functionStart,
+        ulong functionEnd,
+        string disposition) =>
+        new(
+            functionStart,
+            functionEnd,
+            Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)),
+            disposition);
 
     private bool TryGetRelocationIndex(
         ElfFile file,

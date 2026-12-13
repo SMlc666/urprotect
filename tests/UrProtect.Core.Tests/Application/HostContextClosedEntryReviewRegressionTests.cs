@@ -1667,9 +1667,14 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         }
     }
 
-    [Fact]
+    [Theory]
+    [InlineData("b")]
+    [InlineData("bl")]
+    [InlineData("b-cond")]
+    [InlineData("cbz")]
+    [InlineData("tbz")]
     [Trait("Category", "Protect")]
-    public void LiveBranchInNonExecutableFlagSectionInsideExecutableLoadInvalidatesInventory()
+    public void LiveDirectTransferInNonExecutableFlagSectionInsideExecutableLoadInvalidatesInventory(string branchKind)
     {
         var (source, file, selected, _) = ReadStaticFixture();
         var hiddenSection = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
@@ -1678,12 +1683,25 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
         var hiddenOffset = executableLoad.Offset + executableLoad.FileSize;
         var hiddenAddress = executableLoad.VirtualAddress + executableLoad.FileSize;
-        var hiddenBranch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
-            Aarch64InstructionEncodingFamily.Branch26,
-            hiddenAddress,
-            selected.Value));
-        Assert.True(hiddenBranch.IsSuccess, hiddenBranch.Diagnostic);
-        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)hiddenOffset)), hiddenBranch.Encoding);
+        var hiddenEncoding = branchKind switch
+        {
+            "b" => EncodeDirectBranch(
+                Aarch64InstructionEncodingFamily.Branch26,
+                hiddenAddress,
+                selected.Value),
+            "bl" => EncodeDirectBranch(
+                Aarch64InstructionEncodingFamily.Call26,
+                hiddenAddress,
+                selected.Value),
+            "b-cond" => EncodeDirectBranch(
+                Aarch64InstructionEncodingFamily.ConditionalBranch19,
+                hiddenAddress,
+                selected.Value),
+            "cbz" => EncodeCompareBranch(hiddenAddress, selected.Value),
+            "tbz" => EncodeTestBranch(hiddenAddress, selected.Value),
+            _ => throw new InvalidOperationException($"Unknown direct branch kind '{branchKind}'."),
+        };
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(checked((int)hiddenOffset)), hiddenEncoding);
 
         var sectionHeader = checked((int)(file.Header.SectionHeaderOffset
             + ((ulong)hiddenSection.index * file.Header.SectionHeaderEntrySize)));
@@ -1709,11 +1727,38 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             && (header.Flags & ElfConstants.PfX) != 0
             && header.VirtualAddress <= hiddenAddress
             && hiddenAddress - header.VirtualAddress <= header.FileSize - sizeof(uint));
-        var decodedBranch = new AsmStoneAdapter().Decode(hiddenBranch.Encoding, hiddenAddress);
+        var decodedBranch = new AsmStoneAdapter().Decode(hiddenEncoding, hiddenAddress);
         Assert.True(decodedBranch.IsSuccess);
         Assert.Equal(selected.Value, decodedBranch.Instruction!.DirectTarget);
 
         AssertInventoryRejects(source, selected);
+    }
+
+    private static uint EncodeDirectBranch(
+        Aarch64InstructionEncodingFamily family,
+        ulong address,
+        ulong target)
+    {
+        var branch = new Aarch64InstructionEncoder().TryCreate(
+            new Aarch64InstructionBuildRequest(family, address, target));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        return branch.Encoding;
+    }
+
+    private static uint EncodeCompareBranch(ulong address, ulong target)
+    {
+        var delta = checked((long)target - (long)address);
+        Assert.Equal(0, delta % sizeof(uint));
+        var immediate = unchecked((uint)(delta >> 2)) & 0x7FFFFu;
+        return 0x34000000u | (immediate << 5);
+    }
+
+    private static uint EncodeTestBranch(ulong address, ulong target)
+    {
+        var delta = checked((long)target - (long)address);
+        Assert.Equal(0, delta % sizeof(uint));
+        var immediate = unchecked((uint)(delta >> 2)) & 0x3FFFu;
+        return 0x36000000u | (immediate << 5);
     }
 
     private static (byte[] Source, ElfFile File, ElfFunctionSymbol Selected, ElfFunctionSymbol Observer)

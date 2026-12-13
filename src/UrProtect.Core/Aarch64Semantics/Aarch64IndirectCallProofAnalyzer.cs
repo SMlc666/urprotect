@@ -103,6 +103,15 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 functionOwnerEvidenceProvider))
         {
             const string closedEntryFailure = "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.";
+            var sourceBoundFailure = TryGetSourceBoundClosedEntryFailure(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                functionOwnerEvidenceProvider);
+            var closedEntryFailureMessage = sourceBoundFailure is null
+                ? closedEntryFailure
+                : $"BLR target provenance requires a source-digest-bound closed-entry inventory. Producer disposition for source SHA-256 {sourceBoundFailure.SourceSha256}: {sourceBoundFailure.Disposition}.";
             var failureDiagnostics = new Dictionary<ulong, Diagnostic>();
             foreach (var pair in callIndices)
             {
@@ -117,7 +126,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 }
                 else
                 {
-                    failures[pair.instruction.Address] = closedEntryFailure;
+                    failures[pair.instruction.Address] = closedEntryFailureMessage;
                 }
             }
 
@@ -291,6 +300,34 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span));
         return string.Equals(sourceSha256, evidence.SourceSha256, StringComparison.Ordinal);
+    }
+
+    private static Aarch64IndirectCallClosedEntryFailureEvidence? TryGetSourceBoundClosedEntryFailure(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        if (functionOwnerEvidenceProvider is null
+            || !functionOwnerEvidenceProvider.TryGetClosedEntryFailure(
+                file,
+                selectedFunction,
+                functionStart,
+                functionEnd,
+                out var failure)
+            || failure is null
+            || failure.FunctionStart != functionStart
+            || failure.FunctionEnd != functionEnd
+            || string.IsNullOrWhiteSpace(failure.Disposition))
+        {
+            return null;
+        }
+
+        var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span));
+        return string.Equals(sourceSha256, failure.SourceSha256, StringComparison.OrdinalIgnoreCase)
+            ? failure
+            : null;
     }
 
     internal static IReadOnlyList<FlowEdge>[] BuildSuccessors(

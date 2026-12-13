@@ -13,7 +13,7 @@ namespace UrProtect.Core.Application.Protection;
 /// </summary>
 internal static class HostContextLinkRegisterRouteInventory
 {
-    internal const int MaximumInstructions = 65_536;
+    internal const int MaximumInstructions = 1_048_576;
     private const int MaximumStackSlots = 4_096;
     private const long MaximumStackSlotWork = 1_048_576;
 
@@ -22,7 +22,9 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<string> sectionNames,
         ElfFunctionSymbol selectedFunction,
         IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
-        BoundedRelocationOffsetIndex relocations)
+        BoundedRelocationOffsetIndex relocations,
+        IReadOnlyList<(ulong Start, ulong End)>? functionEntryRanges = null,
+        bool requireKnownRootInstructions = true)
     {
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
         {
@@ -34,6 +36,7 @@ internal static class HostContextLinkRegisterRouteInventory
             .ToDictionary(row => row.Address, row => row.index);
         var successors = new List<RouteEdge>[instructions.Count];
         var externalExits = new bool[instructions.Count];
+        var hasUnmappedExecutableTarget = false;
         for (var index = 0; index < instructions.Count; index++)
         {
             var row = instructions[index];
@@ -85,20 +88,40 @@ internal static class HostContextLinkRegisterRouteInventory
                     and not Aarch64ControlFlowKind.DirectBranch)
                 {
                     externalExits[index] = true;
+                    if (nextAddress < ulong.MaxValue && IsExecutableLoadAddress(file, nextAddress))
+                    {
+                        hasUnmappedExecutableTarget = true;
+                    }
                 }
             }
 
             void AddDirectTarget(ulong? target, bool isCallTarget)
             {
-                if (target is { } address && indexByAddress.TryGetValue(address, out var targetIndex))
+                if (target is { } address)
                 {
-                    edges.Add(new RouteEdge(targetIndex, isCallTarget));
+                    if (indexByAddress.TryGetValue(address, out var targetIndex))
+                    {
+                        edges.Add(new RouteEdge(targetIndex, isCallTarget));
+                    }
+                    else
+                    {
+                        externalExits[index] = !isCallTarget;
+                        if (IsExecutableLoadAddress(file, address))
+                        {
+                            hasUnmappedExecutableTarget = true;
+                        }
+                    }
                 }
                 else
                 {
                     externalExits[index] = !isCallTarget;
                 }
             }
+        }
+
+        if (hasUnmappedExecutableTarget)
+        {
+            return false;
         }
 
         var incoming = new RouteState?[instructions.Count];
@@ -110,6 +133,8 @@ internal static class HostContextLinkRegisterRouteInventory
             instructions,
             indexByAddress,
             relocations,
+            functionEntryRanges,
+            requireKnownRootInstructions,
             out var entryRootsValid);
         if (!entryRootsValid)
         {
@@ -125,9 +150,11 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        // No code may be silently omitted from the source-only entry inventory:
-        // every executable word must be reached from an ELF function/lifecycle
-        // entry or from a decoded direct-control-flow edge.
+        // No instruction in this bounded input slice may be silently omitted:
+        // every supplied word must be reached from a modeled entry root or a
+        // decoded direct-control-flow edge. The caller defines the slice (the
+        // generic producer supplies bounded executable sections; the Go path
+        // supplies its selected-function closure).
         if (pending.Count == 0)
         {
             return false;
@@ -1410,6 +1437,8 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
         Dictionary<ulong, int> indexByAddress,
         BoundedRelocationOffsetIndex relocations,
+        IReadOnlyList<(ulong Start, ulong End)>? functionEntryRanges,
+        bool requireKnownRootInstructions,
         out bool valid)
     {
         var roots = new HashSet<int>();
@@ -1417,9 +1446,17 @@ internal static class HostContextLinkRegisterRouteInventory
         var rootsValid = true;
         foreach (var function in file.FunctionSymbols)
         {
-            if (indexByAddress.TryGetValue(function.Value, out var index))
+            if (function.SectionIndex != 0)
             {
-                roots.Add(index);
+                AddRoot(function.Value);
+            }
+        }
+
+        if (functionEntryRanges is not null)
+        {
+            foreach (var range in functionEntryRanges)
+            {
+                AddRoot(range.Start);
             }
         }
 
@@ -1465,7 +1502,9 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        foreach (var symbol in file.DynamicSymbols.Where(symbol => (symbol.Info & 0x0Fu) == ElfConstants.SttGnuIfunc))
+        foreach (var symbol in file.DynamicSymbols.Where(symbol =>
+                     (symbol.Info & 0x0Fu) == ElfConstants.SttGnuIfunc
+                     && symbol.SectionIndex != 0))
         {
             AddRoot(symbol.Value);
         }
@@ -1483,6 +1522,10 @@ internal static class HostContextLinkRegisterRouteInventory
             if (indexByAddress.TryGetValue(address, out var index))
             {
                 roots.Add(index);
+            }
+            else if (requireKnownRootInstructions && IsExecutableLoadAddress(file, address))
+            {
+                rootsValid = false;
             }
         }
 
@@ -1532,6 +1575,12 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
     }
+
+    private static bool IsExecutableLoadAddress(ElfFile file, ulong address) =>
+        file.ProgramHeaders.Any(header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfX) != 0
+            && address >= header.VirtualAddress
+            && address - header.VirtualAddress < header.MemorySize);
 
     internal static bool TryReadLifecycleArrayPointer(
         ElfFile file,
