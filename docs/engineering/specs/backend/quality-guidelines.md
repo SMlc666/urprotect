@@ -256,9 +256,11 @@ tests plus the relevant malformed-input path:
   section must be allocated, file-backed by
   exactly one validated executable load, aligned, non-overlapping, and within
   its path's byte budget; every word in those sections must decode. The
-  section name table is required. ELF entry, defined function, lifecycle, and
-  FDE roots plus direct targets and fallthroughs into executable memory must
-  resolve to a decoded executable section. A data-only executable load,
+  section name table is required. `e_entry` is a root for inputs classified as
+  executable; a `SharedObject`'s header entry is not a loader transfer root.
+  Defined function, lifecycle, and FDE roots plus direct targets and
+  fallthroughs into executable memory must resolve to a decoded executable
+  section. A data-only executable load,
   omitted memory tail, overlapping executable extent, uncovered root/target,
   undecodable word, or fallthrough into an unscanned executable gap fails
   closed. Allocated non-`SHF_EXEC` sections sharing a `PF_X` load are bounded
@@ -319,8 +321,9 @@ tests plus the relevant malformed-input path:
   destination registers, pair and atomic write footprints, and Go/unknown-ABI
   call clobbers. Saved X30 state is restored only from an exact full-width
   slot; uncertain footprints or decoder outputs invalidate affected facts.
-- The inventory includes ELF entry, function-symbol entries, and loader
-  `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots. Lifecycle arrays must
+- The inventory includes `e_entry` for executable ELF kinds, defined function
+  entries, and loader `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots.
+  A shared object's `e_entry` is not a dynamic-loader entry route. Lifecycle arrays must
   be bounded, file-backed, loader-stable (writable arrays require exact
   `PT_GNU_RELRO` coverage), and their RELATIVE targets are resolved; a lifecycle
   target into the selected extent rejects the proof. Until resolver return
@@ -366,10 +369,19 @@ tests plus the relevant malformed-input path:
   open.
 - Hosted Slice 10 evidence is run
   [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165),
-  green at code/evidence head `e70956d5e1476ecd9e348bde75f88f27058d3246`.
+  the last green observation at code/evidence head `e70956d5e1476ecd9e348bde75f88f27058d3246`.
   Its artifact verifies 18 existing positives and no new positives. It predates
   review-fix checkpoints `1270131` and `eb16965` and does not verify that code
-  or a later docs update. The follow-up has focused local test evidence only;
+  or a later docs update. Later run
+  [#49157854152](https://github.com/SMlc666/urprotect/actions/runs/49157854152)
+  at `4bdf019` failed managed tests 38/1,387. The failures were reproducible
+  producer/test-fixture expectations around shared-object `e_entry`, synthetic
+  executable metadata, and tests that expected generic fixture evidence to
+  override the exact HostContext inventory. The local fix preserves the
+  fail-closed gates; its direct focused invocation passed 90/90 cases. The
+  local VSTest host failed to connect within 90 seconds, so no local VSTest
+  suite pass is claimed. There is no hosted green result for the review-fix
+  head. The follow-up has focused local test evidence only;
   sanitized local evidence did not retain the six raw row inputs for a new
   replay.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution

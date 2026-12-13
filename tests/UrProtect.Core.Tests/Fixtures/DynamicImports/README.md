@@ -11,6 +11,14 @@ validation rather than just a listed-producer check.
 It has no GNU symbol-version table or version-need records, so versioned import
 acceptance is not inferred from this fixture.
 
+The checked-in DSO has ELF `e_entry == 0`. Closed-entry inventory treats
+`e_entry` as a control-flow root for executable ELF kinds; the dynamic loader
+does not enter a shared object through that header field. Its defined function
+symbols, lifecycle arrays, relocation resolvers, direct routes, and computed
+transfers remain independently inventoried. This fixture exercises the
+`urp_entry` symbol route and its source-bound `GLOB_DAT` owner, not a process
+entry point.
+
 Rebuild on AArch64 with:
 
 ```sh

@@ -1693,7 +1693,7 @@ fail-closed dispositions after review-fix checkpoints `1270131` and `eb16965`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
-| ELF `e_entry`; every dynamic/static function symbol and alias | Bounded header/symbol roots. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
+| ELF `e_entry`; every dynamic/static function symbol and alias | `e_entry` is a root for executable ELF kinds; a `SharedObject`'s header entry is not a dynamic-loader transfer. Defined function and lifecycle roots remain bounded. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
 | Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as runtime memory-permission authority. Every executable load must be file-backed without a memory tail, aligned, non-overlapping, and contain a mapped allocated executable section; isolated data-only loads fail closed. Require every executable section to map exactly once to a load, every word to decode, and `e_entry`, defined-function/lifecycle/FDE roots, direct targets, and fallthroughs into executable memory to resolve to a decoded section. Allocated non-`SHF_EXEC` sections sharing `PF_X` loads are bounded-probed for control-transfer/exception encodings. Raw aligned data-pointer checks include non-code regions and gaps in `PF_X` loads; non-allocated metadata is skipped because it is not runtime mapped. These bounded scans do not treat data as functions or create a general BLR-owner set. |
 | Direct `B`, conditional `B`, `BL`, compare/test branches, and direct tail transfers | Enumerate source targets across bounded executable loads. A source-derived edge into a selected interior rejects; an edge to the exact function start is a modeled entry root with its LR/call disposition retained. Selected-local edges remain in the selected CFG. |
 | Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. |
@@ -1869,3 +1869,50 @@ reasons; all nearest route/memory-effect negatives reject; all six locked CLI
 replays are repeated or otherwise verified against the final code and match
 their documented dispositions; hosted CI validates the review-follow-up head;
 and user-facing docs match the evidence. `child.general-ownership` remains open.
+
+**Later hosted managed-test failure and local root fix.** Run
+[#49157854152](https://github.com/SMlc666/urprotect/actions/runs/49157854152)
+at head `4bdf01971eff68bc0058c818e50e803e0772695b` failed 38/1,387 managed
+tests. The log contains assertion failures at producer creation, not FIFO
+timeouts or queue symptoms. The common planning guard was the exact
+HostContext closed-entry inventory; generic fixture evidence was correctly
+refused as a fallback. Two fixture assumptions made otherwise valid positive
+cases unavailable:
+
+1. The dynamic-import DSO has `e_entry == 0`, which lies in a `PF_X` load that
+   starts at file offset zero, but a shared object's `e_entry` is not a loader
+   entry route. `GetEntryRoots` now seeds it only for executable ELF kinds;
+   defined functions, lifecycle arrays, relocation resolvers, direct edges,
+   computed-transfer checks, and X30 memory effects are unchanged. An ET_EXEC
+   with zero `e_entry` still rejects when address zero has no decoded
+   instruction.
+2. The static-pointer positive test variant had `.gnu.hash` metadata and
+   `.text` in one `PF_X` load; the byte at `0x178` decodes as a branch and the
+   production executable-data probe correctly rejected it. The test-only
+   variant now puts the metadata prefix in an R-only load and `.text` in a
+   separate executable load. It extends the fixture program-header table so
+   `PT_GNU_STACK` and `PT_GNU_RELRO` stay present. The memory-only callback
+   negative now removes the code load's file-backed range as well, keeping its
+   unmapped-target assertion meaningful.
+
+The two generic rehydration tests were also aligned to the review-fixed
+contract: planning rejects an unavailable exact HostContext inventory before
+artifact creation, while the publication validator is separately exercised
+with a retained callback claim and a source whose inventory cannot be
+rederived. The dynamic-import workflow now tests default rehydration success
+for the valid production inventory and still rejects a checksum-refreshed
+artifact after its dynamic owner claim is removed. A same-name undefined
+import is rejected earlier by the exact loader-mutation inventory with
+`function-owner-data-pointer-or-loader-mutation`; the dedicated source-owner
+revalidation test still checks its `same-name` diagnostic.
+
+The Release test-project build completed with zero warnings/errors. A direct
+invocation of 90 relevant xUnit test methods/theory cases passed across dynamic
+imports, static function pointers, fixture inventories, HostContext, and
+generic rehydration. The normal focused `dotnet test` attempt aborted before
+test execution because VSTest did not connect to testhost within 90 seconds;
+this is a local runner limitation, not the hosted failure cause. The run
+#49129630165 result at `e70956d` remains the last hosted green baseline with
+18 existing positives and no new positives. There is no hosted result for the
+local root fix, no fresh locked-row replay claim, and no support-promotion
+change; `child.general-ownership` remains open.

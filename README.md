@@ -977,7 +977,7 @@ failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
 passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
 gate checked 100 projects and all layers.
 
-The latest hosted observation recorded here is run
+The last green hosted observation recorded here is run
 [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165):
 PR #63 `pull_request`, branch `feat/closed-entry-inventory`, full head
 `e70956d5e1476ecd9e348bde75f88f27058d3246`, conclusion `success`; all required
@@ -992,6 +992,19 @@ at `3d58203fab9b3b14e0516f52d83e674e2150aa8a` remains historical; it reported
 [#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557)
 remains historical: it recorded 1248/1249 managed tests and the architecture
 boundary failure, both corrected by the commits included in `3d58203`.
+
+The later review-follow-up run
+[#49157854152](https://github.com/SMlc666/urprotect/actions/runs/49157854152)
+at head `4bdf01971eff68bc0058c818e50e803e0772695b` failed managed tests
+38/1,387. Its assertion traces show inventory rejection during fixture
+creation, not a FIFO timeout. The local correction distinguishes shared-object
+`e_entry` from executable roots, gives the synthetic static-pointer fixture a
+read-only metadata load and separate code load, and aligns review regressions
+with the exact HostContext planning/publication checks. Release build passed;
+90 direct focused test-method invocations passed. Local VSTest could not
+connect to testhost within 90 seconds, and the local fix has no hosted result.
+The run #49129630165 artifact still verifies the prior 18 positives with no
+new positives; it does not verify this fix.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified
