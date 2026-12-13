@@ -23,20 +23,32 @@ internal static class HostContextLinkRegisterRouteInventory
         ElfFunctionSymbol selectedFunction,
         IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
         BoundedRelocationOffsetIndex relocations,
+        out string? failureReason,
         IReadOnlyList<(ulong Start, ulong End)>? functionEntryRanges = null,
-        bool requireKnownRootInstructions = true)
+        bool requireKnownRootInstructions = true,
+        IReadOnlyList<(ulong Start, ulong End)>? noInteriorEntryRanges = null,
+        IReadOnlyList<(ulong SourceAddress, ulong TargetAddress)>? validatedIndirectBranchTargets = null,
+        IReadOnlyList<(ulong Start, ulong End)>? recognizedTerminalRanges = null)
     {
+        failureReason = null;
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
         {
+            failureReason = "instruction-budget";
             return false;
         }
 
         var indexByAddress = instructions
             .Select((row, index) => (row.Address, index))
             .ToDictionary(row => row.Address, row => row.index);
+        var knownIndirectTargets = (validatedIndirectBranchTargets ?? Array.Empty<(ulong SourceAddress, ulong TargetAddress)>())
+            .GroupBy(edge => edge.SourceAddress)
+            .ToDictionary(group => group.Key, group => group.Select(edge => edge.TargetAddress).Distinct().ToArray());
         var successors = new List<RouteEdge>[instructions.Count];
         var externalExits = new bool[instructions.Count];
         var hasUnmappedExecutableTarget = false;
+        ulong? firstUnmappedExecutableTarget = null;
+        var hasForbiddenInteriorTarget = false;
+        ulong? firstForbiddenInteriorTarget = null;
         for (var index = 0; index < instructions.Count; index++)
         {
             var row = instructions[index];
@@ -69,7 +81,19 @@ internal static class HostContextLinkRegisterRouteInventory
                     AddFallthrough();
                     break;
                 case Aarch64ControlFlowKind.IndirectBranch:
-                    externalExits[index] = true;
+                    if (knownIndirectTargets.TryGetValue(row.Address, out var indirectTargets)
+                        && indirectTargets.Length > 0)
+                    {
+                        foreach (var target in indirectTargets)
+                        {
+                            AddDirectTarget(target, isCallTarget: false);
+                        }
+                    }
+                    else
+                    {
+                        externalExits[index] = true;
+                    }
+
                     break;
                 default:
                     AddFallthrough();
@@ -87,10 +111,20 @@ internal static class HostContextLinkRegisterRouteInventory
                 else if (instruction.ControlFlow is not Aarch64ControlFlowKind.Return
                     and not Aarch64ControlFlowKind.DirectBranch)
                 {
+                    if (recognizedTerminalRanges is not null
+                        && recognizedTerminalRanges.Any(range => range.Start == nextAddress))
+                    {
+                        // Exact source-validated Go terminal-undefined suffixes
+                        // are nonreturning sinks. The producer separately
+                        // rejects every branch or root into their interiors.
+                        return;
+                    }
+
                     externalExits[index] = true;
                     if (nextAddress < ulong.MaxValue && IsExecutableLoadAddress(file, nextAddress))
                     {
                         hasUnmappedExecutableTarget = true;
+                        firstUnmappedExecutableTarget ??= nextAddress;
                     }
                 }
             }
@@ -99,6 +133,13 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 if (target is { } address)
                 {
+                    if (noInteriorEntryRanges is not null
+                        && noInteriorEntryRanges.Any(range => address > range.Start && address < range.End))
+                    {
+                        hasForbiddenInteriorTarget = true;
+                        firstForbiddenInteriorTarget ??= address;
+                    }
+
                     if (indexByAddress.TryGetValue(address, out var targetIndex))
                     {
                         edges.Add(new RouteEdge(targetIndex, isCallTarget));
@@ -109,6 +150,7 @@ internal static class HostContextLinkRegisterRouteInventory
                         if (IsExecutableLoadAddress(file, address))
                         {
                             hasUnmappedExecutableTarget = true;
+                            firstUnmappedExecutableTarget ??= address;
                         }
                     }
                 }
@@ -119,8 +161,11 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        if (hasUnmappedExecutableTarget)
+        if (hasUnmappedExecutableTarget || hasForbiddenInteriorTarget)
         {
+            failureReason = hasForbiddenInteriorTarget
+                ? $"forbidden-interior-target:{firstForbiddenInteriorTarget:X}"
+                : $"unmapped-executable-target:{firstUnmappedExecutableTarget:X}";
             return false;
         }
 
@@ -135,9 +180,11 @@ internal static class HostContextLinkRegisterRouteInventory
             relocations,
             functionEntryRanges,
             requireKnownRootInstructions,
+            noInteriorEntryRanges,
             out var entryRootsValid);
         if (!entryRootsValid)
         {
+            failureReason = "entry-root-closure";
             return false;
         }
 
@@ -146,17 +193,21 @@ internal static class HostContextLinkRegisterRouteInventory
             MergeAt(entry, RouteState.CreateEntry());
             if (stackSlotWork.Exceeded)
             {
+                failureReason = "stack-slot-budget";
                 return false;
             }
         }
 
-        // No instruction in this bounded input slice may be silently omitted:
-        // every supplied word must be reached from a modeled entry root or a
-        // decoded direct-control-flow edge. The caller defines the slice (the
-        // generic producer supplies bounded executable sections; the Go path
-        // supplies its selected-function closure).
+        // Route state is required for every instruction reachable from a
+        // modeled root and edge. The producer has already scanned every word
+        // in the bounded slice for transfer encodings and validates all roots,
+        // direct edges, and fallthrough targets while building this graph.
+        // Unreachable words still participate in those structural checks, but
+        // they do not need an LR state: a word after RET or an unconditional
+        // branch has no modeled execution path unless a root or edge reaches it.
         if (pending.Count == 0)
         {
+            failureReason = "missing-entry-root";
             return false;
         }
 
@@ -167,6 +218,7 @@ internal static class HostContextLinkRegisterRouteInventory
             var index = pending.Dequeue();
             if (incoming[index] is not { } before)
             {
+                failureReason = "missing-route-state";
                 return false;
             }
 
@@ -181,10 +233,12 @@ internal static class HostContextLinkRegisterRouteInventory
                 stackSlotWork);
             if (stackSlotWork.Exceeded)
             {
+                failureReason = "stack-slot-budget";
                 return false;
             }
             if (externalExits[index] && IsUnsafeExit(after.LinkRegister, selectedFunction))
             {
+                failureReason = "unsafe-external-exit";
                 return false;
             }
 
@@ -192,8 +246,11 @@ internal static class HostContextLinkRegisterRouteInventory
                 && IsUnsafeReturn(
                     after.LinkRegister,
                     selectedFunction,
-                    instructions[index].Address))
+                    instructions[index].Address,
+                    file,
+                    indexByAddress))
             {
+                failureReason = "unsafe-return";
                 return false;
             }
 
@@ -204,6 +261,7 @@ internal static class HostContextLinkRegisterRouteInventory
                     : after.Clone(stackSlotWork);
                 if (stackSlotWork.Exceeded)
                 {
+                    failureReason = "stack-slot-budget";
                     return false;
                 }
 
@@ -212,18 +270,20 @@ internal static class HostContextLinkRegisterRouteInventory
                     updates++;
                     if (updates > updateLimit)
                     {
+                        failureReason = "route-update-budget";
                         return false;
                     }
                 }
 
                 if (stackSlotWork.Exceeded)
                 {
+                    failureReason = "stack-slot-budget";
                     return false;
                 }
             }
         }
 
-        return incoming.All(state => state is not null);
+        return true;
 
         bool MergeAt(int targetIndex, RouteState outgoing)
         {
@@ -1439,6 +1499,7 @@ internal static class HostContextLinkRegisterRouteInventory
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<(ulong Start, ulong End)>? functionEntryRanges,
         bool requireKnownRootInstructions,
+        IReadOnlyList<(ulong Start, ulong End)>? noInteriorEntryRanges,
         out bool valid)
     {
         var roots = new HashSet<int>();
@@ -1519,6 +1580,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
         void AddRoot(ulong address)
         {
+            if (noInteriorEntryRanges is not null
+                && noInteriorEntryRanges.Any(range => address > range.Start && address < range.End))
+            {
+                rootsValid = false;
+                return;
+            }
+
             if (indexByAddress.TryGetValue(address, out var index))
             {
                 roots.Add(index);
@@ -1607,7 +1675,9 @@ internal static class HostContextLinkRegisterRouteInventory
     private static bool IsUnsafeReturn(
         LinkValue value,
         ElfFunctionSymbol selectedFunction,
-        ulong returnInstructionAddress)
+        ulong returnInstructionAddress,
+        ElfFile file,
+        Dictionary<ulong, int> decodedInstructionByAddress)
     {
         if (value.Kind == LinkValueKind.Unknown)
         {
@@ -1617,6 +1687,16 @@ internal static class HostContextLinkRegisterRouteInventory
         if (value.MayBeSelectedCallContinuation
             && IsInside(selectedFunction, returnInstructionAddress))
         {
+            return true;
+        }
+
+        if (value.Kind == LinkValueKind.Address
+            && IsExecutableLoadAddress(file, value.Address)
+            && !decodedInstructionByAddress.ContainsKey(value.Address))
+        {
+            // PF_X memory, including non-code sections and load tails, is an
+            // executable destination. A return into bytes absent from the
+            // decoded inventory is not a safe external return.
             return true;
         }
 

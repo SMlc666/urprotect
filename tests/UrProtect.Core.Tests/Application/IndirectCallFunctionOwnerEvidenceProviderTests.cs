@@ -9,6 +9,8 @@ namespace UrProtect.Core.Tests.Application;
 
 public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 {
+    private static readonly ulong[] WeakGotRelrProtectedSlot = { 0x3000UL };
+
     private static readonly string[] SystemstackStubFunctionNames =
     {
         "runtime.systemstack_switch",
@@ -81,14 +83,76 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selected = Assert.Single(file.FunctionSymbols);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsDirectTransferIntoPltMidStub()
+    {
+        var file = CreateLargeGoPclntabElf(instructionCount: 65_552, includeCanonicalPlt: true);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var goTable = GoPclntabFunctionTable.TryParse(file, 64 * 1024 * 1024, 2_000_000);
+        Assert.NotNull(goTable);
+        var sibling = goTable!.Functions.First(function => function.FunctionAddress != selected.Value);
+        var plt = file.SectionHeaders[^1];
+        var midStubBranch = checked(plt.Address + 44);
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Branch26,
+            sibling.FunctionAddress,
+            midStubBranch));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(sibling.FunctionAddress), sizeof(uint), out var sourceOffset));
+        var changedBytes = file.Bytes.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            changedBytes.AsSpan(checked((int)sourceOffset.Value)),
+            branch.Encoding);
+        var changedFile = new ElfFile(
+            changedBytes,
+            file.Header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            file.LoadMap,
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(changedFile));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            changedFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
     }
 
     [Fact]
@@ -106,66 +170,25 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void GoDebuggerTrapDispositionRequiresExactRuntimeDebugFunctionAndEncoding()
+    public void GoDebuggerTrapInRecognizedRuntimeFunctionLeavesInventoryOpen()
     {
-        var decoder = new AsmStoneAdapter();
-        var canonical = decoder.Decode(0xD4200000, 0x1000);
-        Assert.True(canonical.IsSuccess);
-        foreach (var functionName in new[]
-        {
-            "runtime.debugCallV2",
-            "runtime.debugCallPanicked",
-            "runtime.debugCall32",
-            "runtime.debugCall64",
-            "runtime.debugCall128",
-            "runtime.debugCall256",
-            "runtime.debugCall512",
-            "runtime.debugCall1024",
-            "runtime.debugCall2048",
-            "runtime.debugCall4096",
-            "runtime.debugCall8192",
-            "runtime.debugCall16384",
-            "runtime.debugCall32768",
-            "runtime.debugCall65536",
-            "debugCall32",
-            "debugCall64",
-            "debugCall128",
-            "debugCall256",
-            "debugCall512",
-            "debugCall1024",
-            "debugCall2048",
-            "debugCall4096",
-            "debugCall8192",
-            "debugCall16384",
-            "debugCall32768",
-            "debugCall65536",
-        })
-        {
-            Assert.True(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
-                functionName,
-                canonical.Instruction!,
-                out var disposition));
-            Assert.Equal($"go-runtime-debugger-breakpoint:{functionName}", disposition);
-        }
+        var (file, selected) = CreateGoDebuggerTrapElf();
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
-            "runtime.debugCall16",
-            canonical.Instruction!,
-            out _));
-        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
-            "debugCallPanicked",
-            canonical.Instruction!,
-            out _));
-        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
-            "debugCall16",
-            canonical.Instruction!,
-            out _));
-        var noncanonical = decoder.Decode(0xD4200020, 0x1000);
-        Assert.True(noncanonical.IsSuccess);
-        Assert.False(HostContextClosedEntryInventory.TryClassifyGoDebuggerTrap(
-            "debugCall32",
-            noncanonical.Instruction!,
-            out _));
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+        Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var failure));
+        Assert.Contains("go-exception", failure!.Disposition, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -214,12 +237,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selected = Assert.Single(file.FunctionSymbols);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
     }
@@ -256,12 +291,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selected = Assert.Single(file.FunctionSymbols);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
     }
@@ -299,12 +346,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selected = Assert.Single(file.FunctionSymbols);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
     }
@@ -342,12 +401,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selected = Assert.Single(file.FunctionSymbols);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
     }
@@ -408,6 +479,62 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Assert.False(HostContextClosedEntryInventory.TryCreateWeakGotRouteInventory(
             file,
             relocations!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoWeakGotInventoryRejectsSameNameDefinedDynamicExport()
+    {
+        var baseFile = CreateGoWeakGotRelocationElf(includeOverlappingWriter: false);
+        var symbols = new[]
+        {
+            default(DynamicSymbol),
+            new DynamicSymbol(Name: 1, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+            new DynamicSymbol(Name: 1, Info: 0x12, Other: 0, SectionIndex: 1, Value: 0x1200, Size: 8),
+        };
+        var collision = new ElfFile(
+            baseFile.Bytes,
+            baseFile.Header,
+            baseFile.ProgramHeaders,
+            baseFile.SectionHeaders,
+            baseFile.LoadMap,
+            baseFile.Notes,
+            baseFile.DynamicMetadata with { StringTable = Encoding.ASCII.GetBytes("\0weak_hook\0") },
+            baseFile.SymbolVersions,
+            baseFile.DynamicEntries,
+            baseFile.RelaRelocations,
+            baseFile.SectionRelocations,
+            baseFile.RelrWords,
+            baseFile.AndroidPackedRelocations,
+            symbols,
+            baseFile.FunctionSymbols,
+            baseFile.TlsMetadata);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            collision.RelaRelocations,
+            collision.SectionRelocations,
+            out var relocations));
+
+        Assert.False(HostContextClosedEntryInventory.TryCreateWeakGotRouteInventory(
+            collision,
+            relocations!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoWeakGotInventoryRejectsRelrWriterOverProtectedSlot()
+    {
+        var file = CreateGoWeakGotRelocationElf(includeOverlappingWriter: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocations));
+
+        Assert.False(HostContextClosedEntryInventory.TryCreateWeakGotRouteInventory(
+            file,
+            relocations!,
+            WeakGotRelrProtectedSlot,
             out _));
     }
 
@@ -642,19 +769,18 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactAsyncPreemptionStartupThunk()
+    public void GoAsyncPreemptionStartupThunkCannotCloseSavedProgramCounterRoute()
     {
         var (file, selected) = CreateGoAsyncPreemptionStartupThunkElf();
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        Assert.False(provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
             out var evidence));
-        Assert.NotNull(evidence);
-        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+        Assert.Null(evidence);
     }
 
     [Theory]
@@ -753,7 +879,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("wrong-funcval-base")]
     [InlineData("wrong-branch-register")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryValidatesSystemstackFunctionValueEntries(string scenario)
+    public void GoSystemstackFunctionValueTransfersRemainUnbounded(string scenario)
     {
         var (file, selected) = CreateGoSystemstackFunctionValueTransferElf(scenario);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
@@ -765,15 +891,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence);
 
-        Assert.Equal(scenario == "valid", proved);
-        if (scenario == "valid")
-        {
-            Assert.NotNull(evidence);
-        }
-        else
-        {
-            Assert.Null(evidence);
-        }
+        Assert.False(proved);
+        Assert.Null(evidence);
     }
 
     [Theory]
@@ -782,7 +901,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("wrong-restore")]
     [InlineData("nonwritable-slot")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryValidatesCgoSigtrampExternalCallbackBoundary(string scenario)
+    public void GoCgoSigtrampCallbackTransfersRemainUnbounded(string scenario)
     {
         var (file, selected) = CreateGoCgoSigtrampExternalCallbackElf(scenario);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
@@ -794,31 +913,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence);
 
-        Assert.Equal(scenario == "valid", proved);
-        if (scenario == "valid")
-        {
-            Assert.NotNull(evidence);
-        }
-        else
-        {
-            Assert.Null(evidence);
-        }
+        Assert.False(proved);
+        Assert.Null(evidence);
     }
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGogoSavedPcForNoReturnStartupMain()
+    public void GoGogoSavedPcCannotCloseRuntimeResumeRoute()
     {
         var (file, selected) = CreateGoGogoSavedPcStartupThunkElf();
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        Assert.False(provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
             out var evidence));
-        Assert.NotNull(evidence);
+        Assert.Null(evidence);
     }
 
     [Fact]
@@ -862,12 +974,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var (file, selected) = CreateGenericFunctionOwnerElfWithExecutablePreamble();
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
-            out var evidence));
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
     }
 
@@ -981,6 +1105,42 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Assert.Equal("function-owner-weak-got-route-preflight", rejection!.Disposition);
     }
 
+    [Theory]
+    [InlineData("sp-xzr-alias")]
+    [InlineData("authenticated-branch")]
+    [Trait("Category", "Protect")]
+    public void GenericFunctionOwnerClosedEntryInventoryRejectsWeakGotAliases(string mutation)
+    {
+        var (file, selected) = CreateGenericFunctionOwnerElfWithWeakGotHook(mutation: mutation);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Theory]
+    [InlineData("branch-to-weak-got-interior")]
+    [InlineData("function-root-at-weak-got-branch")]
+    [Trait("Category", "Protect")]
+    public void GenericWeakGotRouteRejectsIngressThatBypassesItsGuardSequence(string mutation)
+    {
+        var (file, selected) = CreateGenericFunctionOwnerElfWithWeakGotHook(mutation: mutation);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyX27Table()
@@ -988,14 +1148,261 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var (file, selected) = CreateGoX27DispatchTableElf();
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
-        Assert.True(provider.TryProveClosedFunctionEntry(
+        var proved = provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence);
+        if (!proved)
+        {
+            ((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+                file,
+                selected,
+                selected.Value,
+                checked(selected.Value + selected.Size),
+                out var failure);
+            Assert.Fail(failure?.Disposition ?? "No source-bound closed-entry failure was retained.");
+        }
+
+        Assert.True(proved);
+        Assert.NotNull(evidence);
+        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryRejectsExecutableLoadTailAndRootGap()
+    {
+        var file = CreateLargeGoPclntabElf(instructionCount: 65_552, includeCanonicalPlt: true);
+        var selected = Assert.Single(file.FunctionSymbols);
+        var baselineProvider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+        Assert.True(baselineProvider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var baselineEvidence));
+        Assert.NotNull(baselineEvidence);
+
+        var text = file.SectionHeaders[3];
+        var executableIndex = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtLoad
+            && (row.header.Flags & ElfConstants.PfX) != 0
+            && row.header.VirtualAddress <= text.Address
+            && text.Address - row.header.VirtualAddress <= row.header.FileSize
+            && text.Size <= row.header.FileSize - (text.Address - row.header.VirtualAddress)).index;
+        var headers = file.ProgramHeaders.ToArray();
+        var executable = headers[executableIndex];
+        headers[executableIndex] = executable with { MemorySize = executable.FileSize + 8 };
+        var tailFile = new ElfFile(
+            file.Bytes,
+            file.Header,
+            headers,
+            file.SectionHeaders,
+            LoadMap.Create(headers),
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(tailFile));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            tailFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var tailEvidence));
+        Assert.Null(tailEvidence);
+
+        var rootInTail = new ElfFunctionSymbol(
+            "root-in-executable-tail",
+            ElfSymbolTableKind.Static,
+            2,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: selected.SectionIndex,
+            Value: checked(text.Address + text.Size + sizeof(uint)),
+            Size: sizeof(uint));
+        var symbolsWithTailRoot = tailFile.FunctionSymbols.Append(rootInTail).ToArray();
+        var rootFile = new ElfFile(
+            tailFile.Bytes,
+            tailFile.Header,
+            tailFile.ProgramHeaders,
+            tailFile.SectionHeaders,
+            tailFile.LoadMap,
+            tailFile.Notes,
+            tailFile.DynamicMetadata,
+            tailFile.SymbolVersions,
+            tailFile.DynamicEntries,
+            tailFile.RelaRelocations,
+            tailFile.SectionRelocations,
+            tailFile.RelrWords,
+            tailFile.AndroidPackedRelocations,
+            tailFile.DynamicSymbols,
+            symbolsWithTailRoot,
+            tailFile.TlsMetadata);
+        var rootProvider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(rootFile));
+
+        Assert.False(rootProvider.TryProveClosedFunctionEntry(
+            rootFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var rootEvidence));
+        Assert.Null(rootEvidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoJumpTableCannotTargetExecutableLoadGap()
+    {
+        var (baseFile, selected) = CreateGoX27DispatchTableElf();
+        var file = WithExecutableLoadGap(baseFile, out var gapAddress);
+        var source = file.Bytes.ToArray();
+        for (var index = 0; index < 13; index++)
+        {
+            WriteUInt64(source, 0x300 + (index * sizeof(ulong)), gapAddress);
+        }
+
+        file = BuildGoElf(
+            source,
+            file,
+            file.ProgramHeaders.ToArray(),
+            file.SectionHeaders.ToArray(),
+            file.DynamicEntries.ToArray(),
+            file.RelaRelocations.ToArray(),
+            file.DynamicSymbols.ToArray(),
+            file.FunctionSymbols.ToArray());
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
             file,
             selected,
             selected.Value,
             checked(selected.Value + selected.Size),
             out var evidence));
-        Assert.NotNull(evidence);
-        Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
+        Assert.Null(evidence);
+    }
+
+    [Theory]
+    [InlineData("branch")]
+    [InlineData("entry")]
+    [InlineData("symbol")]
+    [Trait("Category", "Protect")]
+    public void GoImageWideRootsAndDirectTransfersCannotEnterExecutableLoadGap(string route)
+    {
+        var original = CreateGoPclntabElf();
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, 0xD503201F); // fn0: NOP
+        WriteUInt32(source, 0x204, 0xD65F03C0); // fn0: RET
+        WriteUInt32(source, 0x208, 0xD503201F); // selected fn1: NOP
+        WriteUInt32(source, 0x20C, 0xD65F03C0); // selected fn1: RET
+        var populated = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            Array.Empty<ElfFunctionSymbol>());
+        var file = WithExecutableLoadGap(populated, out var gapAddress);
+        source = file.Bytes.ToArray();
+        var header = file.Header;
+        var symbols = Array.Empty<ElfFunctionSymbol>();
+        if (route == "branch")
+        {
+            var displacement = checked((int)((gapAddress - 0x1200) / sizeof(uint)));
+            WriteUInt32(source, 0x200, 0x14000000u | checked((uint)displacement));
+        }
+        else if (route == "entry")
+        {
+            header = header with { Entry = gapAddress };
+        }
+        else
+        {
+            symbols = new[]
+            {
+                new ElfFunctionSymbol("gap-root", ElfSymbolTableKind.Static, 1, 0, 0, 3, gapAddress, sizeof(uint)),
+            };
+        }
+
+        var selected = new ElfFunctionSymbol("fn1", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 8);
+        file = new ElfFile(
+            source,
+            header,
+            file.ProgramHeaders,
+            file.SectionHeaders,
+            LoadMap.Create(file.ProgramHeaders),
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            symbols.Append(selected).ToArray(),
+            file.TlsMetadata);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawPointerInUnsectionedExecutableLoadGapInvalidatesGoInventory()
+    {
+        var original = CreateGoPclntabElf();
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, 0xD503201F);
+        WriteUInt32(source, 0x204, 0xD65F03C0);
+        WriteUInt32(source, 0x208, 0xD503201F);
+        WriteUInt32(source, 0x20C, 0xD65F03C0);
+        var populated = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            Array.Empty<ElfFunctionSymbol>());
+        var gapFile = WithExecutableLoadGap(populated, out _, pointerValue: 0x120C);
+        var selected = new ElfFunctionSymbol("fn1", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 8);
+        var file = BuildGoElf(
+            gapFile.Bytes.ToArray(),
+            gapFile,
+            gapFile.ProgramHeaders.ToArray(),
+            gapFile.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected });
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
     }
 
     [Fact]
@@ -1037,18 +1444,24 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     }
 
     [Theory]
-    [InlineData("unguarded-x27")]
-    [InlineData("32bit-cmp-with-64bit-load")]
-    [InlineData("clobbered-index-between-bhi-and-adrp")]
-    [InlineData("writable-table")]
-    [InlineData("relocated-table")]
-    [InlineData("interior-target")]
-    [InlineData("branch-into-guarded-sequence")]
-    [InlineData("signed-ge-without-nonnegative-proof")]
+    [InlineData("flag-preserving-cmp-guard", "unguarded-x27")]
+    [InlineData("flag-preserving-cmp-guard", "32bit-cmp-with-64bit-load")]
+    [InlineData("flag-preserving-cmp-guard", "clobbered-index-between-bhi-and-adrp")]
+    [InlineData("flag-preserving-cmp-guard", "writable-table")]
+    [InlineData("flag-preserving-cmp-guard", "relocated-table")]
+    [InlineData("flag-preserving-cmp-guard", "interior-target")]
+    [InlineData("flag-preserving-cmp-guard", "branch-into-guarded-sequence")]
+    [InlineData("flag-preserving-cmp-guard", "signed-ge-without-nonnegative-proof")]
+    [InlineData("constant-index", "constant-index-shifted-movz")]
+    [InlineData("call-clobbered-x19", "none")]
+    [InlineData("sp-subtraction", "none")]
+    [InlineData("overlapping-wide-store", "none")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryRejectsUnsafeIndexedX27DispatchVariants(string mutation)
+    public void GoFunctionOwnerClosedEntryInventoryRejectsUnsafeIndexedX27DispatchVariants(
+        string variant,
+        string mutation)
     {
-        var (file, selected) = CreateGoGeneralX27DispatchElf("flag-preserving-cmp-guard", mutation);
+        var (file, selected) = CreateGoGeneralX27DispatchElf(variant, mutation);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
 
         Assert.False(provider.TryProveClosedFunctionEntry(
@@ -1066,7 +1479,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("interior-target")]
     [InlineData("branch-between-adrp-and-add")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryValidatesReflectcallFixedX27Dispatch(string scenario)
+    public void GoReflectcallFixedX27TransferRemainsUnbounded(string scenario)
     {
         var (file, selected) = CreateGoReflectcallX27DispatchElf(scenario);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
@@ -1078,15 +1491,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence);
 
-        Assert.Equal(scenario == "valid", proved);
-        if (scenario == "valid")
-        {
-            Assert.NotNull(evidence);
-        }
-        else
-        {
-            Assert.Null(evidence);
-        }
+        Assert.False(proved);
+        Assert.Null(evidence);
     }
 
     [Theory]
@@ -1096,7 +1502,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("wrong-owner")]
     [InlineData("branch-into-epilogue")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryValidatesDebugCallV2Resume(string scenario)
+    public void GoDebugCallV2ResumeTransferRemainsUnbounded(string scenario)
     {
         var (file, selected) = CreateGoDebugCallV2ResumeElf(scenario);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
@@ -1108,15 +1514,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence);
 
-        Assert.Equal(scenario == "valid", proved);
-        if (scenario == "valid")
-        {
-            Assert.NotNull(evidence);
-        }
-        else
-        {
-            Assert.Null(evidence);
-        }
+        Assert.False(proved);
+        Assert.Null(evidence);
     }
 
     [Theory]
@@ -1152,7 +1551,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("valid-eh-frame-cgo-blr")]
     [InlineData("unowned-outside-blr")]
     [Trait("Category", "Protect")]
-    public void GoFunctionOwnerClosedEntryInventoryRequiresOwnerForExternalBlrInEhFrameOrPclntab(string scenario)
+    public void GoFunctionOwnerClosedEntryInventoryRejectsExternalBlrWithoutDestinationProof(string scenario)
     {
         var (file, selected) = CreateGoWithEhFrameCgoBlrElf(includeEhFrameFde: scenario == "valid-eh-frame-cgo-blr");
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
@@ -1164,15 +1563,86 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence);
 
-        Assert.Equal(scenario == "valid-eh-frame-cgo-blr", proved);
-        if (scenario == "valid-eh-frame-cgo-blr")
-        {
-            Assert.NotNull(evidence);
-        }
-        else
-        {
-            Assert.Null(evidence);
-        }
+        Assert.False(proved);
+        Assert.Null(evidence);
+        Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var failure));
+        Assert.Contains("go-unbounded-computed-transfer", failure!.Disposition, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GoFunctionOwnerClosedEntryInventoryChecksSiblingX30ReturnsImageWide()
+    {
+        var original = CreateGoPclntabElf();
+        var selected = new ElfFunctionSymbol(
+            "fn1",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1208,
+            Size: 8);
+
+        var benignSource = CreateSiblingReturnSource(original, linkRegisterWord: 0xD503201F);
+        var benignFile = BuildGoElf(
+            benignSource,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected });
+        var benignProvider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(benignFile));
+        Assert.True(benignProvider.TryProveClosedFunctionEntry(
+            benignFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var benignEvidence));
+        Assert.NotNull(benignEvidence);
+
+        var file = BuildGoElf(
+            CreateSiblingReturnSource(original, linkRegisterWord: 0x1000007E),
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected });
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+        Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider).TryGetClosedEntryFailure(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var failure));
+        Assert.Contains("link-register", failure!.Disposition, StringComparison.Ordinal);
+    }
+
+    private static byte[] CreateSiblingReturnSource(ElfFile original, uint linkRegisterWord)
+    {
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, linkRegisterWord); // ADR X30, selected+4, or NOP for the control.
+        WriteUInt32(source, 0x204, 0xD65F03C0); // sibling RET
+        WriteUInt32(source, 0x208, 0xD503201F); // selected: NOP
+        WriteUInt32(source, 0x20C, 0xD65F03C0); // selected: RET
+        return source;
     }
 
     [Theory]
@@ -1480,7 +1950,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         bool includeOverlappingWriter = false,
         bool includeRelro = true,
         bool includeInterpreter = true,
-        bool exactRelro = true)
+        bool exactRelro = true,
+        string mutation = "none")
     {
         var original = CreateGoPclntabElf();
         const uint textSize = 40;
@@ -1495,14 +1966,22 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Encoding.ASCII.GetBytes("/lib/ld\0").CopyTo(source, interpreterOffset);
         source[0x80] = 0; // Force the generic producer path.
         WriteUInt32(source, 0x200, 0x14000002); // _start: B selected exact entry.
-        WriteUInt32(source, 0x204, 0x14000001); // prelude: B selected exact entry.
+        WriteUInt32(source, 0x204, mutation == "branch-to-weak-got-interior"
+            ? 0x14000007u // prelude: B directly to the weak-hook BR X16.
+            : 0x14000001u); // prelude: B selected exact entry.
         WriteUInt32(source, 0x208, 0xD503201F); // selected: NOP
         WriteUInt32(source, 0x20C, 0xD65F03C0); // RET
-        WriteUInt32(source, 0x210, 0xD0000001); // ADRP X1, page(0x3000)
-        WriteUInt32(source, 0x214, 0xF9400021); // LDR X1, [X1]
+        WriteUInt32(source, 0x210, mutation == "sp-xzr-alias"
+            ? (EncodeAdrpX16(2) & ~31u) | 31u // ADRP XZR, page(0x3000)
+            : 0xD0000001); // ADRP X1, page(0x3000)
+        WriteUInt32(source, 0x214, mutation == "sp-xzr-alias"
+            ? 0xF94003E1 // LDR X1, [SP]
+            : 0xF9400021); // LDR X1, [X1]
         WriteUInt32(source, 0x218, 0xB4000061); // CBZ X1, 0x1224 (null fallback)
         WriteUInt32(source, 0x21C, 0xAA0103F0); // MOV X16, X1
-        WriteUInt32(source, 0x220, 0xD61F0200); // BR X16
+        WriteUInt32(source, 0x220, mutation == "authenticated-branch"
+            ? 0xD71F0A11 // BRAA X16, X17
+            : 0xD61F0200); // BR X16
         WriteUInt32(source, 0x224, 0xD65F03C0); // RET on null hook
         WriteUInt64(source, relocationOffset, 0x3000);
         WriteUInt64(source, relocationOffset + 8, (1UL << 32) | ElfConstants.RArm64GlobDat);
@@ -1568,8 +2047,16 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         sections[3] = sections[3] with { Size = textSize };
         var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Dynamic, 1, 1, 0, 3, 0x1208, 8);
         var prelude = new ElfFunctionSymbol("prelude", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1204, 4);
-        var hook = new ElfFunctionSymbol("weak_hook", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1210, 24);
-        return (BuildGoElf(
+        var hook = new ElfFunctionSymbol(
+            "weak_hook",
+            ElfSymbolTableKind.Static,
+            1,
+            0,
+            0,
+            3,
+            mutation == "function-root-at-weak-got-branch" ? 0x1220UL : 0x1210UL,
+            mutation == "function-root-at-weak-got-branch" ? 4UL : 24UL);
+        var weakGotFile = BuildGoElf(
             source,
             original,
             headers.ToArray(),
@@ -1594,9 +2081,14 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             new[]
             {
                 default(DynamicSymbol),
-                new DynamicSymbol(Name: 0, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+                new DynamicSymbol(Name: 1, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
             },
-            new[] { prelude, selected, hook }), selected);
+            new[] { prelude, selected, hook },
+            dynamicMetadata: original.DynamicMetadata with
+            {
+                StringTable = Encoding.ASCII.GetBytes("\0weak_hook\0"),
+            });
+        return (weakGotFile, selected);
     }
 
     private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoAsyncPreemptionStartupThunkElf(
@@ -2453,7 +2945,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             original.SectionHeaders,
             LoadMap.Create(headers),
             original.Notes,
-            original.DynamicMetadata,
+            original.DynamicMetadata with { StringTable = Encoding.ASCII.GetBytes("\0weak_hook\0") },
             original.SymbolVersions,
             original.DynamicEntries,
             relocations,
@@ -2463,7 +2955,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             new[]
             {
                 default(DynamicSymbol),
-                new DynamicSymbol(Name: 0, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+                new DynamicSymbol(Name: 1, Info: 0x22, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
             },
             original.FunctionSymbols,
             original.TlsMetadata);
@@ -2689,7 +3181,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             dynamicSymbols = new[]
             {
                 default(DynamicSymbol),
-                new DynamicSymbol(Name: 0, Info: 0x12, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+                new DynamicSymbol(Name: 1, Info: 0x12, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
             };
         }
         var selected = new ElfFunctionSymbol(
@@ -2713,7 +3205,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             sections,
             LoadMap.Create(headers),
             original.Notes,
-            original.DynamicMetadata,
+            original.DynamicMetadata with { StringTable = Encoding.ASCII.GetBytes("\0plt_hook\0") },
             original.SymbolVersions,
             dynamicEntries,
             relocations,
@@ -2731,7 +3223,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     {
         var original = CreateGoPclntabElf();
         var useSignedGe = variant == "nonnegative-loop-signed-ge" || mutation == "signed-ge-without-nonnegative-proof";
-        var useConstant = variant == "constant-index" && mutation == "none";
+        var useConstant = variant == "constant-index"
+            && mutation is "none" or "constant-index-shifted-movz";
         var useChained = variant == "chained-cfg-dominating-bhi" && mutation == "none";
         var names = new[] { "dispatch", "selected", "other0", "other1" };
         var instructions = new List<uint>();
@@ -2740,11 +3233,42 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         const ulong tableAddress = 0x2300;
         const int secondTableOffset = 0x340;
 
-        if (useConstant)
+        if (variant == "call-clobbered-x19")
+        {
+            instructions.AddRange(new uint[]
+            {
+                0xD2800013, // MOV X19, #0
+                0x94000000, // BL selected, patched after the selected entry is laid out.
+                0xF1000A7F, // CMP X19, #2
+                0x5400000A, // B.GE selected, patched after layout.
+                0xB0000003, // ADRP X3, table page
+                0x910C0063, // ADD X3, X3, #0x300
+                0xF873787B, // LDR X27, [X3, X19, LSL #3]
+                0xD61F0360, // BR X27
+            });
+        }
+        else if (variant is "sp-subtraction" or "overlapping-wide-store")
+        {
+            instructions.AddRange(new uint[]
+            {
+                0xD2800002, // MOV X2, #0
+                0xF90027E2, // STR X2, [SP, #72]
+                variant == "sp-subtraction" ? 0xD10043FFu : 0x3D8013E0u, // SUB SP, SP, #16 or STR Q0, [SP, #64]
+                0x94000000, // BL selected, patched after the selected entry is laid out.
+                0xF94027E2, // LDR X2, [SP, #72]
+                0xF100085F, // CMP X2, #2
+                0x5400000A, // B.GE selected, patched after layout.
+                0xB0000003, // ADRP X3, table page
+                0x910C0063, // ADD X3, X3, #0x300
+                0xF862787B, // LDR X27, [X3, X2, LSL #3]
+                0xD61F0360, // BR X27
+            });
+        }
+        else if (useConstant)
         {
             foreach (var w in (ReadOnlySpan<uint>)
             [
-                0xD2800041, // MOV X1, #2
+                mutation == "constant-index-shifted-movz" ? 0xD2A00041u : 0xD2800041u, // MOVZ X1, #2, optionally LSL #16
                 0xB0000002, // ADRP X2, table page
                 0x910C0042, // ADD X2, X2, #0x300
                 0xF861785B, // LDR X27, [X2, X1, LSL #3]
@@ -2867,6 +3391,18 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selectedAddr = 0x1200UL + (ulong)(selectedIdx * sizeof(uint));
         var other0Addr = 0x1200UL + (ulong)(other0Idx * sizeof(uint));
         var other1Addr = 0x1200UL + (ulong)(other1Idx * sizeof(uint));
+        if (variant == "call-clobbered-x19")
+        {
+            instructions[1] = 0x94000000u | checked((uint)(selectedIdx - 1));
+            instructions[3] = 0x5400000Au | checked((uint)((selectedIdx - 3) << 5));
+        }
+
+        if (variant is "sp-subtraction" or "overlapping-wide-store")
+        {
+            instructions[3] = 0x94000000u | checked((uint)(selectedIdx - 3));
+            instructions[6] = 0x5400000Au | checked((uint)((selectedIdx - 6) << 5));
+        }
+
         if (useChained)
         {
             // fix B.HI target at index 1 to selectedIdx
@@ -3163,7 +3699,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         DynamicEntry[] dynamicEntries,
         RelaRelocation[] relocations,
         DynamicSymbol[] dynamicSymbols,
-        ElfFunctionSymbol[] functionSymbols) =>
+        ElfFunctionSymbol[] functionSymbols,
+        ElfDynamicMetadata? dynamicMetadata = null) =>
         new(
             source,
             original.Header with
@@ -3175,7 +3712,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             sections,
             LoadMap.Create(programHeaders),
             original.Notes,
-            original.DynamicMetadata,
+            dynamicMetadata ?? original.DynamicMetadata,
             original.SymbolVersions,
             dynamicEntries,
             relocations,
@@ -3185,6 +3722,85 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             dynamicSymbols,
             functionSymbols,
             original.TlsMetadata);
+
+    private static ElfFile WithExecutableLoadGap(
+        ElfFile file,
+        out ulong gapAddress,
+        ulong? pointerValue = null)
+    {
+        var executableLoad = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)), row =>
+            row.header.Type == ElfConstants.PtLoad
+            && (row.header.Flags & ElfConstants.PfX) != 0);
+        var gapOffset = checked(executableLoad.header.Offset + executableLoad.header.FileSize);
+        gapAddress = checked(executableLoad.header.VirtualAddress + executableLoad.header.FileSize);
+        var source = file.Bytes.ToArray();
+        if (gapOffset + 2 * sizeof(uint) > (ulong)source.Length)
+        {
+            Array.Resize(ref source, checked((int)(gapOffset + (2 * sizeof(uint)))));
+        }
+
+        if (pointerValue is { } target)
+        {
+            WriteUInt64(source, checked((int)gapOffset), target);
+        }
+        else
+        {
+            WriteUInt32(source, checked((int)gapOffset), 0xD503201F);
+            WriteUInt32(source, checked((int)(gapOffset + sizeof(uint))), 0xD503201F);
+        }
+
+        var headers = file.ProgramHeaders.ToArray();
+        headers[executableLoad.index] = executableLoad.header with
+        {
+            FileSize = executableLoad.header.FileSize + (2 * sizeof(uint)),
+            MemorySize = executableLoad.header.MemorySize + (2 * sizeof(uint)),
+        };
+        return new ElfFile(
+            source,
+            file.Header with { ProgramHeaderCount = checked((ushort)headers.Length) },
+            headers,
+            file.SectionHeaders,
+            LoadMap.Create(headers),
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
+    }
+
+    private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoDebuggerTrapElf()
+    {
+        var original = CreateGoPclntabElf();
+        var names = new[] { "runtime.debugCall32", "selected" };
+        var offsets = new uint[] { 0, 8 };
+        const uint textSize = 16;
+        var pcln = CreateGoPclntabBytes(names, offsets, textSize);
+        var source = new byte[0x200 + textSize];
+        original.Bytes.Span.CopyTo(source);
+        pcln.CopyTo(source.AsSpan(0x80));
+        WriteUInt32(source, 0x200, 0xD4200000); // BRK #0 in the named runtime function.
+        WriteUInt32(source, 0x204, 0xD65F03C0); // RET
+        WriteUInt32(source, 0x208, 0xD503201F); // selected: NOP
+        WriteUInt32(source, 0x20C, 0xD65F03C0); // selected: RET
+        var headers = original.ProgramHeaders
+            .Select(header => header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0
+                ? header with { FileSize = textSize, MemorySize = textSize }
+                : header.Type == ElfConstants.PtLoad
+                    ? header with { FileSize = (ulong)pcln.Length, MemorySize = (ulong)pcln.Length }
+                    : header)
+            .ToArray();
+        var sections = original.SectionHeaders.ToArray();
+        sections[2] = sections[2] with { Size = (ulong)pcln.Length };
+        sections[3] = sections[3] with { Size = textSize };
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 8);
+        return (BuildGoElf(source, original, headers, sections, Array.Empty<DynamicEntry>(), Array.Empty<RelaRelocation>(), Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+    }
 
     private static ulong AlignPage(ulong value) => checked((value + 0xFFFUL) & ~0xFFFUL);
 

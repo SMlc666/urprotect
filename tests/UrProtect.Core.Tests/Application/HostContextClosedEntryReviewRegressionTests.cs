@@ -1052,7 +1052,8 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             sectionNames,
             selected,
             instructions,
-            relocationIndex!));
+            relocationIndex!,
+            out _));
     }
 
     [Fact]
@@ -1567,6 +1568,82 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             source.AsSpan(checked((int)offset.Value)),
             selected.Value + sizeof(uint));
 
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnknownRelocationTypeCannotSupplyAnUnclassifiedPointerTarget()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var unknown = new RelaRelocation(
+            0x1FFE8,
+            0xDEADBEEF,
+            0,
+            0x1F000,
+            IsPlt: false);
+        var changed = WithDynamicRelocations(file, new[] { unknown });
+
+        Assert.Null(HostContextClosedEntryInventory.TryCreate(changed, selected, out _));
+    }
+
+    [Theory]
+    [InlineData(ElfConstants.RArm64Prel64, "NotPointer")]
+    [InlineData(0xDEADBEEFu, "Unsupported")]
+    [Trait("Category", "Protect")]
+    public void NonAbsoluteRelocationKindsCannotBeInterpretedAsSymbolPlusAddend(
+        uint type,
+        string expectedDisposition)
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var relocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)checked((uint)selected.TableIndex) << 32) | type,
+            0,
+            0x1F000,
+            IsPlt: false);
+        var targetKind = HostContextClosedEntryInventory.TryGetRelocationTarget(
+            file,
+            relocation,
+            sectionSymbol: null,
+            out var target);
+
+        Assert.Equal(expectedDisposition, targetKind.ToString());
+        Assert.Equal(expectedDisposition == "Pointer", target != 0);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RawPointerInNonExecutableSectionMappedByExecutableLoadInvalidatesInventory()
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var hiddenSection = Assert.Single(file.SectionHeaders.Select((section, index) => (section, index)),
+            row => NameOf(file, row.section) == ".note.GNU-stack");
+        var executableLoad = Assert.Single(file.ProgramHeaders, header =>
+            header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
+        var hiddenOffset = executableLoad.Offset + executableLoad.FileSize;
+        var hiddenAddress = executableLoad.VirtualAddress + executableLoad.FileSize;
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)hiddenOffset)),
+            selected.Value + sizeof(uint));
+
+        var sectionHeader = checked((int)(file.Header.SectionHeaderOffset
+            + ((ulong)hiddenSection.index * file.Header.SectionHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(sectionHeader + 8), ElfConstants.ShfAlloc);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(sectionHeader + 16), hiddenAddress);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(sectionHeader + 24), hiddenOffset);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(sectionHeader + 32), sizeof(ulong));
+
+        var loadIndex = Assert.Single(file.ProgramHeaders.Select((header, index) => (header, index)),
+            row => row.header == executableLoad).index;
+        var loadHeader = checked((int)(file.Header.ProgramHeaderOffset
+            + ((ulong)loadIndex * file.Header.ProgramHeaderEntrySize)));
+        var executableSizeThroughHiddenPointer = checked(hiddenAddress - executableLoad.VirtualAddress + sizeof(ulong));
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 32), executableSizeThroughHiddenPointer);
+        BinaryPrimitives.WriteUInt64LittleEndian(source.AsSpan(loadHeader + 40), executableSizeThroughHiddenPointer);
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         AssertInventoryRejects(source, selected);
     }
 
