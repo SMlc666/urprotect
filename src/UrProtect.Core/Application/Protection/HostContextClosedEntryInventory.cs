@@ -93,6 +93,31 @@ internal static class HostContextClosedEntryInventory
         ElfFunctionSymbol selectedFunction,
         BoundedRelocationOffsetIndex relocationIndex,
         out Diagnostic? closedEntryFailureDiagnostic)
+        => TryCreateCore(
+            file,
+            selectedFunction,
+            relocationIndex,
+            allowExactExternalEntry: false,
+            out closedEntryFailureDiagnostic);
+
+    internal static Aarch64IndirectCallClosedEntryEvidence? TryCreateForFunctionOwner(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        BoundedRelocationOffsetIndex relocationIndex,
+        out Diagnostic? closedEntryFailureDiagnostic)
+        => TryCreateCore(
+            file,
+            selectedFunction,
+            relocationIndex,
+            allowExactExternalEntry: true,
+            out closedEntryFailureDiagnostic);
+
+    private static Aarch64IndirectCallClosedEntryEvidence? TryCreateCore(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        BoundedRelocationOffsetIndex relocationIndex,
+        bool allowExactExternalEntry,
+        out Diagnostic? closedEntryFailureDiagnostic)
     {
         closedEntryFailureDiagnostic = null;
         ArgumentNullException.ThrowIfNull(file);
@@ -175,7 +200,9 @@ internal static class HostContextClosedEntryInventory
         }
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span));
-        var material = new StringBuilder("host-context-closed-entry-inventory-v1\n");
+        var material = new StringBuilder(allowExactExternalEntry
+            ? "function-owner-closed-entry-inventory-v1\n"
+            : "host-context-closed-entry-inventory-v1\n");
         material.Append("function=")
             .Append(selectedFunction.Value.ToString("X", CultureInfo.InvariantCulture)).Append(':')
             .Append((selectedFunction.Value + selectedFunction.Size).ToString("X", CultureInfo.InvariantCulture)).Append('\n')
@@ -248,10 +275,14 @@ internal static class HostContextClosedEntryInventory
                     var targetIsInSelectedExtent = instruction.DirectTarget is { } directTarget
                         && directTarget >= selectedFunction.Value
                         && directTarget - selectedFunction.Value < selectedFunction.Size;
+                    var isExactExternalEntry = allowExactExternalEntry
+                        && !isSelectedInstruction
+                        && instruction.DirectTarget == selectedFunction.Value;
                     if (instruction.DirectTarget is not { } target
                         || HasRelocationAt(file, relocationIndex, address)
                         || (!isSelectedInstruction
-                            && targetIsInSelectedExtent)
+                            && targetIsInSelectedExtent
+                            && !isExactExternalEntry)
                         || (isSelectedInstruction
                             && instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
                             && targetIsInSelectedExtent))

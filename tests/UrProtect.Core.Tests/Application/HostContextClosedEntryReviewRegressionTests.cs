@@ -31,6 +31,111 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    [Theory]
+    [InlineData(Aarch64InstructionEncodingFamily.Call26, 32, "HINT")]
+    [InlineData(Aarch64InstructionEncodingFamily.Branch26, 60, "RET")]
+    [Trait("Category", "Protect")]
+    public void GenericClosedEntryInventoryRecordsDirectTransferToExactFunctionStartAsEntryRoot(
+        Aarch64InstructionEncodingFamily family,
+        uint callSiteOffset,
+        string expectedInstruction)
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        // This small fixture does not otherwise use X29 after establishing it.
+        // Clear that stack-derived alias so the direct callee cannot be treated
+        // as able to mutate the caller's saved X30 slot.
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, checked(observer.Value + sizeof(uint)))),
+            0xD503201Fu);
+        var callAddress = checked(observer.Value + callSiteOffset);
+        var originalCall = new AsmStoneAdapter().Decode(
+            BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(FileOffsetOf(file, callAddress))),
+            callAddress);
+        Assert.True(originalCall.IsSuccess, originalCall.Diagnostic);
+        Assert.Equal(expectedInstruction, originalCall.Instruction!.Mnemonic, ignoreCase: true);
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            family,
+            callAddress,
+            selected.Value));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(FileOffsetOf(file, callAddress)), call.Encoding);
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var changedFile = parsed.File!;
+        var changedSelected = Assert.Single(changedFile.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(changedFile));
+
+        Assert.True(ownerProvider.TryProveClosedFunctionEntry(
+            changedFile,
+            changedSelected,
+            changedSelected.Value,
+            checked(changedSelected.Value + changedSelected.Size),
+            out var evidence));
+        Assert.NotNull(evidence);
+        Assert.Equal(changedSelected.Value, evidence!.FunctionStart);
+        Assert.Equal(checked(changedSelected.Value + changedSelected.Size), evidence.FunctionEnd);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GenericClosedEntryInventoryRejectsDirectTransferIntoSelectedInterior()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var callAddress = checked(observer.Value + 60);
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Branch26,
+            callAddress,
+            checked(selected.Value + sizeof(uint))));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        BinaryPrimitives.WriteUInt32LittleEndian(source.AsSpan(FileOffsetOf(file, callAddress)), branch.Encoding);
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var changedFile = parsed.File!;
+        var changedSelected = Assert.Single(changedFile.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(changedFile));
+
+        Assert.False(ownerProvider.TryProveClosedFunctionEntry(
+            changedFile,
+            changedSelected,
+            changedSelected.Value,
+            checked(changedSelected.Value + changedSelected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GenericClosedEntryInventoryStillRejectsUnselectedComputedCall()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var callAddress = checked(observer.Value + 32);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(FileOffsetOf(file, callAddress)),
+            0xD63F0000u); // BLR X0 has no bounded target set.
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var changedFile = parsed.File!;
+        var changedSelected = Assert.Single(changedFile.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(changedFile));
+
+        Assert.False(ownerProvider.TryProveClosedFunctionEntry(
+            changedFile,
+            changedSelected,
+            changedSelected.Value,
+            checked(changedSelected.Value + changedSelected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void FallthroughFromPrecedingExecutableInstructionInvalidatesClosedEntryInventory()

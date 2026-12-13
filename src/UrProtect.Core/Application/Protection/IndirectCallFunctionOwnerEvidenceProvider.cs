@@ -185,7 +185,7 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         var key = (functionStart, selectedFunction.Size);
         if (closedEntryAttempts.Add(key))
         {
-            closedEntryEvidence[key] = HostContextClosedEntryInventory.TryCreate(
+            closedEntryEvidence[key] = HostContextClosedEntryInventory.TryCreateForFunctionOwner(
                 file,
                 selectedFunction,
                 indexedRelocations,
