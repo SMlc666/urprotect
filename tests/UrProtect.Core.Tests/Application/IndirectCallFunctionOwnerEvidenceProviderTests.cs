@@ -1353,6 +1353,54 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryRejectsExternalExitWithLinkRegisterInUndecodedExecutableGap()
+    {
+        var original = CreateGenericFunctionOwnerElfWithWeakGotHook().File;
+        var gapFile = WithExecutableLoadGap(original, out var gapAddress);
+        var source = gapFile.Bytes.ToArray();
+        WriteUInt32(source, 0x200, EncodeAdr(30, 0x1200, gapAddress)); // Root: X30 points at PF_X bytes absent from the route inventory.
+        WriteUInt32(source, 0x204, 0x14000003); // B to the external tail transfer at 0x1210.
+        WriteUInt32(source, 0x208, EncodeAdr(30, 0x1208, 0x5000)); // Selected entry: safe external LR.
+        WriteUInt32(source, 0x20C, 0xD65F03C0); // RET
+        WriteUInt32(source, 0x210, 0xD61F0200); // BR X16: external tail exit.
+        var root = new ElfFunctionSymbol("root", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1200, 8);
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 8);
+        var file = BuildGoElf(
+            source,
+            gapFile,
+            gapFile.ProgramHeaders.ToArray(),
+            gapFile.SectionHeaders.ToArray(),
+            gapFile.DynamicEntries.ToArray(),
+            gapFile.RelaRelocations.ToArray(),
+            gapFile.DynamicSymbols.ToArray(),
+            new[] { root, selected },
+            gapFile.DynamicMetadata);
+        var decoder = new AsmStoneAdapter();
+        var instructionRows = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        foreach (var address in new[] { 0x1200UL, 0x1204UL, 0x1208UL, 0x120CUL, 0x1210UL })
+        {
+            var decoded = decoder.Decode(
+                BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(checked((int)(0x200 + address - 0x1200)), sizeof(uint))),
+                address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructionRows.Add((address, decoded.Instruction!));
+        }
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            file.SectionHeaders.Select(static _ => string.Empty).ToArray(),
+            selected,
+            instructionRows,
+            relocationIndex!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyX27Table()
     {
         var (file, selected) = CreateGoX27DispatchTableElf();
@@ -4091,6 +4139,22 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     }
 
     private static ulong AlignPage(ulong value) => checked((value + 0xFFFUL) & ~0xFFFUL);
+
+    private static uint EncodeAdr(int destinationRegister, ulong instructionAddress, ulong targetAddress)
+    {
+        var displacement = checked((long)targetAddress - (long)instructionAddress);
+        if (destinationRegister is < 0 or > 30
+            || displacement is < -(1L << 20) or > (1L << 20) - 1)
+        {
+            throw new ArgumentOutOfRangeException(nameof(targetAddress));
+        }
+
+        var immediate = unchecked((uint)displacement) & 0x1FFFFFu;
+        return 0x10000000u
+            | ((immediate & 0x3u) << 29)
+            | ((immediate >> 2) << 5)
+            | checked((uint)destinationRegister);
+    }
 
     private static uint EncodeAdrpX16(int pageDelta)
     {

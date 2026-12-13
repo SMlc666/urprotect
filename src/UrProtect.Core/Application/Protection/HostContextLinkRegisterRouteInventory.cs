@@ -254,7 +254,8 @@ internal static class HostContextLinkRegisterRouteInventory
                 failureReason = "stack-slot-budget";
                 return false;
             }
-            if (externalExits[index] && IsUnsafeExit(after.LinkRegister, selectedFunction))
+            if (externalExits[index]
+                && IsUnsafeExit(after.LinkRegister, selectedFunction, file, indexByAddress))
             {
                 failureReason = "unsafe-external-exit";
                 return false;
@@ -1725,8 +1726,7 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         if (value.Kind == LinkValueKind.Address
-            && IsExecutableLoadAddress(file, value.Address)
-            && !decodedInstructionByAddress.ContainsKey(value.Address))
+            && IsUndecodedExecutableAddress(file, value.Address, decodedInstructionByAddress))
         {
             // PF_X memory, including non-code sections and load tails, is an
             // executable destination. A return into bytes absent from the
@@ -1739,10 +1739,23 @@ internal static class HostContextLinkRegisterRouteInventory
             && !value.SelectedCallContinuation;
     }
 
-    private static bool IsUnsafeExit(LinkValue value, ElfFunctionSymbol selectedFunction) =>
+    private static bool IsUnsafeExit(
+        LinkValue value,
+        ElfFunctionSymbol selectedFunction,
+        ElfFile file,
+        Dictionary<ulong, int> decodedInstructionByAddress) =>
         value.Kind == LinkValueKind.Unknown
         || value.MayBeSelectedCallContinuation
-        || value.Kind == LinkValueKind.Address && IsInside(selectedFunction, value.Address);
+        || value.Kind == LinkValueKind.Address
+            && (IsInside(selectedFunction, value.Address)
+                || IsUndecodedExecutableAddress(file, value.Address, decodedInstructionByAddress));
+
+    private static bool IsUndecodedExecutableAddress(
+        ElfFile file,
+        ulong address,
+        Dictionary<ulong, int> decodedInstructionByAddress) =>
+        IsExecutableLoadAddress(file, address)
+        && !decodedInstructionByAddress.ContainsKey(address);
 
     private static bool IsInside(ElfFunctionSymbol function, ulong address) =>
         address >= function.Value && address - function.Value < function.Size;
