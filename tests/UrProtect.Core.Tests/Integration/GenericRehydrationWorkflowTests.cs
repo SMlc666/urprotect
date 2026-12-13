@@ -212,7 +212,7 @@ public sealed class GenericRehydrationTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
-    public void ProductionDefaultRehydrationRequiresClosedEntryForHostContextCallbackClaims()
+    public void ProductionPlanningRejectsHostContextCallbackClaimsWithoutClosedEntryInventory()
     {
         var source = HostContextClosedEntryInventoryTests.CreateFixtureWithExecutableDataSvc();
         var parsed = ElfParser.Parse(source);
@@ -236,27 +236,71 @@ public sealed class GenericRehydrationTests
                 ConsumerId,
                 sourceHash,
                 requestHash));
-        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+        Assert.False(producer.IsSuccess);
+        Assert.Null(producer.ArtifactBytes);
+        Assert.Contains(producer.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+    }
 
-        var result = GenericRehydrationEngine.Rehydrate(
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void PublicationValidatorRejectsRetainedHostContextClaimWhenSourceInventoryIsUnavailable()
+    {
+        var source = HostContextClosedEntryInventoryTests.MakeFixtureLoadSegmentsNonExecutableMetadata(
+            File.ReadAllBytes(Path.Combine(
+                AppContext.BaseDirectory,
+                "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceHash = Sha256(source);
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producer = new ProtectedImageProducer(new ProtectionWorkflow(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
-            producer.ArtifactBytes!,
-            new RehydrationOptions(
-                sourceHash,
-                producer.Role!.RequestSha256,
+            request,
+            new ProtectedImageProducerOptions(
                 UnitId,
                 ProtectedImageProfile.HostContextEntry,
                 ProducerId,
                 ProducerBuild,
                 ConsumerId,
-                ConsumerBuild,
-                HostContextContract.EntrySymbol));
+                sourceHash,
+                requestHash));
+        Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
 
-        Assert.False(result.IsSuccess);
-        Assert.Null(result.NativeImage);
-        Assert.Contains(result.Diagnostics, diagnostic =>
+        var image = ProtectedImageCodec.Decode(
+            producer.ArtifactBytes!,
+            sourceHash,
+            producer.Role!.RequestSha256);
+        Assert.True(image.IsSuccess, string.Join(Environment.NewLine, image.Diagnostics));
+        var operation = Assert.Single(image.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(operation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        Assert.Contains(snapshot.Snapshot!.Extensions.OfType<SemanticIndirectTargetExtension>(), extension =>
+            extension.Target.RuntimeBinding?.StartsWith("aarch64:host-context:", StringComparison.Ordinal) == true);
+
+        var unavailableSource = HostContextClosedEntryInventoryTests.CreateFixtureWithExecutableDataSvc();
+        var unavailableParse = ElfParser.Parse(unavailableSource);
+        Assert.True(unavailableParse.IsSuccess, string.Join(Environment.NewLine, unavailableParse.Diagnostics));
+        var diagnostics = new DiagnosticBag();
+        Assert.False(HostContextCallbackOwnerValidator.ValidateSourceElf(
+            unavailableParse.File!,
+            snapshot.Snapshot,
+            ProtectedImageProfile.HostContextEntry,
+            HostContextContract.EntrySymbol,
+            diagnostics,
+            FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()(unavailableParse.File!)));
+        Assert.Contains(diagnostics.ToArray(), diagnostic =>
             diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+            && diagnostic.Message.Contains("closed-entry HostContext proof context", StringComparison.OrdinalIgnoreCase));
+
     }
 
     [Fact]
@@ -344,7 +388,10 @@ public sealed class GenericRehydrationTests
     [Trait("Category", "Rehydration")]
     public void RetainedOwnerDispatchRejectsPointerAuthenticatedIndirectCallForms()
     {
-        var source = HostContextClosedEntryInventoryTests.CreateFixtureWithExecutableDataSvc();
+        var source = HostContextClosedEntryInventoryTests.MakeFixtureLoadSegmentsNonExecutableMetadata(
+            File.ReadAllBytes(Path.Combine(
+                AppContext.BaseDirectory,
+                "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
@@ -356,7 +403,7 @@ public sealed class GenericRehydrationTests
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
         var producer = new ProtectedImageProducer(new ProtectionWorkflow(
-            new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
+            new FunctionProtectionService(FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()))).Emit(
             source,
             request,
             new ProtectedImageProducerOptions(

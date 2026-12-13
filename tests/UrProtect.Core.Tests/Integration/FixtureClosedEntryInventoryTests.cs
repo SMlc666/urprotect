@@ -1,5 +1,7 @@
 using System.Buffers.Binary;
 using UrProtect.Core.Aarch64Semantics;
+using UrProtect.Core.Application.Protection;
+using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.StructuralElf;
 using UrProtect.Core.Tests.Structural;
 
@@ -7,6 +9,27 @@ namespace UrProtect.Core.Tests.Integration;
 
 public sealed class FixtureClosedEntryInventoryTests
 {
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void StaticCallbackPositiveVariantEstablishesProductionHostContextInventory()
+    {
+        var fixtureBytes = File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/StaticFunctionPointers/liburp-static-function-pointer.so"));
+        var source = FixtureClosedEntryInventoryEvidenceProvider.CreateStaticFunctionPointerClosedEntryVariant(fixtureBytes);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+
+        var proofContext = HostContextProofContextFactory.TryCreate(
+            file,
+            ProtectedImageProfile.HostContextEntry,
+            "urp_entry");
+
+        Assert.NotNull(proofContext);
+        Assert.NotNull(proofContext!.ClosedEntryEvidence);
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void StaticCallbackPositiveVariantDoesNotExposeItsSavedFrameSlotThroughX29()

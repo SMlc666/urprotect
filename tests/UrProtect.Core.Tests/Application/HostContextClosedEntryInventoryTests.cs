@@ -10,6 +10,51 @@ namespace UrProtect.Core.Tests.Application;
 
 public sealed class HostContextClosedEntryInventoryTests
 {
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SharedObjectZeroHeaderEntryDoesNotNeedAnInstructionAtAddressZero()
+    {
+        var source = File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/DynamicImports/liburp-glob-dat-indirect.so"));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.Equal(ElfFileKind.SharedObject, file.Kind);
+        Assert.Equal(0UL, file.Header.Entry);
+        var entry = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == HostContextContract.EntrySymbol);
+
+        var evidence = HostContextClosedEntryInventory.TryCreate(file, entry, out var failure);
+        Assert.NotNull(evidence);
+        Assert.Null(failure);
+
+        var proofContext = HostContextProofContextFactory.TryCreate(
+            file,
+            ProtectedImageProfile.HostContextEntry,
+            HostContextContract.EntrySymbol);
+        Assert.NotNull(proofContext?.ClosedEntryEvidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ExecutableZeroHeaderEntryStillRequiresADecodedInstruction()
+    {
+        var source = File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/DynamicImports/liburp-glob-dat-indirect.so"));
+        BinaryPrimitives.WriteUInt16LittleEndian(source.AsSpan(ElfHeaderOffsets.Type), ElfConstants.TypeExec);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        Assert.Equal(ElfFileKind.StaticExecutable, file.Kind);
+        Assert.Equal(0UL, file.Header.Entry);
+        var entry = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == HostContextContract.EntrySymbol);
+
+        Assert.Null(HostContextClosedEntryInventory.TryCreate(file, entry, out _));
+    }
+
     internal static byte[] CreateFixtureWithExecutableDataSvc()
     {
         var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(

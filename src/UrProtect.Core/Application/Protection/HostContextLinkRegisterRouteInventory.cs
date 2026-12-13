@@ -1521,7 +1521,15 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        AddRoot(file.Header.Entry);
+        // ET_DYN shared objects are entered through loader-resolved symbols,
+        // not through e_entry. In particular, the common zero value may fall
+        // inside an executable PT_LOAD that also carries ELF metadata; it is
+        // not a runtime instruction root. Executable ELF kinds retain the
+        // header entry root, including an entry value of zero.
+        if (file.Kind != ElfFileKind.SharedObject)
+        {
+            AddRoot(file.Header.Entry);
+        }
         foreach (var entry in file.DynamicEntries.Where(entry => entry.Tag is ElfConstants.DtInit or ElfConstants.DtFini))
         {
             AddRoot(entry.Value);

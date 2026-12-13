@@ -211,7 +211,7 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
-    public void ProductionDefaultRehydrationRejectsDynamicImportClaimWithoutClosedEntryInventory()
+    public void ProductionDefaultRehydrationRevalidatesDynamicImportOwnerWithClosedEntryInventory()
     {
         var scenario = CreateScenario();
         var decoded = ProtectedImageCodec.Decode(
@@ -252,11 +252,9 @@ public sealed class DynamicImportOwnerWorkflowTests
             scenario.Source,
             scenario.Artifact,
             options);
-        Assert.False(retainedOwnerResult.IsSuccess);
-        Assert.Null(retainedOwnerResult.NativeImage);
-        Assert.Contains(retainedOwnerResult.Diagnostics, diagnostic =>
-            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
-            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
+        Assert.True(retainedOwnerResult.IsSuccess, string.Join(Environment.NewLine, retainedOwnerResult.Diagnostics));
+        Assert.NotNull(retainedOwnerResult.NativeImage);
+        Assert.Equal(RehydrationRecord.PassedStatus, retainedOwnerResult.Record.Status);
 
         var result = GenericRehydrationEngine.Rehydrate(scenario.Source, tamperedArtifact.ArtifactBytes!, options);
 
@@ -859,7 +857,7 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Protection")]
-    public void SameNameDefinedDynamicExportCannotBeProvenAsImportOwner()
+    public void SameNameDefinedDynamicExportInvalidatesClosedEntryInventoryBeforeImportOwnerProof()
     {
         var source = RebindUndefinedImportNameToEntryExport(
             File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, FixturePath)));
@@ -888,7 +886,7 @@ public sealed class DynamicImportOwnerWorkflowTests
         Assert.False(emitted.IsSuccess);
         Assert.Contains(emitted.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
-            && diagnostic.Message.Contains("same-name", StringComparison.OrdinalIgnoreCase));
+            && diagnostic.Message.Contains("closed-entry inventory", StringComparison.OrdinalIgnoreCase));
     }
 
     [Fact]
