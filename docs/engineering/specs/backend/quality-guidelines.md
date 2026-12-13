@@ -278,8 +278,9 @@ tests plus the relevant malformed-input path:
   hook, and Go's validated bounded read-only indexed `BR X27` tables. ELF
   entry, lifecycle, function-symbol, FDE, IRELATIVE, and IFUNC roots into PLT
   code fail closed, as does fallthrough from outside PLT code into it. A
-  modeled in-image transfer may enter PLT code only at an exact validated
-  stub entry; internal PLT fallthrough remains part of that stub route. Weak-hook routes require
+  admitted direct call may target PLT code only at an exact validated stub
+  entry; internal PLT fallthrough remains part of that stub route. Weak-hook
+  routes require
   exact hook entry and reject mid-sequence ingress; their indirect branch
   mnemonic/register and complete instruction sequence are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
   slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, no

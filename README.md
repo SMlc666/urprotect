@@ -854,8 +854,9 @@ X17` stubs, the bounded undefined weak-function `GLOB_DAT`
 `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's fully validated read-only indexed
 `BR X27` tables. ELF entry, lifecycle, function-symbol, FDE, IRELATIVE, and
 IFUNC roots into PLT code fail closed, as does fallthrough from outside PLT
-code into it. A modeled in-image transfer may enter PLT code only at an exact
-validated stub entry; internal PLT fallthrough remains part of that stub route. Weak-hook
+code into it. An admitted direct call may target PLT code only at an exact
+validated stub entry; internal PLT fallthrough remains part of that stub route.
+Weak-hook
 routes require exact hook entry with no mid-sequence ingress, the expected
 branch mnemonic/register, and exclusive relocation ownership; weak hooks also
 require one `PT_INTERP`, a writable file-backed slot, exact file-offset and
