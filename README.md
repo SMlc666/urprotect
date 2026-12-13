@@ -818,7 +818,7 @@ exact Go `runtime.rt0_go` owner checks before function analysis stops.
 | `aria2` `dynsym:27` | `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable because `.gcc_except_table` unwind routes are not modeled. |
 | `cpio` `dynsym:141` | `IndirectTargetUnresolved` at 92,644; the inventory stops at an unbounded computed BLR at `0x43c0`. |
 | `gnu-tar` `dynsym:240` | `IndirectTargetUnresolved` at 262,292; the inventory stops at an unbounded computed BLR at `0xb560`. |
-| `git` `dynsym:262` | `IndirectTargetUnresolved` at 2,599,656; the inventory stops at BLR `0x207c4`, after loading X3 from `[X19,#8]`, whose target remains unbounded. The selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is outside `PT_GNU_RELRO`; the closed-entry proof does not reach that separate slot check. |
+| `git` `dynsym:262` | `IndirectTargetUnresolved` at 2,599,656; BLR `0x207c4` loads X3 from one of 141 RELATIVE pointer slots in `0x3907f8..0x391530` (stride `0x18`, field `+8`). The table is in writable `.data` outside `PT_GNU_RELRO`, so its exact initial values do not establish an immutable runtime target set. The selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is also outside RELRO; inventory stops before that separate slot check. |
 | `caddy` `dynsym:140` | `FunctionAnalysisIncomplete` at 4,658,444 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
 | `git-lfs` `dynsym:83` | `FunctionAnalysisIncomplete` at 4,621,500 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
 
