@@ -273,14 +273,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
         // HostContext facts do not waive the entry inventory. The application
         // factory may attach a source-bound inventory for the exact entry only
         // after scanning the bounded executable image and validating unwind data.
-        if (proofContext?.TryGetClosedEntryEvidence(
+        if (proofContext is not null)
+        {
+            return proofContext.TryGetClosedEntryEvidence(
                 file,
                 selectedFunction,
                 functionStart,
                 functionEnd,
-                out _) == true)
-        {
-            return true;
+                out _);
         }
 
         if (functionOwnerEvidenceProvider is null
@@ -2028,9 +2028,15 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
         if (value.Kind == FlowValueKind.HostCallback)
         {
-            if (state.ProofContext is not { } proofContext)
+            if (state.ProofContext is not { } proofContext
+                || !proofContext.TryGetClosedEntryEvidence(
+                    file,
+                    selectedFunction,
+                    selectedFunction.Value,
+                    checked(selectedFunction.Value + selectedFunction.Size),
+                    out _))
             {
-                failure = "HostContext callback provenance is unavailable without a validated HostContext entry invocation context.";
+                failure = "HostContext callback provenance is unavailable without source-matched closed-entry evidence for the exact HostContext entry.";
                 return false;
             }
 

@@ -117,8 +117,7 @@ internal static class HostContextCallbackOwnerValidator
         var proofContext = HostContextProofContextFactory.TryCreate(
             source,
             ProtectedImageProfile.HostContextEntry,
-            entrySymbol,
-            functionOwnerEvidenceProvider);
+            entrySymbol);
         if (proofContext is null || proofContext.ClosedEntryEvidence is null)
         {
             diagnostics.Error(

@@ -18,13 +18,12 @@ public static class HostContextProofContextFactory
         ElfFile file,
         ProtectedImageProfile profile,
         string entrySymbol) =>
-        TryCreate(file, profile, entrySymbol, functionOwnerEvidenceProvider: null);
+        TryCreateCore(file, profile, entrySymbol);
 
-    internal static Aarch64HostContextProofContext? TryCreate(
+    private static Aarch64HostContextProofContext? TryCreateCore(
         ElfFile file,
         ProtectedImageProfile profile,
-        string entrySymbol,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+        string entrySymbol)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(entrySymbol);
@@ -62,40 +61,10 @@ public static class HostContextProofContextFactory
         }
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span)).ToLowerInvariant();
-        Aarch64IndirectCallClosedEntryEvidence? closedEntryEvidence;
-        Diagnostic? closedEntryFailureDiagnostic;
-        if (functionOwnerEvidenceProvider is null)
-        {
-            closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(
-                file,
-                entry,
-                out closedEntryFailureDiagnostic);
-        }
-        else
-        {
-            closedEntryFailureDiagnostic = null;
-            if (!functionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
-                    file,
-                    entry,
-                    entry.Value,
-                    checked(entry.Value + entry.Size),
-                    out var suppliedEvidence)
-                || suppliedEvidence is null
-                || suppliedEvidence.FunctionStart != entry.Value
-                || suppliedEvidence.FunctionEnd != checked(entry.Value + entry.Size)
-                || !string.Equals(
-                    suppliedEvidence.SourceSha256,
-                    sourceSha256,
-                    StringComparison.OrdinalIgnoreCase)
-                || string.IsNullOrWhiteSpace(suppliedEvidence.EntryInventoryIdentity))
-            {
-                closedEntryEvidence = null;
-            }
-            else
-            {
-                closedEntryEvidence = suppliedEvidence;
-            }
-        }
+        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(
+            file,
+            entry,
+            out var closedEntryFailureDiagnostic);
         return new Aarch64HostContextProofContext(
             entry,
             sourceSha256,

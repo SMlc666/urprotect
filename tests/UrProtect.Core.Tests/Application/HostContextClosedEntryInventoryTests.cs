@@ -98,6 +98,132 @@ public sealed class HostContextClosedEntryInventoryTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void HostContextCallbackCannotUseFunctionOwnerEvidenceWhenEntryInventoryIsMissing()
+    {
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var function = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        var completeContext = HostContextProofContextFactory.TryCreate(
+            file,
+            ProtectedImageProfile.HostContextEntry,
+            "urp_entry");
+        Assert.NotNull(completeContext);
+        Assert.NotNull(completeContext!.ClosedEntryEvidence);
+
+        var ownerOnlyContext = new Aarch64HostContextProofContext(
+            completeContext.EntryFunction,
+            completeContext.SourceSha256,
+            completeContext.AbiVersion,
+            completeContext.MinimumContextSize,
+            completeContext.ThreadLifetimeContextSize,
+            completeContext.StructSizeOffset,
+            completeContext.CapabilitiesOffset,
+            completeContext.UserDataOffset,
+            completeContext.EmitDiagnosticCallbackOffset,
+            completeContext.CreateImageThreadCallbackOffset,
+            completeContext.JoinImageThreadCallbackOffset,
+            completeContext.ThreadLifetimeCapabilityMask,
+            closedEntryEvidence: null,
+            closedEntryFailureDiagnostic: null);
+        var ownerProvider = new OwnerOnlyEvidenceProvider(file, function);
+        var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
+
+        var analysis = new Aarch64FunctionAnalyzer(
+                new AsmStoneAdapter(),
+                unwindProvider,
+                ownerProvider)
+            .Analyze(file, function, ownerOnlyContext);
+
+        Assert.False(analysis.IsComplete);
+        Assert.Empty(analysis.RuntimeIndirectCallResolutions);
+        Assert.Contains(analysis.Diagnostics, diagnostic =>
+            diagnostic.Code == UrProtect.Core.Diagnostics.DiagnosticCode.IndirectTargetUnresolved);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void HostContextFactoryLeavesMalformedFullInventoryUnavailable()
+    {
+        var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
+            AppContext.BaseDirectory,
+            "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        var marker = Encoding.ASCII.GetBytes("zR\0");
+        var markerOffset = source.AsSpan().IndexOf(marker);
+        Assert.True(markerOffset >= 0);
+        source[markerOffset + 1] = (byte)'L';
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var function = Assert.Single(file.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == "urp_entry");
+        var proofContext = HostContextProofContextFactory.TryCreate(
+            file,
+            ProtectedImageProfile.HostContextEntry,
+            "urp_entry");
+
+        Assert.NotNull(proofContext);
+        Assert.Null(proofContext!.ClosedEntryEvidence);
+        Assert.Equal(
+            UrProtect.Core.Diagnostics.DiagnosticCode.UnwindMetadataMalformed,
+            proofContext.ClosedEntryFailureDiagnostic?.Code);
+    }
+
+    private sealed class OwnerOnlyEvidenceProvider(
+        ElfFile ownerFile,
+        ElfFunctionSymbol ownerFunction) : IAarch64IndirectCallFunctionOwnerEvidenceProvider
+    {
+        public bool TryResolveFunctionOwner(
+            ElfFile file,
+            ulong targetAddress,
+            out Aarch64IndirectCallFunctionOwnerEvidence? evidence)
+        {
+            evidence = null;
+            return false;
+        }
+
+        public bool TryResolveRelativeFunctionPointerOwner(
+            ElfFile file,
+            ulong slotAddress,
+            RelaRelocation relocation,
+            out Aarch64RelativeFunctionPointerOwnerEvidence? evidence)
+        {
+            evidence = null;
+            return false;
+        }
+
+        public bool TryProveClosedFunctionEntry(
+            ElfFile file,
+            ElfFunctionSymbol function,
+            ulong start,
+            ulong end,
+            out Aarch64IndirectCallClosedEntryEvidence? evidence)
+        {
+            evidence = null;
+            if (!ReferenceEquals(file, ownerFile)
+                || function != ownerFunction
+                || start != function.Value
+                || end != function.Value + function.Size)
+            {
+                return false;
+            }
+
+            evidence = new Aarch64IndirectCallClosedEntryEvidence(
+                start,
+                end,
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)),
+                "test-owner-only-not-host-context-inventory");
+            return true;
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RecursiveDirectCallToSelectedEntryInvalidatesClosedEntryInventory()
     {
         var source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
