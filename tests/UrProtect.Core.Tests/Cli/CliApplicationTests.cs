@@ -242,9 +242,11 @@ public sealed class CliApplicationTests
         var diagnostic = Assert.Single(root.GetProperty("diagnostics").EnumerateArray());
         Assert.Equal("IndirectTargetUnresolved", diagnostic.GetProperty("code").GetString());
         Assert.Equal("Error", diagnostic.GetProperty("severity").GetString());
-        Assert.Equal(
-            "BLR target provenance requires a source-digest-bound closed-entry inventory covering incoming direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current symbol/FDE and relocation evidence does not establish that inventory.",
-            diagnostic.GetProperty("message").GetString());
+        var diagnosticMessage = diagnostic.GetProperty("message").GetString() ?? string.Empty;
+        Assert.StartsWith(
+            "BLR target provenance requires a source-digest-bound closed-entry inventory. Producer disposition for source SHA-256 ",
+            diagnosticMessage);
+        Assert.Contains(": function-owner-", diagnosticMessage);
         Assert.False(root.GetProperty("output").GetProperty("published").GetBoolean());
     }
 

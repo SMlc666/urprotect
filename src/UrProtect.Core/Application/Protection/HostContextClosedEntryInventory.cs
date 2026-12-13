@@ -5018,10 +5018,38 @@ internal static class HostContextClosedEntryInventory
         StringBuilder material,
         out string? failureReason)
     {
-        // Some allocated data or metadata shares an executable PT_LOAD. Probe
-        // only its raw words for direct branches into the selected extent; this
-        // bounded ingress check never decodes a data section as a function or
-        // creates a computed-target owner set.
+        // A file-backed executable load must contain a bounded executable code
+        // section. An isolated executable load with only non-code sections has
+        // no source-derived instruction inventory and remains unavailable.
+        for (var programHeaderIndex = 0; programHeaderIndex < file.ProgramHeaders.Count; programHeaderIndex++)
+        {
+            var load = file.ProgramHeaders[programHeaderIndex];
+            if (load.Type != ElfConstants.PtLoad
+                || (load.Flags & ElfConstants.PfX) == 0
+                || load.FileSize == 0)
+            {
+                continue;
+            }
+
+            var hasExecutableSection = file.SectionHeaders.Any(section =>
+                section.Type == ElfConstants.ShtProgbits
+                && (section.Flags & (ShfAlloc | ShfExecInstr)) == (ShfAlloc | ShfExecInstr)
+                && section.Size > 0
+                && section.Address >= load.VirtualAddress
+                && section.Offset >= load.Offset
+                && ContainsRange(load.VirtualAddress, load.FileSize, section.Address, section.Size)
+                && ContainsRange(load.Offset, load.FileSize, section.Offset, section.Size)
+                && section.Address - load.VirtualAddress == section.Offset - load.Offset);
+            if (!hasExecutableSection)
+            {
+                failureReason = $"function-owner-executable-load-without-code-section:{programHeaderIndex}";
+                return false;
+            }
+        }
+
+        // Some allocated data or metadata shares a code-bearing executable
+        // load. Probe its bounded raw words only for direct branches into the
+        // selected extent; this check does not build a CFG or owner set.
         failureReason = null;
         if (selectedSize == 0 || selectedSize > ulong.MaxValue - selectedStart)
         {
