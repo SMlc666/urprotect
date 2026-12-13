@@ -902,6 +902,7 @@ internal static class HostContextClosedEntryInventory
                     return true;
                 }
 
+                string? goX27FailureReason = null;
                 if (instruction.ControlFlow == Aarch64ControlFlowKind.IndirectBranch)
                 {
                     if (!isSelectedInstruction || !instruction.IsIndirectCall)
@@ -956,7 +957,8 @@ internal static class HostContextClosedEntryInventory
                                 out var tableTargets,
                                 out var guardedRange,
                                 out var ownerGuardedRange,
-                                out var validatedTableRange))
+                                out var validatedTableRange,
+                                out goX27FailureReason))
                         {
                             if (!AppendGoRouteFact(routeMaterial, ref routeFacts, address, tableDisposition))
                             {
@@ -991,7 +993,9 @@ internal static class HostContextClosedEntryInventory
                             // hook, and validated read-only indexed-table routes
                             // are admitted; runtime resume/callback branches stay
                             // unresolved.
-                            failureReason = $"go-unbounded-computed-transfer:{address:X}:{instruction.Mnemonic}";
+                            failureReason = goX27FailureReason is { } routeFailure
+                                ? $"go-intra-function-cfg:{routeFailure}"
+                                : $"go-unbounded-computed-transfer:{address:X}:{instruction.Mnemonic}";
                             return true;
                         }
                     }
@@ -1748,13 +1752,15 @@ internal static class HostContextClosedEntryInventory
         out IReadOnlyList<ulong> branchTargets,
         out (ulong Start, ulong End)? guardedTransferRange,
         out (ulong OwnerStart, ulong OwnerEnd)? intraFunctionOwnerGuardedRange,
-        out (ulong TableStart, ulong TableEnd, ulong OwnerStart, ulong OwnerEnd)? validatedJumpTableRange)
+        out (ulong TableStart, ulong TableEnd, ulong OwnerStart, ulong OwnerEnd)? validatedJumpTableRange,
+        out string? failureReason)
     {
         disposition = string.Empty;
         branchTargets = Array.Empty<ulong>();
         guardedTransferRange = null;
         intraFunctionOwnerGuardedRange = null;
         validatedJumpTableRange = null;
+        failureReason = null;
         if (branchAddress < 16
             || branchAddress > ulong.MaxValue - sizeof(uint)
             || owner.FunctionSize > ulong.MaxValue - owner.FunctionAddress
@@ -1847,7 +1853,7 @@ internal static class HostContextClosedEntryInventory
             return true;
         }
 
-        if (TryProveGoIntraFunctionCfgIndexedX27Bound(
+        if (!TryProveGoIntraFunctionCfgIndexedX27Bound(
                 file,
                 goTable,
                 owner,
@@ -1858,8 +1864,13 @@ internal static class HostContextClosedEntryInventory
                 adrpAddress,
                 tableAddress,
                 indexRegister,
-                out var cfgMaxIndex)
-            && ValidateGoReadOnlyIndexedJumpTable(
+                out var cfgMaxIndex,
+                out failureReason))
+        {
+            return false;
+        }
+
+        if (ValidateGoReadOnlyIndexedJumpTable(
                 file,
                 relocations,
                 relrRelocationSlots,
@@ -2170,9 +2181,11 @@ internal static class HostContextClosedEntryInventory
         ulong targetAdrpAddress,
         ulong targetTableAddress,
         int targetIndexRegister,
-        out int maxIndex)
+        out int maxIndex,
+        out string? failureReason)
     {
         maxIndex = -1;
+        failureReason = null;
         if (owner.FunctionSize == 0
             || owner.FunctionSize > 16_384
             || owner.FunctionSize % sizeof(uint) != 0
@@ -2220,52 +2233,11 @@ internal static class HostContextClosedEntryInventory
                 ref hasUnmodeledSpEscape);
         }
 
-        var intraBrTargets = new Dictionary<int, ulong[]>();
-        for (var i = 4; i < count; i++)
+        if (targetAdrpAddress < owner.FunctionAddress
+            || targetAdrpAddress >= owner.FunctionAddress + owner.FunctionSize
+            || (targetAdrpAddress - owner.FunctionAddress) % sizeof(uint) != 0)
         {
-            var addr = owner.FunctionAddress + ((ulong)i * sizeof(uint));
-            if (addr >= targetAdrpAddress)
-            {
-                break;
-            }
-
-            if (words[i] == 0xD61F0360u
-                && (words[i - 1] & 0xFFE0FC1Fu) == 0xF860781Bu
-                && TryResolveAarch64AdrpAddTarget(
-                    addr - (3 * sizeof(uint)),
-                    words[i - 3],
-                    words[i - 2],
-                    (int)((words[i - 1] >> 5) & 31),
-                    out var priorTableAddr)
-                && priorTableAddr % sizeof(ulong) == 0
-                && TryClassifyStraightLineBhiIndexedX27Table(
-                    file,
-                    owner,
-                    decoder,
-                    addr - (3 * sizeof(uint)),
-                    addr,
-                    (int)((words[i - 1] >> 16) & 31),
-                    out var priorSeqStart,
-                    out var priorCount,
-                    out _)
-                && ValidateGoReadOnlyIndexedJumpTable(
-                    file,
-                    relocations,
-                    relrRelocationSlots,
-                    selectedFunction,
-                    priorSeqStart,
-                    priorSeqStart + sizeof(uint),
-                    addr,
-                    priorTableAddr,
-                    priorCount,
-                    singleConstIndex: null,
-                    "intra-dominator",
-                    out _,
-                    out var priorTargets,
-                    out _))
-            {
-                intraBrTargets[i] = priorTargets.Distinct().ToArray();
-            }
+            return false;
         }
 
         var targetIndex = checked((int)((targetAdrpAddress - owner.FunctionAddress) / sizeof(uint)));
@@ -2273,6 +2245,95 @@ internal static class HostContextClosedEntryInventory
         if (targetBranchIndex >= count)
         {
             return false;
+        }
+
+        var intraBrTargets = new Dictionary<int, ulong[]>();
+        for (var i = 3; i < count; i++)
+        {
+            var branchAddress = owner.FunctionAddress + ((ulong)i * sizeof(uint));
+            if (i == targetBranchIndex
+                || words[i] != 0xD61F0360u
+                || (words[i - 1] & 0xFFE0FC1Fu) != 0xF860781Bu)
+            {
+                continue;
+            }
+
+            var adrpAddress = branchAddress - (3 * sizeof(uint));
+            var baseRegister = (int)((words[i - 1] >> 5) & 31);
+            var indexRegister = (int)((words[i - 1] >> 16) & 31);
+            if (baseRegister == indexRegister
+                || baseRegister is 27 or 31
+                || indexRegister is 27 or 31
+                || !TryResolveAarch64AdrpAddTarget(
+                    adrpAddress,
+                    words[i - 3],
+                    words[i - 2],
+                    baseRegister,
+                    out var siblingTableAddress)
+                || siblingTableAddress % sizeof(ulong) != 0)
+            {
+                continue;
+            }
+
+            IReadOnlyList<ulong>? siblingTargets = null;
+            if (TryClassifyStraightLineBhiIndexedX27Table(
+                    file,
+                    owner,
+                    decoder,
+                    adrpAddress,
+                    branchAddress,
+                    indexRegister,
+                    out var sequenceStart,
+                    out var entryCount,
+                    out _)
+                && ValidateGoReadOnlyIndexedJumpTable(
+                    file,
+                    relocations,
+                    relrRelocationSlots,
+                    selectedFunction,
+                    sequenceStart,
+                    sequenceStart + sizeof(uint),
+                    branchAddress,
+                    siblingTableAddress,
+                    entryCount,
+                    singleConstIndex: null,
+                    "intra-sibling-bhi",
+                    out _,
+                    out var guardedTargets,
+                    out _))
+            {
+                siblingTargets = guardedTargets;
+            }
+            else if (TryClassifyConstantIndexX27Table(
+                         file,
+                         owner,
+                         adrpAddress,
+                         indexRegister,
+                         out var movAddress,
+                         out var constantIndex)
+                     && ValidateGoReadOnlyIndexedJumpTable(
+                         file,
+                         relocations,
+                         relrRelocationSlots,
+                         selectedFunction,
+                         movAddress,
+                         movAddress + sizeof(uint),
+                         branchAddress,
+                         siblingTableAddress,
+                         constantIndex + 1,
+                         singleConstIndex: constantIndex,
+                         $"intra-sibling-const-{constantIndex}",
+                         out _,
+                         out var constantTargets,
+                         out _))
+            {
+                siblingTargets = constantTargets;
+            }
+
+            if (siblingTargets is not null)
+            {
+                intraBrTargets[i] = siblingTargets.Distinct().ToArray();
+            }
         }
 
         var wideningThresholds = thresholdSet.ToArray();
@@ -2340,6 +2401,7 @@ internal static class HostContextClosedEntryInventory
                 var curIdx = state.GetReg(targetIndexRegister);
                 if (!curIdx.IsBounded || curIdx.Min < 0 || curIdx.Max >= MaximumIndexedJumpTableEntries)
                 {
+                    failureReason = $"cfg-index-out-of-range:{owner.FunctionAddress + ((ulong)idx * sizeof(uint)):X}:x{targetIndexRegister}";
                     return false;
                 }
 
@@ -2399,9 +2461,18 @@ internal static class HostContextClosedEntryInventory
                 continue;
             }
 
-            if (insn.ControlFlow is Aarch64ControlFlowKind.Return or Aarch64ControlFlowKind.IndirectBranch)
+            if (insn.ControlFlow == Aarch64ControlFlowKind.Return)
             {
                 continue;
+            }
+
+            if (insn.ControlFlow == Aarch64ControlFlowKind.IndirectBranch)
+            {
+                // Every reachable sibling X27 table must have a separately
+                // validated edge set above. Stopping here would drop its CFG
+                // successors and could hide a back-edge into this table.
+                failureReason = $"unmodeled-sibling-branch:{owner.FunctionAddress + ((ulong)idx * sizeof(uint)):X}";
+                return false;
             }
 
             if (insn.ControlFlow == Aarch64ControlFlowKind.ConditionalBranch)
@@ -2478,6 +2549,16 @@ internal static class HostContextClosedEntryInventory
             var next = state;
             if (insn.ControlFlow == Aarch64ControlFlowKind.DirectCall)
             {
+                if (insn.DirectTarget is { } intraFunctionCallTarget
+                    && intraFunctionCallTarget >= owner.FunctionAddress
+                    && intraFunctionCallTarget < owner.FunctionAddress + owner.FunctionSize)
+                {
+                    var calleeEntryState = state.ClearReg(30).WithoutCmp();
+                    EnqueueSuccessor(
+                        checked((int)((intraFunctionCallTarget - owner.FunctionAddress) / sizeof(uint))),
+                        calleeEntryState);
+                }
+
                 if (insn.DirectTarget is { } directCallTarget
                     && IsGoProvablyNonReturningDirectCall(
                         file,
@@ -2577,6 +2658,7 @@ internal static class HostContextClosedEntryInventory
             || idxInterval.Max >= MaximumIndexedJumpTableEntries
             || brInterval != idxInterval)
         {
+            failureReason = $"cfg-index-state-unproven:{targetAdrpAddress:X}:x{targetIndexRegister}";
             return false;
         }
 

@@ -1664,6 +1664,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("flag-preserving-cmp-guard", "signed-ge-without-nonnegative-proof")]
     [InlineData("constant-index", "constant-index-shifted-movz")]
     [InlineData("call-clobbered-x19", "none")]
+    [InlineData("intra-function-call-target-clobbers-index", "none")]
+    [InlineData("cfg-table-with-sibling-constant-route", "none")]
     [InlineData("sp-subtraction", "none")]
     [InlineData("overlapping-wide-store", "none")]
     [Trait("Category", "Protect")]
@@ -1681,6 +1683,17 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence));
         Assert.Null(evidence);
+        if (variant == "cfg-table-with-sibling-constant-route")
+        {
+            Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider)
+                .TryGetClosedEntryFailure(
+                    file,
+                    selected,
+                    selected.Value,
+                    checked(selected.Value + selected.Size),
+                    out var failure));
+            Assert.Contains("cfg-index-out-of-range:122C:x2", failure!.Disposition, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     [Theory]
@@ -3436,6 +3449,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var useConstant = variant == "constant-index"
             && mutation is "none" or "constant-index-shifted-movz";
         var useChained = variant == "chained-cfg-dominating-bhi" && mutation == "none";
+        var useSiblingConstantRoute = variant == "cfg-table-with-sibling-constant-route";
         var names = new[] { "dispatch", "selected", "other0", "other1" };
         var instructions = new List<uint>();
         var tableCount = 3;
@@ -3443,7 +3457,48 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         const ulong tableAddress = 0x2300;
         const int secondTableOffset = 0x340;
 
-        if (variant == "call-clobbered-x19")
+        if (variant == "intra-function-call-target-clobbers-index")
+        {
+            instructions.AddRange(new uint[]
+            {
+                0x94000000, // BL the intra-function helper at index 8.
+                0xD2800004, // MOV X4, #0
+                0xF100089F, // CMP X4, #2
+                0x540000E8, // B.HI selected (patched after layout).
+                0xB0000002, // ADRP X2, table page
+                0x910C0042, // ADD X2, X2, #0x300
+                0xF864785B, // LDR X27, [X2, X4, LSL #3]
+                0xD61F0360, // BR X27
+                0xD2800C84, // helper: MOV X4, #100
+                0x17FFFFFB, // B back to ADRP index 4, bypassing the guard.
+            });
+        }
+        else if (useSiblingConstantRoute)
+        {
+            tableCount = 2;
+            instructions.AddRange(new uint[]
+            {
+                0xD2800002, // MOV X2, #0
+                0x14000005, // B +5 to CMP at index 6
+                0xD503201F,
+                0xD503201F,
+                0xD503201F,
+                0xD503201F,
+                0xF100085F, // CMP X2, #2
+                0x5400000A, // B.GE selected (patched after layout).
+                0xB0000003, // ADRP X3, first table page
+                0x910C0063, // ADD X3, X3, #0x300
+                0xF862787B, // LDR X27, [X3, X2, LSL #3]
+                0xD61F0360, // BR X27: CFG-proven table, targets index 12.
+                0xD2800C82, // sibling: MOV X2, #100
+                0xD2800004, // MOV X4, #0
+                0xB0000005, // ADRP X5, second table page
+                0x910D00A5, // ADD X5, X5, #0x340
+                0xF86478BB, // LDR X27, [X5, X4, LSL #3]
+                0xD61F0360, // BR X27: constant-index sibling targets index 8.
+            });
+        }
+        else if (variant == "call-clobbered-x19")
         {
             instructions.AddRange(new uint[]
             {
@@ -3607,6 +3662,17 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             instructions[3] = 0x5400000Au | checked((uint)((selectedIdx - 3) << 5));
         }
 
+        if (variant == "intra-function-call-target-clobbers-index")
+        {
+            instructions[0] = 0x94000000u | 8u;
+            instructions[3] = 0x54000008u | checked((uint)((selectedIdx - 3) << 5));
+        }
+
+        if (useSiblingConstantRoute)
+        {
+            instructions[7] = 0x5400000Au | checked((uint)((selectedIdx - 7) << 5));
+        }
+
         if (variant is "sp-subtraction" or "overlapping-wide-store")
         {
             instructions[3] = 0x94000000u | checked((uint)(selectedIdx - 3));
@@ -3634,17 +3700,29 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         {
             var entryTarget = mutation == "interior-target" && i == 1
                 ? selectedAddr + 4
-                : useChained && i == 0
-                    ? 0x1200UL + (6 * 4)
-                    : selectedAddr;
+                : useSiblingConstantRoute && i == 0
+                    ? 0x1200UL + (12 * 4)
+                    : useChained && i == 0
+                        ? 0x1200UL + (6 * 4)
+                        : selectedAddr;
             WriteUInt64(source, tableOffset + (i * 8), entryTarget);
             if (useChained)
             {
                 WriteUInt64(source, secondTableOffset + (i * 8), selectedAddr);
             }
+
+            if (useSiblingConstantRoute)
+            {
+                WriteUInt64(
+                    source,
+                    secondTableOffset + (i * 8),
+                    i == 0 ? 0x1200UL + (8 * 4) : selectedAddr);
+            }
         }
 
-        var tableSpan = useChained ? (ulong)(secondTableOffset + (tableCount * 8) - tableOffset) : (ulong)(tableCount * 8);
+        var tableSpan = useChained || useSiblingConstantRoute
+            ? (ulong)(secondTableOffset + (tableCount * 8) - tableOffset)
+            : (ulong)(tableCount * 8);
         var programHeaders = original.ProgramHeaders
             .Select(header => header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0
                 ? header with { FileSize = textSize, MemorySize = textSize }
