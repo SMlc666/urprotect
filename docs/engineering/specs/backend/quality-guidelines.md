@@ -233,49 +233,92 @@ tests plus the relevant malformed-input path:
   exception/unwind landing-pad routes; symbol extents, FDE ownership, and
   relocation records alone do not prove this inventory. The HostContext profile
   may attach evidence only through `HostContextProofContextFactory` for its
-  exact dynamic entry after bounded source validation. The generic producer
+  exact dynamic entry after bounded source validation. Generic function-owner
+  evidence cannot substitute for missing HostContext closed-entry evidence at
+  planning or publication. The generic producer
   accepts at most 16 MiB of source, 4 MiB of allocated executable-section bytes,
   1,000,000 route facts, 8 MiB of route-identity text, and 1,048,576
-  link-register route instructions, plus a 4 MiB raw direct-ingress probe over
-  allocated non-executable sections mapped by `PF_X` loads. The separate Go
+  link-register route instructions and a 4 MiB executable-data probe. The Go
   path retains its own 64 MiB source / 32 MiB executable-section / 64 MiB
-  pclntab / 2,000,000 function caps and a separate 32 MiB direct-ingress probe.
+  pclntab / 2,000,000 function caps, 1,000,000 route facts, 32 MiB route
+  material, 1,048,576 LR-route instruction cap, and a separate 32 MiB
+  executable-data probe. Raw pointer checks are separately bounded by the
+  generic 16 MiB and Go 64 MiB source caps.
   Every nonempty file-backed `PF_X PT_LOAD` must contain a mapped allocated
   executable section; an isolated executable load with only data/metadata
-  leaves inventory unavailable. The probe checks aligned raw words only for
-  direct branch encodings into the selected extent; it does not decode data as
-  functions or collect owners.
-  Every executable section must be allocated, file-backed by
+  leaves inventory unavailable. Executable-data probes inspect allocated
+  non-code sections mapped by `PF_X` loads for control-transfer and exception
+  encodings; raw aligned pointer scans cover non-code regions and gaps for
+  selected-interior pointers. They do not decode data as functions or collect
+  computed-target owners.
+  Every executable load must be file-backed without a memory tail, aligned,
+  non-overlapping, and contain mapped executable code. Every executable
+  section must be allocated, file-backed by
   exactly one validated executable load, aligned, non-overlapping, and within
   its path's byte budget; every word in those sections must decode. The
   section name table is required. ELF entry, defined function, lifecycle, and
   FDE roots plus direct targets and fallthroughs into executable memory must
-  resolve to a decoded executable section. A load with an omitted memory tail,
-  overlapping executable extent, an uncovered root/target, an undecodable word,
-  or a fallthrough into an unscanned executable gap fails closed. Executable
-  load bytes outside those sections are not treated as code or as an owner set.
+  resolve to a decoded executable section. A data-only executable load,
+  omitted memory tail, overlapping executable extent, uncovered root/target,
+  undecodable word, or fallthrough into an unscanned executable gap fails
+  closed. Allocated non-`SHF_EXEC` sections sharing a `PF_X` load are bounded
+  probed for control-transfer and exception encodings; non-code load gaps are
+  raw-pointer-probed for pointers into the selected interior. Non-allocated
+  metadata is excluded because it is not runtime-mapped. Executable load bytes
+  outside decoded sections are not treated as code or as an owner set.
   Direct transfers and preceding-instruction fallthrough into the selected
   interior are rejected; an exact entry route is recorded only when its source
   is modeled. A second defined non-local dynamic symbol at
   the exact selected entry, including a same-address alias, is rejected; only
   the selected dynamic-symbol row supplies the HostContext ABI seed. Nonselected
-  computed transfers fail closed except exact executable PLT `BR X17` stubs and
+  computed transfers fail closed except exact executable PLT `BR X17` stubs,
   the bounded undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16`
-  hook route. The weak hook requires one `PT_INTERP`, a writable file-backed
-  slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, and
-  exclusive relocation-writer proof; a writable slot outside RELRO remains
-  mutable and cannot close the route. The PLT route retains its exact stub and
-  relocation checks. An FDE identifies a call site's source range but does not
-  bound its BLR destination. Selected
+  hook, and Go's validated bounded read-only indexed `BR X27` tables. PLT and
+  weak-hook routes require exact stub entry and reject mid-sequence ingress;
+  their indirect branch mnemonic/register and complete instruction sequence
+  are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
+  slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, no
+  same-name loader-visible definition, and exclusive RELA/RELR
+  relocation-writer proof; a slot outside RELRO remains mutable. The same-name
+  check covers eligible dynamic definitions and scans at most 2,000,000
+  aggregate `SHT_SYMTAB` rows, including non-function symbol types; malformed
+  or over-budget static tables make the weak-hook inventory unavailable. Go
+  table routes require the exact guard, ADRP/ADD base, and indexed-load
+  sequence, immutable table bytes, and validated destinations. No Go
+  startup-main, async-preemption, SVC, or runtime callback
+  waiver bounds a computed destination. An FDE identifies a call site's source
+  range but does not bound its BLR destination. Selected
   non-call computed transfers fail closed, and selected BLR self-recursion is
   rejected because its callee-entry state is not merged into the original
-  function-entry seed. The exact X30 return provenance is followed across
-  decoded direct flow and modeled call continuations;
+  function-entry seed. The X30 return provenance is followed over modeled
+  roots and reachable flow, including sibling Go functions and modeled call
+  targets;
   unknown, clobbered, or selected-interior return routes are not treated as
   ordinary exits. Generic inventories use at most 1,000,000 route facts and
   8 MiB of route-identity text. A source-digest-bound producer rejection
   disposition may identify the first unsupported route in diagnostics, but it
   never satisfies inventory validation or authorizes a call.
+- The bounded Go route analyzer treats saved-PC restores and runtime callbacks
+  as unresolved computed transfers unless they match the exact validated
+  indexed-table contract above. It does not waive `SVC`, authenticated branches,
+  or image-wide X30 routes based on a function name, FDE, or startup thunk. The
+  Go inventory inspects every word in its bounded executable sections for
+  computed transfers and structural direct/fallthrough routes; LR state only
+  propagates along modeled roots and reachable edges. Its limits are 64 MiB of
+  source, 32 MiB of executable sections, 64 MiB of pclntab, 2,000,000 functions,
+  1,000,000 route facts, 32 MiB of route material, 1,048,576 LR-route
+  instructions, and 32 MiB of executable-data probe.
+- Relocation target classification is type-specific: only modeled absolute
+  pointer kinds such as `ABS64`, `RELATIVE`, `GLOB_DAT`, and `JUMP_SLOT` resolve
+  as pointer values. Known PC-relative, instruction, and TLS kinds do not use
+  a generic `S + A` pointer formula; unknown or unsupported write kinds fail
+  closed.
+  RELR writes participate in protected-slot and executable-pointer checks.
+- The Go CFG proof uses decoded operand and memory-effect classes for MOVZ
+  shifts, SP arithmetic and aliases, stack-derived escapes, flags, all
+  destination registers, pair and atomic write footprints, and Go/unknown-ABI
+  call clobbers. Saved X30 state is restored only from an exact full-width
+  slot; uncertain footprints or decoder outputs invalidate affected facts.
 - The inventory includes ELF entry, function-symbol entries, and loader
   `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots. Lifecycle arrays must
   be bounded, file-backed, loader-stable (writable arrays require exact
@@ -292,8 +335,11 @@ tests plus the relevant malformed-input path:
   BLR claim from the source at the publication boundary, including HostContext
   X0 field identity and guard proof; retained target metadata cannot prove
   itself. An entry symbol or FDE alone never satisfies the gate.
-- HostContext callback rederivation is claim-specific. The loader profile alone
-  does not make every selected helper a HostContext callback entry. A retained
+- HostContext callback rederivation is claim-specific and begins with a
+  source-validated exact `HostContextProofContextFactory` context; a generic
+  function-owner provider cannot fill a missing HostContext inventory during
+  planning or publication. The loader profile alone does not make every
+  selected helper a HostContext callback entry. A retained
   HostContext callback claim always requires source rederivation. With no such
   claim, an exact selected `urp_entry` containing a BLR that does not satisfy
   the complete source-bound TLSDESC validator must still be analyzed and its
@@ -318,6 +364,14 @@ tests plus the relevant malformed-input path:
   documented HostContext argument. The inventory does not enumerate jump-table
   owners or establish general BLR support; `child.general-ownership` remains
   open.
+- Hosted Slice 10 evidence is run
+  [#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165),
+  green at code/evidence head `e70956d5e1476ecd9e348bde75f88f27058d3246`.
+  Its artifact verifies 18 existing positives and no new positives. It predates
+  review-fix checkpoints `1270131` and `eb16965` and does not verify that code
+  or a later docs update. The follow-up has focused local test evidence only;
+  sanitized local evidence did not retain the six raw row inputs for a new
+  replay.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

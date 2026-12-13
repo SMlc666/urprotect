@@ -803,17 +803,21 @@ at code/evidence head `a424d30`; #48880649018 at `4e54397`,
 #48652766223 at `1821236`, #48644979423 at `85d092e`, and #48567233394 at
 `c5c51ba` and #48838658504 at `b9aaa68` are historical hosted records.
 Nightly and release remain open. Run #48896046842 confirms the re-review 9
-code fix `de2561b` at code/evidence head `986bec0`. This documentation commit
-becomes the PR head; its CI is documentation confirmation and does not
-re-verify the matrix.
+code fix `de2561b` at code/evidence head `986bec0`. This is historical Slice 8
+evidence; it is superseded by the Slice 10 hosted record below and does not
+verify the later Slice 10 review fixes.
 
-**Slice 10 current local replays.** All six pinned Release CLI runs exit 4 at
-`SemanticPlan`, publish no candidate, and remain `CandidateNeedsValidation`.
-The generic inventory now records source-digest-bound reasons for its first
-unbounded or unsupported route; caddy and git-lfs pass the closed-entry and
-exact Go `runtime.rt0_go` owner checks before function analysis stops.
+### Elimination Slice 10: bounded closed-entry inventory producer
 
-| Row | Current local result |
+The table below records the last six locked Release CLI replays before review
+checkpoints `1270131` and `eb16965`. Those runs exited 4 at `SemanticPlan`,
+published no candidate, and retained `CandidateNeedsValidation`. They are not
+fresh replays of those checkpoints: sanitized evidence removed the locked raw members,
+and the repository's acquisition and execution path is CI-only. The current
+review-follow-up code therefore has focused local regression evidence, but no
+new six-row CLI replay claim.
+
+| Row | Last local result before review-follow-up fixes |
 | --- | --- |
 | `aria2` `dynsym:27` | `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable because `.gcc_except_table` unwind routes are not modeled. |
 | `cpio` `dynsym:141` | `IndirectTargetUnresolved` at 92,644; the inventory stops at an unbounded computed BLR at `0x43c0`. |
@@ -822,27 +826,51 @@ exact Go `runtime.rt0_go` owner checks before function analysis stops.
 | `caddy` `dynsym:140` | `FunctionAnalysisIncomplete` at 4,658,444 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
 | `git-lfs` `dynsym:83` | `FunctionAnalysisIncomplete` at 4,621,500 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
 
-These dispositions describe the observed source and first producer blocker;
+These dispositions identify the observed source and first producer blocker;
 they do not prove that any unresolved target set is impossible. The generic
 producer is bounded to 16 MiB of source, 4 MiB of allocated executable-section
 bytes, 1,000,000 route facts, 8 MiB of route-identity text, and 1,048,576
-link-register route instructions, plus a separate 4 MiB raw direct-ingress
-probe over allocated non-`SHF_EXEC` sections mapped by `PF_X` loads. It decodes
-mapped allocated executable sections. Every nonempty file-backed `PF_X`
-`PT_LOAD` must contain a mapped allocated executable section; a data-only
-executable load leaves the inventory unavailable. The separate probe checks
-aligned raw words only for direct-branch encodings into the selected extent; it
-does not decode data as functions or collect BLR owners. `PF_X` loads remain
-the memory-permission authority; uncovered roots, direct targets, fallthroughs,
-ambiguous mappings, malformed sections, probe-budget exhaustion, and
-unsupported unwind data fail closed. The Go path uses its separate bounded
-pclntab/function inventory and 32 MiB direct-ingress probe. FDE membership
-identifies a call site's source range but never supplies its BLR destination. The exact
-weak-function `GLOB_DAT` hook exception requires one `PT_INTERP`, a writable
-file-backed slot wholly and exactly mapped by one `PT_GNU_RELRO`, and exclusive
-relocation-writer proof. Rehydration rederives the closed-entry inventory and
-HostContext X0 callback/guard proof from the source ELF before Native Image
-publication. External DSOs, host callbacks that re-enter the selected function,
+link-register route instructions. The Go path has separate limits of 64 MiB of
+source, 32 MiB of executable-section bytes, 64 MiB of pclntab bytes, 2,000,000
+functions, 1,000,000 route facts, 32 MiB of route material, 1,048,576
+link-register route instructions, and a 32 MiB direct-ingress probe. Each path
+also bounds its executable-data probe (4 MiB generic, 32 MiB Go).
+
+`PF_X PT_LOAD` flags remain the runtime permission authority. Every executable
+load must be file-backed without a memory tail, aligned, non-overlapping, and
+contain mapped allocated executable code; a data-only executable load leaves
+the inventory unavailable. Every allocated executable section must map to
+exactly one such load, be aligned and non-overlapping, and decode word by word.
+Direct roots, targets, and fallthroughs into executable memory must resolve to
+those decoded sections. Allocated non-`SHF_EXEC` sections that share a `PF_X`
+load are bounded-probed for control-transfer and exception encodings; non-code
+load gaps are raw-pointer-probed. Non-allocated metadata is not runtime-mapped
+and is excluded. These checks do not turn data into functions or create a
+general BLR-owner set. Uncovered roots/targets, unmapped gaps, malformed
+sections, unsupported unwind routes, and budget exhaustion fail closed.
+
+Nonselected computed transfers fail closed except exact executable PLT `BR
+X17` stubs, the bounded undefined weak-function `GLOB_DAT`
+`ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's fully validated read-only indexed
+`BR X27` tables. PLT and weak-hook routes require exact stub entry, no
+mid-sequence ingress, the expected branch mnemonic/register, and exclusive
+relocation ownership; weak hooks also require one `PT_INTERP`, a writable
+file-backed slot, exact file-offset and memory coverage by one
+`PT_GNU_RELRO`, no same-name loader-visible definition in dynamic symbols or
+the at-most-2,000,000-row bounded static-symbol scan (malformed or over-budget
+tables fail closed), and no overlapping RELA or RELR writer. Go table routes
+require the exact guard and base/load sequence, bounded immutable table
+bytes, and validated destinations; no startup, async-preemption, signal-return,
+or other runtime callback waiver closes an unbounded computed route. An FDE
+identifies a call site's source range but never bounds its BLR destination. The image-wide
+X30 route proof checks modeled roots and reachable flow; it does not accept
+unknown returns or destinations in non-decoded executable memory. Rehydration
+rederives the closed-entry inventory from the same source digest before Native
+Image publication. HostContext X0 callback evidence can only come from the
+exact HostContext proof context; a generic function-owner provider cannot
+substitute for missing HostContext closed-entry evidence.
+
+External DSOs, host callbacks that re-enter the selected function,
 signal-context edits, and external `longjmp`/context-restore implementations
 are outside this image-local inventory scope. `child.general-ownership`
 remains open. Round 4 also invalidates
@@ -871,6 +899,29 @@ loader, lifecycle, instruction-relocation, and LR-route lookups reuse it.
 Re-review 5 also closes saved-X30 invalidation gaps for 16-byte CASP/STXP
 writes and stack-derived aliases copied or spilled before an unknown call.
 Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
+Review-fix checkpoints `1270131` and `eb16965` close AGY's eight findings at
+their shared producer/proof boundaries: HostContext planning and publication
+require the exact HostContext closed-entry context without a generic-owner
+fallback; Go BLR/FDE membership no longer acts as a destination proof, and the
+X30 route scan includes sibling Go functions and modeled call targets; `PF_X`
+loads, non-code regions, and raw data-pointer paths are included in bounded
+route checks; PLT/weak-GOT entries require exact entry, register, sequence, and
+RELA/RELR writer checks and reject same-name loader-visible definitions in
+dynamic symbols and bounded static symbol tables, including non-function
+symbols; Go `SVC` and runtime-resume waivers are removed except
+the exact validated read-only X27 table route; CFG state tracks MOVZ shifts,
+SP aliases, call clobbers, flags, destination registers, and full memory write
+footprints; and relocation results are accepted only for supported pointer
+types. Regression coverage was run locally: the relevant DirectInvoker filters
+passed 290/290, `FunctionProtectionTests` passed 90/90, closed-entry and
+rehydration filters passed 7/7, write/provenance filters passed 10/10, Go
+computed-transfer filters passed 21/21, and terminal-range positives and
+negatives passed 7/7. The weak-GOT symbol/route regression filters also passed
+15/15 after the static-export fix. These are focused checks, not hosted
+validation or a fresh six-row replay. No selector was broadened, no new
+positive is claimed, and
+`child.general-ownership` remains open.
+
 The Slice 8-era local replays all rejected before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
 offsets; Slice 10's newer local outcomes are listed above. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
@@ -926,18 +977,18 @@ failing, and 24 skipped; `managed-tests` passed 1236/1236; `protection-and-tls`
 passed its 60-row transformed TLS runtime matrix; and the PR-tier real-sample
 gate checked 100 projects and all layers.
 
-The latest hosted observation recorded here is director-verified run
-[#49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127):
-PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
-`3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`. It reported
-18 successful checks, 0 failing, and 24 skipped; `managed-tests` passed
-1249/1249; `protection-and-tls` passed its 60-row transformed TLS runtime
-matrix (10 accepted, 15 profile-inapplicable, 35 open, 0 outer
-environment-unavailable) and promoted the glibc current-thread HostContext
-general-dynamic, initial-exec, local-dynamic, and TLSDESC tuples; and the
-PR-tier real-sample gate checked 100 projects and all layers. This hosted run
-verifies `3d58203` only, before the round-8 local changes below; it does not
-verify those later edits. The preceding failed run
+The latest hosted observation recorded here is run
+[#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165):
+PR #63 `pull_request`, branch `feat/closed-entry-inventory`, full head
+`e70956d5e1476ecd9e348bde75f88f27058d3246`, conclusion `success`; all required
+CI jobs were green. Its real-sample artifact verifies the existing 18
+positives and records no new positives. This hosted run predates review-fix
+checkpoints `1270131` and `eb16965` and does not verify that code or this
+documentation checkpoint. The preceding PR #62 observation
+[#49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127)
+at `3d58203fab9b3b14e0516f52d83e674e2150aa8a` remains historical; it reported
+18 successful checks, 0 failing, and 24 skipped, with `managed-tests` at
+1249/1249 and the 60-row transformed TLS runtime matrix green. Its preceding failed run
 [#49024295557](https://github.com/SMlc666/urprotect/actions/runs/49024295557)
 remains historical: it recorded 1248/1249 managed tests and the architecture
 boundary failure, both corrected by the commits included in `3d58203`.
