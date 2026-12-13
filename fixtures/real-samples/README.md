@@ -700,14 +700,14 @@ Run #48896046842 confirms the confirmation re-review 9 code fix `de2561b` at
 code/evidence head `986bec0`. This documentation commit becomes the PR head;
 its CI is documentation confirmation and does not re-verify the matrix.
 
-| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48896046842` / `986bec0` | Current local CLI outcome after confirmation re-review 9 fixes |
+| Row | Source-derived BLR target | Historical hosted outcome at `c5c51ba` | Hosted outcome at `#48896046842` / `986bec0` | Current local CLI outcome after the Slice 10 producer |
 | --- | --- | --- | --- | --- |
-| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Same classification and offset; no candidate. |
-| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Same classification and offset; no candidate. |
-| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | Same classification and offset; no candidate. |
-| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656. | Same classification and offset; no candidate; slot also fails RELRO. |
-| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`. | Same classification and offset; no candidate. |
-| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`. | Same classification and offset; no candidate. |
+| `aria2` `dynsym:27`, X3 at 4,740 | X0 object → vtable load → slot at `+32`; selected-function evidence does not bound the runtime object class or virtual-slot target set. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 4,740. | Exit 4, no candidate; `IndirectTargetUnresolved` at 4,740. Source-bound disposition: `.gcc_except_table` unwind routes are not modeled. |
+| `cpio` `dynsym:141`, X3 at 92,644 | X28 parser state → callback load from malloc-backed descriptor state; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 92,644. | Exit 4, no candidate; `IndirectTargetUnresolved` at 92,644. Inventory blocker: unbounded computed BLR at `0x43c0`, separate from the selected parser callback. |
+| `gnu-tar` `dynsym:240`, X3 at 262,292 | Its own locked bytes show X28 parser state → callback load; no bounded callback target set is retained. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 262,292. | Exit 4, no candidate; `IndirectTargetUnresolved` at 262,292. Inventory blocker: unbounded computed BLR at `0xb560`, separate from the selected parser callback. |
+| `git` `dynsym:262`, X2 at 2,599,656 | RELATIVE slot `0x3a13f0` points to `0x27a360`, an executable FDE start; slot is outside PT_GNU_RELRO. | `PassUnsupported` / `ProtectionUnsupportedInstruction` at 2,599,704 (`__stack_chk_fail@plt` at bounded end). | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 2,599,656. | Exit 4, no candidate; `IndirectTargetUnresolved` at 2,599,656. Inventory blocker: BLR `0x207c4` uses X3 loaded from `[X19,#8]`, with no bounded target proof. The selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is outside RELRO; inventory stops before that separate slot check. |
+| `caddy` `dynsym:140`, X2 at `0x4714f8` | ADRP/ADD forms the exact Go pclntab entry `runtime.rt0_go` at `0x46e090`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x47150c`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4714f8`. | Exit 4, no candidate; exact closed-entry inventory and `runtime.rt0_go` owner pass, then `FunctionAnalysisIncomplete` at 4,658,444. |
+| `git-lfs` `dynsym:83`, X2 at `0x4684a8` | ADRP/ADD forms Go pclntab entry `runtime.rt0_go` at `0x465050`. | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at `0x4684bc`. | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at `0x4684a8`. | Exit 4, no candidate; exact closed-entry inventory and `runtime.rt0_go` owner pass, then `FunctionAnalysisIncomplete` at 4,621,500. |
 
 Run #48644979423 historically projected these rows as `Unknown` because its
 normalizer did not recognize the exact closed-entry diagnostic. The projection
@@ -735,22 +735,30 @@ The stack-slot route walk has a 1,048,576-operation aggregate work budget and a
 4,096-live-slot cap; lifecycle arrays have a 1 MiB / 131,072-slot aggregate
 limit per scan phase with exact duplicate ranges skipped. Regressions cover an
 unowned selected-helper BLR on production-default rehydration, straight-line
-stack-state growth, and lifecycle-array deduplication/caps. The HostContext production
-inventory scans every file-backed word in each `PF_X PT_LOAD`, independent of
-section flags. It rejects in-image direct transfers into the selected extent,
-entry fallthrough, additional exported dynamic aliases at the selected entry,
-selected self-recursion, unbounded computed transfers, unproven X30
-exits/returns, lifecycle callbacks into the selected extent, unmodeled
-IRELATIVE/IFUNC resolvers, and exception/unwind metadata that may install an
-in-image landing pad. Rehydration rederives both the closed-entry inventory and
-the HostContext X0 callback/guard proof from source before Native Image
-publication. Exact symbol/FDE and relocation evidence alone still does
-not establish inventory for these six locked ELFs, so they fail closed; Git's
-slot `0x3a13f0` also fails the separate RELRO requirement. These are unresolved
-blockers, not impossibility findings or validated positives.
-`child.general-ownership` remains open. The HostContext inventory does not
-enumerate jump-table owners. Review 4 additionally uses decoder memory-effect
-classification for X30 stack facts, invalidates saved slots when an unknown
+stack-state growth, and lifecycle-array deduplication/caps. The Slice 10 generic
+HostContext producer accepts at most 16 MiB of source, 4 MiB of allocated
+executable-section bytes, 1,000,000 route facts, 8 MiB of route-identity text,
+1,048,576 link-register route instructions, and a separate 4 MiB raw
+direct-ingress probe over allocated non-`SHF_EXEC` sections mapped by `PF_X`
+loads. It decodes bounded allocated executable sections and checks that probe
+only for aligned direct-branch encodings into the selected extent; it does not
+decode data as functions or create a computed-target owner set. Load flags are
+the permission authority. Uncovered roots, direct targets, fallthroughs,
+ambiguous mappings, malformed sections, probe-budget exhaustion, and
+unsupported unwind routes fail closed. The Go function-owner path uses separate
+pclntab/function limits and a 32 MiB direct-ingress probe. An FDE identifies a
+call site's source range but does not bound its BLR destination. The exact undefined weak-function
+`GLOB_DAT` hook exception requires one `PT_INTERP`, an exact writable
+file-backed slot, full file/memory coverage by one `PT_GNU_RELRO`, and exclusive
+relocation-writer proof. Rehydration rederives both the closed-entry inventory
+and HostContext X0 callback/guard proof from source before Native Image
+publication. These six local results are source-bound blockers, not
+impossibility findings or validated positives. `child.general-ownership`
+remains open. Git's selected slot `0x3a13f0` also fails the separate RELRO
+requirement.
+The HostContext inventory does not enumerate jump-table owners. Review 4
+additionally uses decoder memory-effect classification for X30 stack facts,
+invalidates saved slots when an unknown
 callee receives a stack-derived pointer, and restores X30 provenance only from
 full-width reloads; regressions cover CAS, LDADD, SWP, passed-slot calls,
 LDR W30, and LDP W29/W30. BLRAA/BLRAB/BLRAAZ/BLRABZ now enter every decoded
@@ -778,12 +786,11 @@ closed-entry index regressions. The provider enumeration regression was red
 before caching (eight lookups rescanned the relocation lists); it now observes
 one dynamic and one section-relocation enumeration. VSTest compiled the
 focused assembly but its testhost failed to connect within 90 seconds; no
-suite pass is claimed. The six extracted-member digests match policy. All six
-Release CLI rows exit 4 without a candidate and retain
-`CandidateNeedsValidation` / `IndirectTargetUnresolved` at the offsets in the
-table; the diagnostic says symbol/FDE and relocation evidence do not
-establish the source-digest-bound closed-entry inventory. These x86_64 replays
-do not execute AArch64 target behavior. Run #48896046842 was the Slice 8 hosted
+suite pass is claimed. The six extracted-member digests match policy. The
+Slice 8-era Release CLI rows exited 4 without a candidate and retained
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`; the current Slice 10
+local dispositions are in the table above. These x86_64 replays do not execute
+AArch64 target behavior. Run #48896046842 was the Slice 8 hosted
 record for code/evidence head `986bec0` and confirmed re-review 9 code fix
 `de2561b`; it is superseded by run #48914386014 at `6dc68f7`.
 No Slice 8 row is a validated positive under the stricter local proof.

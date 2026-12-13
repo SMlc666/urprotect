@@ -233,20 +233,46 @@ tests plus the relevant malformed-input path:
   exception/unwind landing-pad routes; symbol extents, FDE ownership, and
   relocation records alone do not prove this inventory. The HostContext profile
   may attach evidence only through `HostContextProofContextFactory` for its
-  exact dynamic entry after a bounded whole-image scan (source at most 16 MiB,
-  executable `PF_X PT_LOAD` bytes at most 1 MiB total). Every file-backed word
-  in those segments must be aligned and decode; a segment with an omitted
-  memory tail, overlapping executable extent, or undecodable instruction fails
-  closed. Direct transfers and preceding-instruction fallthrough into the
-  selected extent are rejected. A second defined non-local dynamic symbol at
+  exact dynamic entry after bounded source validation. The generic producer
+  accepts at most 16 MiB of source, 4 MiB of allocated executable-section bytes,
+  1,000,000 route facts, 8 MiB of route-identity text, and 1,048,576
+  link-register route instructions, plus a 4 MiB raw direct-ingress probe over
+  allocated non-executable sections mapped by `PF_X` loads. The separate Go
+  path retains its own 64 MiB source / 32 MiB executable-section / 64 MiB
+  pclntab / 2,000,000 function caps and a separate 32 MiB direct-ingress probe.
+  The probe checks aligned raw words only for direct branch encodings into the
+  selected extent; it does not decode data as functions or collect owners.
+  Every executable section must be allocated, file-backed by
+  exactly one validated executable load, aligned, non-overlapping, and within
+  its path's byte budget; every word in those sections must decode. The
+  section name table is required. ELF entry, defined function, lifecycle, and
+  FDE roots plus direct targets and fallthroughs into executable memory must
+  resolve to a decoded executable section. A load with an omitted memory tail,
+  overlapping executable extent, an uncovered root/target, an undecodable word,
+  or a fallthrough into an unscanned executable gap fails closed. Executable
+  load bytes outside those sections are not treated as code or as an owner set.
+  Direct transfers and preceding-instruction fallthrough into the selected
+  interior are rejected; an exact entry route is recorded only when its source
+  is modeled. A second defined non-local dynamic symbol at
   the exact selected entry, including a same-address alias, is rejected; only
   the selected dynamic-symbol row supplies the HostContext ABI seed. Nonselected
-  computed transfers and selected non-call computed transfers fail closed, and
-  selected BLR self-recursion is rejected because its callee-entry state is not
-  merged into the original function-entry seed. The exact X30 return provenance
-  is followed across decoded direct flow and modeled call continuations;
+  computed transfers fail closed except exact executable PLT `BR X17` stubs and
+  the bounded undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16`
+  hook route. The weak hook requires one `PT_INTERP`, a writable file-backed
+  slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, and
+  exclusive relocation-writer proof; a writable slot outside RELRO remains
+  mutable and cannot close the route. The PLT route retains its exact stub and
+  relocation checks. An FDE identifies a call site's source range but does not
+  bound its BLR destination. Selected
+  non-call computed transfers fail closed, and selected BLR self-recursion is
+  rejected because its callee-entry state is not merged into the original
+  function-entry seed. The exact X30 return provenance is followed across
+  decoded direct flow and modeled call continuations;
   unknown, clobbered, or selected-interior return routes are not treated as
-  ordinary exits.
+  ordinary exits. Generic inventories use at most 1,000,000 route facts and
+  8 MiB of route-identity text. A source-digest-bound producer rejection
+  disposition may identify the first unsupported route in diagnostics, but it
+  never satisfies inventory validation or authorizes a call.
 - The inventory includes ELF entry, function-symbol entries, and loader
   `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots. Lifecycle arrays must
   be bounded, file-backed, loader-stable (writable arrays require exact
@@ -255,9 +281,10 @@ tests plus the relevant malformed-input path:
   values are modeled, any image-local IRELATIVE relocation or defined GNU IFUNC
   invalidates the inventory. Data relocations and aligned raw words pointing
   into the selected extent are checked, while a pointer value alone is not
-  considered an executed edge. In-image vtable, PLT/PLT0, and other computed
+  considered an executed edge. In-image vtable and unresolved computed
   consumers are rejected unless the selected call passes its exact source
-  proof. Personality/LSDA, ARM exidx/extab, exception-return, and in-image
+  proof or the narrow PLT/weak-hook route above applies. Personality/LSDA,
+  ARM exidx/extab, exception-return, and in-image
   signal-return routes fail closed. Rehydration must rederive every retained
   BLR claim from the source at the publication boundary, including HostContext
   X0 field identity and guard proof; retained target metadata cannot prove

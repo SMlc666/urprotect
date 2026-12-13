@@ -807,20 +807,43 @@ code fix `de2561b` at code/evidence head `986bec0`. This documentation commit
 becomes the PR head; its CI is documentation confirmation and does not
 re-verify the matrix.
 
-The source-bound inventory scans every file-backed word in every `PF_X`
-`PT_LOAD`; it rejects undecodable or unbounded segments, in-image direct
-transfers into the selected extent, entry fallthrough, additional exported
-dynamic aliases at the selected entry, unbounded computed transfers, unsafe
-X30 return routes, loader lifecycle/resolver entries, and unwind metadata that
-can introduce landing-pad routes. Rehydration rederives
-the closed-entry inventory and HostContext X0 callback/guard proof from the
-source ELF before Native Image publication. Direct and relocated data pointers
-are checked; in-image vtable/PLT computed transfers fail closed unless they
-meet the selected-call proof. External DSOs, host callbacks that re-enter the
-selected function, signal-context edits, and external `longjmp`/context-restore
-implementations are outside this image-local inventory scope. The six locked
-rows remain unresolved blockers, not impossibility findings or validated
-positives. `child.general-ownership` remains open. Round 4 also invalidates
+**Slice 10 current local replays.** All six pinned Release CLI runs exit 4 at
+`SemanticPlan`, publish no candidate, and remain `CandidateNeedsValidation`.
+The generic inventory now records source-digest-bound reasons for its first
+unbounded or unsupported route; caddy and git-lfs pass the closed-entry and
+exact Go `runtime.rt0_go` owner checks before function analysis stops.
+
+| Row | Current local result |
+| --- | --- |
+| `aria2` `dynsym:27` | `IndirectTargetUnresolved` at 4,740; closed-entry inventory unavailable because `.gcc_except_table` unwind routes are not modeled. |
+| `cpio` `dynsym:141` | `IndirectTargetUnresolved` at 92,644; the inventory stops at an unbounded computed BLR at `0x43c0`. |
+| `gnu-tar` `dynsym:240` | `IndirectTargetUnresolved` at 262,292; the inventory stops at an unbounded computed BLR at `0xb560`. |
+| `git` `dynsym:262` | `IndirectTargetUnresolved` at 2,599,656; the inventory stops at BLR `0x207c4`, after loading X3 from `[X19,#8]`, whose target remains unbounded. The selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is outside `PT_GNU_RELRO`; the closed-entry proof does not reach that separate slot check. |
+| `caddy` `dynsym:140` | `FunctionAnalysisIncomplete` at 4,658,444 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
+| `git-lfs` `dynsym:83` | `FunctionAnalysisIncomplete` at 4,621,500 after the inventory and exact `runtime.rt0_go` owner proof succeed. |
+
+These dispositions describe the observed source and first producer blocker;
+they do not prove that any unresolved target set is impossible. The generic
+producer is bounded to 16 MiB of source, 4 MiB of allocated executable-section
+bytes, 1,000,000 route facts, 8 MiB of route-identity text, and 1,048,576
+link-register route instructions, plus a separate 4 MiB raw direct-ingress
+probe over allocated non-`SHF_EXEC` sections mapped by `PF_X` loads. It decodes
+mapped allocated executable sections and checks that probe only for aligned
+direct-branch encodings into the selected extent; it does not decode data as
+functions or collect BLR owners. `PF_X` loads remain the memory-permission
+authority; uncovered roots, direct targets, fallthroughs, ambiguous mappings,
+malformed sections, probe-budget exhaustion, and unsupported unwind data fail
+closed. The Go path uses its separate bounded pclntab/function inventory and
+32 MiB direct-ingress probe. FDE membership identifies a call site's source
+range but never supplies its BLR destination. The exact
+weak-function `GLOB_DAT` hook exception requires one `PT_INTERP`, a writable
+file-backed slot wholly and exactly mapped by one `PT_GNU_RELRO`, and exclusive
+relocation-writer proof. Rehydration rederives the closed-entry inventory and
+HostContext X0 callback/guard proof from the source ELF before Native Image
+publication. External DSOs, host callbacks that re-enter the selected function,
+signal-context edits, and external `longjmp`/context-restore implementations
+are outside this image-local inventory scope. `child.general-ownership`
+remains open. Round 4 also invalidates
 saved X30 facts on overlapping stack stores and X19–X29 address facts across
 Go/unknown-ABI calls, with regressions for overlapping widths, stack aliases,
 non-overlapping stores, paired spills, and unknown-call clobbers. Same-name
@@ -846,9 +869,9 @@ loader, lifecycle, instruction-relocation, and LR-route lookups reuse it.
 Re-review 5 also closes saved-X30 invalidation gaps for 16-byte CASP/STXP
 writes and stack-derived aliases copied or spilled before an unknown call.
 Regressions cover both pair-atomic forms, MOV copies, and spill/reload aliases.
-All six locked Release CLI rows still reject before publication as
+The Slice 8-era local replays all rejected before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
-offsets. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
+offsets; Slice 10's newer local outcomes are listed above. Run #48838658504 confirms hosted evidence through code head `b9aaa68`;
 run #48896046842 was the Slice 8 hosted record through code/evidence head
 `986bec0` (confirming re-review 9 code fix `de2561b`), now superseded by run
 #48914386014 at `6dc68f7`.

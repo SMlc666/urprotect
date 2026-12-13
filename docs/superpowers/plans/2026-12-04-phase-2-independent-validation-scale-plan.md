@@ -1656,27 +1656,39 @@ six with the existing closed-entry `IndirectTargetUnresolved` diagnostic and
 published no candidate. These are static x86-64-host observations, not target
 runtime evidence.
 
-The current implementation limits a source to 16 MiB, executable file-backed
-`PT_LOAD` bytes to 1 MiB, and the X30 route graph to 65,536 instructions. The
-locked Git image has 3,756,992 source bytes and 3,612,792 executable bytes;
-Git LFS has 10,502,464 source bytes and 10,074,448 executable bytes; Caddy has
-35,359,864 source bytes and 34,711,428 executable bytes. GNU tar has 507,088
-executable bytes (126,772 four-byte words), already beyond the current route
-graph cap. A bounded route producer must therefore avoid retaining or
-attributing a whole-image instruction/owner graph. The raw executable-byte
-probe also found direct calls from outside cpio, GNU tar, and Git into the
-exact selected entry; entry-start calls are distinct from interior bypasses.
-These size/edge facts explain the current producer gap but do not establish
-absence of computed routes.
+The generic producer now limits source files to 16 MiB, allocated executable
+section bytes to 4 MiB total, route facts to 1,000,000, route-identity material
+to 8 MiB, the X30 route graph to 1,048,576 instructions, and a separate 4 MiB
+raw direct-ingress probe. The Go path limits sources to 64 MiB, executable
+sections to 32 MiB, pclntab to 64 MiB, functions to 2,000,000, route facts to
+1,000,000, and its raw direct-ingress probe to 32 MiB. The generic path decodes
+every word only in bounded allocated executable sections mapped by a unique
+`PF_X PT_LOAD`; the separate probe examines aligned raw words in allocated
+non-`SHF_EXEC` sections mapped by `PF_X` loads only for direct branch encodings
+into the selected extent. It does not decode these data sections as functions
+or build a general BLR owner set. `PT_LOAD` flags remain the memory-permission
+authority. Uncovered roots, direct targets, fallthroughs, section gaps that
+contain a required route, ambiguous executable-data mappings, probe-budget
+exhaustion, and unsupported unwind sections leave the inventory unavailable.
+The locked Git image has 3,756,992 source bytes and 3,612,792
+executable bytes; Git LFS has 10,502,464 source bytes and 10,074,448 executable
+bytes; Caddy has 35,359,864 source bytes and 34,711,428 executable bytes, so
+the Go-specific path is needed for the latter two. GNU tar's 507,088 executable
+bytes fit the new instruction cap. These bounds do not establish absence of
+computed routes. The raw executable-byte probe also found direct calls from
+outside cpio, GNU tar, and Git into the exact selected entry; entry-start calls
+are distinct from interior bypasses.
 
 **Whole sibling surface and dispositions recorded before code changes:**
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
 | ELF `e_entry`; every dynamic/static function symbol and alias | Bounded header/symbol roots. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. |
+| Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as authoritative memory permissions, while section boundaries distinguish bounded code bytes from headers, dynamic metadata, and unwind data that share an executable load. Require `e_entry`, defined function roots, lifecycle roots, and every decoded direct route into executable memory to resolve to a bounded executable section; an uncovered root/target, missing section-name table, or stripped code sections leaves the inventory unavailable. Separately probe aligned words in allocated non-`SHF_EXEC` sections mapped by executable loads, within 4 MiB generic / 32 MiB Go caps, only for direct branch encodings into the selected extent. This probe creates no function or BLR-owner facts. Unknown computed transfers remain fail-closed. |
 | Direct `B`, conditional `B`, `BL`, compare/test branches, and direct tail transfers | Enumerate source targets across bounded executable loads. A source-derived edge into a selected interior rejects; an edge to the exact function start is a modeled entry root with its LR/call disposition retained. Selected-local edges remain in the selected CFG. |
 | Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. |
-| `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its existing exact source owner proof. Authenticated forms remain unsupported. A nonselected or non-call computed transfer that could enter the selected extent remains a closed failure unless bounded source evidence excludes that route; do not collect a general image-wide BLR owner set. |
+| `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its existing exact source owner proof. Authenticated forms remain unsupported. Nonselected computed transfers fail closed except an exact executable PLT `BR X17` stub or the strict undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16` hook form. The latter requires one `PT_INTERP`, a writable file-backed slot, exact `PT_GNU_RELRO` coverage with matching file offset, and exclusive relocation-writer proof. An FDE identifies a call site's source range but never bounds its BLR destination. Git has an additional unresolved sibling route at `0x207c4`: `LDR X3, [X19,#8]; BLR X3`; the target remains unbounded, so the selected RELATIVE owner cannot pass closed-entry inventory yet. Do not collect a general image-wide BLR owner set. |
+| Go `runtime.asyncPreempt` saved-PC restore, indexed `BR X27`, and other Go `BR X27` transfers | PCLN function-entry membership does not bound a saved interrupted PC. The `runtime.asyncPreempt` `BR X27` is unresolved unless the exact startup `main` thunk and its no-return `runtime.rt0_go` call are proved together. Caddy/Git-LFS also contain bounded read-only indexed tables: 13 entries at `0x405624`/`0x4046e4`, and 10 entries at `0x406afc`/`0x405bbc`. For each exact guard/load form, its compare/guard, ADRP/ADD base, indexed load, table immutability, and all destinations must be proven before its selected-range disposition is accepted. Every other X27 transfer remains a closed failure. |
 | `RET X30`, non-default `RET Xn`, X30 values, saved-link slots, and call continuations | Only ordinary X30 returns are modeled. Unknown, selected-interior, and unmodeled selected-call-continuation values reject. Preserve exact 64-bit X30 reload and stack-slot identity checks; W30 and ambiguous reloads make X30 unknown. |
 | `DT_INIT`, `DT_FINI`, dynamic preinit/init/fini arrays, and section-backed `.preinit_array`, `.init_array`, `.fini_array`, `.ctors`, and `.dtors` | Require unique bounded tags, file-backed aligned slots, exact loader-stable ownership, RELRO for writable arrays, exact relocation resolution, and the existing aggregate byte/slot budget. Every resolved in-image target is a root; a selected target or unsupported slot rejects. |
 | Dynamic and section relocations, RELR/Android RELR, data pointers, raw aligned words, vtables, and function-pointer entries | Reuse the shared bounded relocation index and full write-range checks. Resolve targets into the selected range. A pointer alone is not execution; unknown computed consumers remain unresolved. No table-owner enumeration is inferred. |
@@ -1714,27 +1726,60 @@ absence of computed routes.
   revalidation share the same source digest and must keep their existing row and
   work budgets explicit.
 
+**Verified Slice 10 local producer checkpoint.** A fresh Release CLI build
+succeeded with zero warnings/errors. All six exact locked ELF inputs were
+replayed with `dynsym:<index>` selectors; each exited 4 at
+`firstFailureStage=SemanticPlan` with `output.published=false`. The reported
+producer reason is digest-bound diagnostic context only; it does not validate
+the inventory or authorize a BLR target.
+
+| Row | Source SHA-256 | Selected BLR offset | Current local disposition | First closed-entry disposition |
+|---|---|---:|---|---|
+| aria2 `dynsym:27` | `208b455e3d64bb505877a6baed3a3778be51dcbdc6520e03c23a26fe8b9d06f2` | 4,740 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unmodeled-unwind-section:.gcc_except_table` |
+| cpio `dynsym:141` | `e5762e8c23a05bdb78a7e3c1cbf2308c31d30d7801e513905ca1ddfdb93620b3` | 92,644 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:43C0:blr` |
+| gnu-tar `dynsym:240` | `fa2df5eddc2295398bf869b103818b45184cfaa99ec66ae1af7ed3bdf4c94423` | 262,292 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:B560:blr` |
+| git `dynsym:262` | `54af380ba6ca1b36305358e99427a31ae4b0af5dc5cb6d0198c6f2f16e97651d` | 2,599,656 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:207C4:blr` (`LDR X3,[X19,#8]; BLR X3`); selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is outside `PT_GNU_RELRO`, and the inventory stops before that separate slot check |
+| caddy `dynsym:140` | `3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6` | `0x4714f8` | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at 4,658,444; no candidate | Closed-entry inventory and exact `runtime.rt0_go` owner passed before later function-analysis rejection |
+| git-lfs `dynsym:83` | `6a21bba71cee1c3cfab6ab0bc3c94e4d72d9d82d5440e3c1d68f8faf6d7ddd1c` | `0x4684a8` | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at 4,621,500; no candidate | Closed-entry inventory and exact `runtime.rt0_go` owner passed before later function-analysis rejection |
+
+These are source-image observations from the pinned members, not target-runtime
+results. The cpio, GNU tar, and Git computed-transfer dispositions identify
+observed unknown BLRs; they do not prove that their runtime target sets are
+impossible. For Git, X3 is loaded from the object field at `[X19,#8]`; no
+bounded target set is established, so its exact selected RELATIVE slot does
+not yet pass closed-entry inventory and the independent RELRO blocker is not
+the current CLI failure. The selected cpio/tar parser callbacks and aria2
+virtual-call target remain unbounded by this evidence.
+
 **Implementation checkpoints:**
 
-1. Add red regressions for the exact production-inventory gap and for entry
-   routes at the selected start versus its interior. Preserve all lifecycle,
-   relocation, unwind, computed-transfer, and memory-effect negatives.
-2. Implement the smallest bounded inventory producer that can establish the
-   exact source/range proof without collecting a general BLR owner set. Bind the
-   inventory identity to the source digest, selected range, route facts, and
-   lifecycle/unwind facts. Keep HostContext ABI proof separate.
-3. Add source-bound dispositions for the three unresolved target shapes. The
-   evidence must distinguish aria2's object/vtable slot, cpio's parser
-   descriptor callback, and GNU tar's independently observed parser callback.
-   Do not label any target set impossible without a complete proof.
-4. Re-run the six exact locked CLI rows and report each next-stage result. Git's
-   RELRO failure remains visible even if its entry inventory is produced;
-   caddy/git-lfs can advance only through the existing Go-pclntab exact owner.
-5. Run focused C# suites, locked-row replay, architecture/evidence checks, and
-   update `README.md`, `fixtures/real-samples/README.md`, and the quality/runtime
-   contracts if the producer boundary changes.
-6. Checkpoint-commit each verified implementation sub-step locally. Never push
-   or open the PR; the director owns both actions.
+1. **Verified:** Add regressions for FDE-backed unknown BLR destinations,
+   missing/partial RELRO, and missing interpreter evidence. The FDE negative
+   was red before its acceptance path was removed; a mutation removing the
+   RELRO predicate made all three new generic negatives fail (0/3), then the
+   restored producer passed the owner-evidence suite (88/88).
+2. **Verified:** Implement the bounded allocated-executable-section producer,
+   exact PLT and weak-GOT hook routes, root/target checks, route/fact budgets,
+   digest-bound inventory identity, and source-digest-bound failure records.
+   Unknown computed transfers and unsupported unwind sections remain closed.
+3. **Verified for current evidence:** Preserve distinct source-bound first
+   dispositions for aria2, cpio, GNU tar, and Git; caddy/Git LFS pass the exact
+   Go `runtime.rt0_go` owner and inventory checks. No target-set impossibility
+   claim is made.
+4. **Verified:** Re-run all six exact locked Release CLI rows; results are in
+   the table above. Git's selected RELATIVE slot remains outside RELRO, and
+   caddy/Git LFS next stop at `FunctionAnalysisIncomplete`.
+5. **Verified:** Update the README, real-sample evidence notes, and quality
+   contract. Focused owner/inventory/review suites passed 175/175; the expanded
+   non-`SHF_EXEC` direct-ingress matrix passed 5/5. The source-diagnostic
+   normalizer and sanitized evidence checker each passed their targeted test.
+   The Release CLI build completed with zero warnings/errors, and the six
+   locked Release CLI replays are recorded above. No hosted or target-runtime
+   evidence is claimed.
+6. **Verified locally:** Implementation checkpoint `7a7c7de` contains the
+   producer, tests, and diagnostic normalization. The documentation and plan
+   checkpoint is recorded in the current local commit. Never push or open the
+   PR; the director owns both actions.
 
 **Acceptance remains open until:** a source-digest-bound production inventory
 is emitted and independently rederived for each row that reaches an exact
