@@ -1214,6 +1214,143 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Assert.Null(evidence);
     }
 
+    [Theory]
+    [InlineData("plt0-entry")]
+    [InlineData("plt0-branch")]
+    [InlineData("stub-entry")]
+    [InlineData("stub-branch")]
+    [Trait("Category", "Protect")]
+    public void GenericFunctionOwnerClosedEntryInventoryRejectsPltEntryRoots(string rootKind)
+    {
+        var original = CreateLargeGoPclntabElf(instructionCount: 65_552, includeCanonicalPlt: true);
+        var source = original.Bytes.ToArray();
+        source[0x80] = 0; // Force the generic producer path while retaining the canonical PLT bytes.
+        var selected = Assert.Single(original.FunctionSymbols);
+        var pltRow = (section: original.SectionHeaders[^1], index: original.SectionHeaders.Count - 1);
+        var plt = pltRow.section;
+        var rootAddress = rootKind switch
+        {
+            "plt0-entry" => plt.Address,
+            "plt0-branch" => checked(plt.Address + 16),
+            "stub-entry" => checked(plt.Address + 32),
+            "stub-branch" => checked(plt.Address + 44),
+            _ => throw new ArgumentOutOfRangeException(nameof(rootKind)),
+        };
+        var pltCall = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            0x1200,
+            checked(plt.Address + 32)));
+        Assert.True(pltCall.IsSuccess, pltCall.Diagnostic);
+        WriteUInt32(source, 0x200, pltCall.Encoding);
+        var symbols = new[]
+        {
+            selected,
+            new ElfFunctionSymbol(
+                $"root-{rootKind}",
+                ElfSymbolTableKind.Static,
+                2,
+                Binding: 0,
+                Other: 0,
+                SectionIndex: checked((ushort)pltRow.index),
+                Value: rootAddress,
+                Size: sizeof(uint)),
+        };
+
+        var baselineFile = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            new[] { selected });
+        var baselineProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(baselineFile));
+        Assert.True(baselineProvider.TryProveClosedFunctionEntry(
+            baselineFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var baselineEvidence));
+        Assert.NotNull(baselineEvidence);
+
+        var rootedFile = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            symbols);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(rootedFile));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            rootedFile,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryRejectsFallthroughIntoForbiddenEntryRange()
+    {
+        var original = CreateGenericFunctionOwnerElfWithWeakGotHook().File;
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, 0xD503201F); // Root: NOP, then fall through to the forbidden entry.
+        WriteUInt32(source, 0x204, 0xD61F0220); // BR X17 at the forbidden entry.
+        WriteUInt32(source, 0x208, 0xD65F03C0); // RET
+        var file = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            Array.Empty<ElfFunctionSymbol>());
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            Binding: 0,
+            Other: 0,
+            SectionIndex: 3,
+            Value: 0x1208,
+            Size: sizeof(uint));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        var decoder = new AsmStoneAdapter();
+        var instructionRows = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        foreach (var (address, word) in new[]
+        {
+            (0x1200UL, 0xD503201Fu),
+            (0x1204UL, 0xD61F0220u),
+            (0x1208UL, 0xD65F03C0u),
+        })
+        {
+            var decoded = decoder.Decode(word, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructionRows.Add((address, decoded.Instruction!));
+        }
+
+        Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            file.SectionHeaders.Select(static _ => string.Empty).ToArray(),
+            selected,
+            instructionRows,
+            relocationIndex!,
+            out _,
+            entryRootForbiddenRanges: new[] { (Start: 0x1204UL, End: 0x1208UL) }));
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyX27Table()

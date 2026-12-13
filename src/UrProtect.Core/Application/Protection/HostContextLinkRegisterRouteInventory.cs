@@ -28,7 +28,8 @@ internal static class HostContextLinkRegisterRouteInventory
         bool requireKnownRootInstructions = true,
         IReadOnlyList<(ulong Start, ulong End)>? noInteriorEntryRanges = null,
         IReadOnlyList<(ulong SourceAddress, ulong TargetAddress)>? validatedIndirectBranchTargets = null,
-        IReadOnlyList<(ulong Start, ulong End)>? recognizedTerminalRanges = null)
+        IReadOnlyList<(ulong Start, ulong End)>? recognizedTerminalRanges = null,
+        IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges = null)
     {
         failureReason = null;
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
@@ -49,6 +50,8 @@ internal static class HostContextLinkRegisterRouteInventory
         ulong? firstUnmappedExecutableTarget = null;
         var hasForbiddenInteriorTarget = false;
         ulong? firstForbiddenInteriorTarget = null;
+        var hasForbiddenEntryRoute = false;
+        ulong? firstForbiddenEntryRoute = null;
         for (var index = 0; index < instructions.Count; index++)
         {
             var row = instructions[index];
@@ -104,6 +107,18 @@ internal static class HostContextLinkRegisterRouteInventory
 
             void AddFallthrough()
             {
+                if (nextAddress < ulong.MaxValue
+                    && entryRootForbiddenRanges is not null
+                    && entryRootForbiddenRanges.Any(range =>
+                        nextAddress >= range.Start && nextAddress < range.End)
+                    && !entryRootForbiddenRanges.Any(range =>
+                        row.Address >= range.Start && row.Address < range.End))
+                {
+                    hasForbiddenEntryRoute = true;
+                    firstForbiddenEntryRoute ??= nextAddress;
+                    return;
+                }
+
                 if (hasFallthrough)
                 {
                     edges.Add(new RouteEdge(nextIndex, IsCallTarget: false));
@@ -161,11 +176,13 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
-        if (hasUnmappedExecutableTarget || hasForbiddenInteriorTarget)
+        if (hasUnmappedExecutableTarget || hasForbiddenInteriorTarget || hasForbiddenEntryRoute)
         {
-            failureReason = hasForbiddenInteriorTarget
-                ? $"forbidden-interior-target:{firstForbiddenInteriorTarget:X}"
-                : $"unmapped-executable-target:{firstUnmappedExecutableTarget:X}";
+            failureReason = hasForbiddenEntryRoute
+                ? $"forbidden-entry-route:{firstForbiddenEntryRoute:X}"
+                : hasForbiddenInteriorTarget
+                    ? $"forbidden-interior-target:{firstForbiddenInteriorTarget:X}"
+                    : $"unmapped-executable-target:{firstUnmappedExecutableTarget:X}";
             return false;
         }
 
@@ -181,6 +198,7 @@ internal static class HostContextLinkRegisterRouteInventory
             functionEntryRanges,
             requireKnownRootInstructions,
             noInteriorEntryRanges,
+            entryRootForbiddenRanges,
             out var entryRootsValid);
         if (!entryRootsValid)
         {
@@ -1500,6 +1518,7 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<(ulong Start, ulong End)>? functionEntryRanges,
         bool requireKnownRootInstructions,
         IReadOnlyList<(ulong Start, ulong End)>? noInteriorEntryRanges,
+        IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges,
         out bool valid)
     {
         var roots = new HashSet<int>();
@@ -1580,7 +1599,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
         if (roots.Count == 0 && instructions.Count > 0)
         {
-            roots.Add(0);
+            AddRoot(instructions[0].Address);
         }
 
         valid = rootsValid;
@@ -1588,6 +1607,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
         void AddRoot(ulong address)
         {
+            if (entryRootForbiddenRanges is not null
+                && entryRootForbiddenRanges.Any(range => address >= range.Start && address < range.End))
+            {
+                rootsValid = false;
+                return;
+            }
+
             if (noInteriorEntryRanges is not null
                 && noInteriorEntryRanges.Any(range => address > range.Start && address < range.End))
             {

@@ -472,7 +472,10 @@ internal static class HostContextClosedEntryInventory
                 relocationIndex,
                 out var linkRouteFailure,
                 ehFrameFdeRanges,
-                noInteriorEntryRanges: weakGotRouteRanges))
+                noInteriorEntryRanges: weakGotRouteRanges
+                    .Concat(pltRoutes.EntryRootForbiddenRanges)
+                    .ToArray(),
+                entryRootForbiddenRanges: pltRoutes.EntryRootForbiddenRanges))
         {
             closedEntryFailureReason = $"function-owner-link-register-route-inventory:{linkRouteFailure}";
             return null;
@@ -1120,9 +1123,12 @@ internal static class HostContextClosedEntryInventory
                 out var linkRouteFailure,
                 goFunctionEntryRanges,
                 requireKnownRootInstructions: true,
-                noInteriorEntryRanges: goWeakGotRouteRanges,
+                noInteriorEntryRanges: goWeakGotRouteRanges
+                    .Concat(goPltRoutes.EntryRootForbiddenRanges)
+                    .ToArray(),
                 validatedIndirectBranchTargets: boundedGoBranchTargets,
-                recognizedTerminalRanges: goTextTerminalUndefinedRanges))
+                recognizedTerminalRanges: goTextTerminalUndefinedRanges,
+                entryRootForbiddenRanges: goPltRoutes.EntryRootForbiddenRanges))
         {
             failureReason = $"go-image-link-register-route-closure:{linkRouteFailure}";
             return true;
@@ -5973,6 +5979,8 @@ internal static class HostContextClosedEntryInventory
             codeRanges.Any(range => address >= range.Start && address < range.End);
 
         public bool IsExactStubEntry(ulong address) => exactStubEntries.Contains(address);
+
+        public IReadOnlyList<(ulong Start, ulong End)> EntryRootForbiddenRanges => codeRanges;
     }
 
     internal sealed class WeakGotRouteInventory(IReadOnlyDictionary<ulong, string> symbolBySlot)
