@@ -705,7 +705,8 @@ checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`,
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
 `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
-`40e9745`, `4516620`, `d17f7ec`, `c8557a5`, `50ca779`, and `0ae6f5d`. The
+`40e9745`, `4516620`, `d17f7ec`, `c8557a5`, `50ca779`, `0ae6f5d`,
+`a67cc38`, and `63a1c7b`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -834,13 +835,25 @@ closed. The shared Generic and Go route analyzer applies bounded stack-write
 effects for exact image-local call targets with one exact body extent. Unknown
 or unbounded calls, recursive or ambiguous targets, unmodeled memory effects,
 and escaped stack aliases invalidate caller spill facts and fail closed. A
-local call summary retains caller slots only when unchanged across every
-returning path; a new caller-visible stack-base spill makes escape sticky.
-Unresolved BLR and unknown-ABI calls never preserve caller stack facts. An
-exact source-validated AAPCS stub may preserve them only with known SP, no
-stack-base spills or aliases in X0-X29, and no saved-X30 or code-address spill
-below SP. X19-X29 provenance survives only an exact validated AAPCS call; Go
-and unknown-ABI calls clear it. The transfer model tracks saved X30,
+bounded local-call summary joins all returning paths. It retains an old
+caller-slot fact only when unchanged on every path. New stack-base spills
+propagate only when identical across every path; X0-X29 stack-base facts are
+conservatively merged, with disagreement represented as unknown and returned
+to the caller. New consistent spills remain tracked at any caller-relative
+offset, including below callee-entry SP. A divergent spill, escaped alias,
+missing return, or work-budget exhaustion fails closed. Unresolved BLR and unknown-ABI calls
+never preserve caller stack facts. A source-proved canonical BLR owner
+callsite or exact validated AAPCS stub may preserve them only with known SP,
+no stack-base spills or aliases in X0-X29, and no saved-X30 or code-address
+spill below SP. X19-X29 provenance survives only an exact validated AAPCS
+call; Go and unknown-ABI calls clear it. The indirect-call owner prepass uses
+a separate memory-effect contract: until it has a bounded callee memory-write
+summary, every direct or indirect call clears stack-stored owner facts,
+including `ImportedFunction` and `ElfAddress` facts. Only selected exact-owner
+proofs for canonical `BLR` produce `ValidatedAapcsCallSites`; authenticated
+forms remain inventoried but do not produce a validated site. The shared LR
+consumer independently checks the indirect-call flag and canonical `BLR`
+mnemonic. The transfer model tracks saved X30,
 stack-base, and exact 64-bit GPR address spills through unindexed SP-relative
 LDR/LDUR and LDP/LDNP reloads; overlapping writes invalidate those facts. Pair
 memory footprints include both lanes for LDP/LDNP/LDPSW and supported
@@ -1174,11 +1187,28 @@ to the expected profile and entry. Focused direct invocation passed all 37
 hosted failing cases plus unknown-ABI and unselected-computed-transfer
 controls; the Debug test-project build passed with zero warnings/errors. The
 filtered VSTest run could not connect to testhost within 90 seconds and is not
-counted. Neither failed log contains a FIFO failure. The last fully green
-row-count artifact remains run `49284984963`, with 18 existing positives and
-no new positives. No fresh six-row replay, selector broadening, support
+counted. Neither failed log contains a FIFO failure. At that point, the latest
+fully green row-count artifact was run `49284984963`, with 18 existing
+positives and no new positives. No fresh six-row replay, selector broadening, support
 promotion, or impossibility finding is claimed; `child.general-ownership`
 remains open.
+
+Review-9 local checkpoint `63a1c7b` fixes the shared local-call summary and
+owner-proof boundaries. Focused direct invocation passed 16 cases across 12
+methods, and the Debug test-project build passed with zero warnings/errors.
+Those are local results; they do not include a fresh six-row locked replay.
+
+Hosted run
+[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
+completed with CI green at `c7a0a9f`. Its real-samples artifact verifies 18
+existing positives and no new positives. It is the latest fully green hosted
+row-count observation recorded here. Its head includes predecessor checkpoint
+`a67cc38` but predates `63a1c7b`, so it does not verify the review-9 local fix.
+No selector broadening, new positive,
+support promotion, or impossibility finding is claimed. The Git RELATIVE slot
+remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback
+sets remain unbounded by retained evidence. Caddy and Git-LFS retain their
+exact `runtime.rt0_go` owners, and `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

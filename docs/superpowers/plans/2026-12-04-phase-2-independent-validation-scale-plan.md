@@ -1694,7 +1694,7 @@ fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 `44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`,
 `bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`,
 `7ca5ab7`, `f054b1e`, `40e9745`, `4516620`, `d17f7ec`, `c8557a5`,
-`50ca779`, and `0ae6f5d`.
+`50ca779`, `0ae6f5d`, `a67cc38`, and `63a1c7b`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
@@ -1720,7 +1720,7 @@ fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 | Conditional and read/modify/write memory effects, including CAS/CASP, SWP, LDADD, and STXP families | Treat each conditional or atomic effect as a write for overlap invalidation. Unknown width, alias, or multi-lane footprint clears affected facts. |
 | Scalar loads and GPR `LDP`/`LDNP` forms | Restore only exact full-width X30 provenance from the exact slot/lane. Stack-base alias checks use the complete two-lane read footprint for LDP/LDNP/LDPSW and supported exclusive pair forms, including separately projected register lanes; unknown lane counts fail closed. W30, duplicate destinations, unmodeled second outputs, lane ambiguity, malformed pair shape, or writeback/data alias makes provenance unknown. |
 | SP updates, W/X register aliases, stack-derived address copies, and writeback bases | Track checked 64-bit ADD/SUB-immediate operations from a tracked SP-derived base, including its displacement, and pure 64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled arithmetic, clear the SP offset. Track `SUB`-from-SP escapes, MOVZ halfword shifts using unsigned wide values before bounded-index checks, and architectural register identity. Apply writeback invalidation after data outputs so same-instruction outputs cannot restore stale state. Every W-register write clears address provenance instead of retaining a truncated X-register fact. `ABS64` addend magnitude handles `long.MinValue` without throwing and returns `Unsupported` for an unrepresentable target. |
-| Calls and escaped stack pointers | Set X30 to the call continuation. Bounded exact-local summaries retain only caller slots unchanged on every returning path; a newly returned caller-visible stack-base spill makes escape sticky. Unresolved BLR and unknown-ABI calls invalidate caller slots. Exact source-validated AAPCS stubs retain them only with known SP, no stack-base spills or X0-X29 aliases, and no saved-X30 or address spill below SP. Preserve X19-X29 provenance only across those exact AAPCS targets; Go and unknown-ABI calls clear it. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
+| Calls and escaped stack pointers | Set X30 to the call continuation. Bounded exact-local summaries join all returning paths and retain old caller-slot facts only when unchanged on each path. New stack-base spills propagate only when identical across every return; X0-X29 stack-base facts are conservatively merged, with disagreement represented as unknown and returned to the caller. Consistent new spills remain tracked at every caller-relative offset, including below callee-entry SP. A divergent spill, escaped alias, missing return, or over-budget summary fails closed. Unresolved BLR and unknown-ABI calls invalidate caller slots. A source-proved canonical BLR owner callsite or exact validated AAPCS stub retains caller facts only with known SP, no stack-base spills or X0-X29 aliases, and no saved-X30 or address spill below SP. Preserve X19-X29 provenance only across those exact AAPCS routes; Go and unknown-ABI calls clear it. The indirect-call owner prepass lacks a bounded callee memory-write summary, so every direct or indirect call clears stack-stored owner facts. Only selected exact-owner canonical BLR proofs create validated AAPCS callsites; authenticated calls remain inventoried but fail the owner gate, and the shared LR consumer independently checks canonical BLR. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
 | Unknown memory effects, non-GPR destinations, opaque side effects, and unclassified decoder families | Fail closed or invalidate all facts they can affect; never retain a saved return because a decoder omitted an output. |
 
 Review 6 adds three shared producer guards. The LR route analyzer used by both
@@ -2440,15 +2440,53 @@ also passed. Unknown-ABI calls, unselected computed BLR, unselected
 vtable/setjmp dispatch, and selected non-call computed branches remain rejected.
 The filtered VSTest invocation aborted after 90 seconds because it could not
 connect to testhost; it is not counted as a suite result. `git diff --check`
-passed. Checkpoint `a67cc38` is local and has no hosted verification yet.
+passed. At this historical checkpoint, `a67cc38` had not yet received hosted
+verification; run `49330170336` below later verified its ancestor at `c7a0a9f`.
 
-The latest fully green hosted row-count artifact remains run
+At the time of hosted failure `49309668740`, the latest fully green hosted
+row-count artifact was run
 [#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963):
 18 existing positives and no new positives. Run `49309668740` predates
 `a67cc38`. No fresh six-row replay, selector broadening, positive or support
 promotion, or impossibility finding is claimed. The Git RELATIVE slot remains
 outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets
 remain unbounded by retained evidence. Caddy and Git-LFS retain their exact
-`runtime.rt0_go` owners, and `child.general-ownership` remains open. Hosted
-verification of `a67cc38` and the six locked-row replay remain open acceptance
-work.
+`runtime.rt0_go` owners, and `child.general-ownership` remains open. The
+review-9 record below updates hosted currency; the six locked-row replay
+remains open acceptance work.
+
+## PR #63 formal re-review 9 — call-return facts and owner-call boundaries
+
+The review-9 sibling routes were enumerated before patching. Each finding
+crossed shared producers or proof boundaries, so the corrections apply at
+those boundaries:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Local call return facts were lost | The shared Generic/Go `Transfer` and exact-local call summary cover direct calls, proved indirect callsites, call continuations, all bounded callee return paths, and caller-side X0-X29 state. A successful exact summary now propagates the conservatively merged returned stack-base known/unknown facts for X0-X29; disagreement becomes unknown. Other call boundaries retain their ABI clobbers. |
+| New stack-base spills below callee entry SP were dropped | The same call summary covers scalar and pair stores, writeback and overlapping writes, SP-relative LDR/LDUR and LDP/LDNP reloads, and changed SP allocation. It copies back only spill facts consistent across every return, including offsets below the entry SP; work-limit exhaustion or ambiguous joins reject. |
+| Stack-stored owner facts survived an unmodeled direct call | `Aarch64IndirectCallProofAnalyzer` owner facts include imported-function and in-image ELF-address resolutions loaded from scalar or pair spill slots. With no bounded callee memory-write summary, every direct or indirect call clears all stack-stored owner facts before later reload, owner proof, or section-linked uniqueness checks. |
+| Authenticated calls could enter the validated AAPCS callsite set | The complete indirect-call inventory continues to include canonical and authenticated forms, across HostContext and GLOB_DAT sources. Only canonical `BLR` can be proved by the selected exact-owner call proof. Before accepting a site, the shared LR consumer independently checks both the indirect-call classification and `BLR` mnemonic; authenticated calls remain inventoried and fail closed. |
+| Documentation and hosted attribution | README, fixture README, quality guidelines, and this plan now distinguish local review-9 verification from hosted run `49330170336`; 18 existing positives and no new positives remain the hosted artifact facts. The six row dispositions and selectors are unchanged. |
+
+Checkpoint `63a1c7b` contains the code fix and regressions. The Debug
+test-project build passed with zero warnings and errors. Focused direct
+invocation passed 16 cases across 12 methods, covering returned register
+aliases, local-call spills above/below entry SP, stale imported and in-image
+owners across direct BL, authenticated HostContext/GLOB_DAT calls, and
+neighboring unknown-ABI, unselected-transfer, exact-owner positive, and
+publication/rehydration controls. These are local focused results; the
+sanitized checkout does not retain the raw six locked row inputs for replay.
+
+Hosted run
+[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
+completed with CI green at code head `c7a0a9f`; its real-samples artifact
+verifies 18 existing positives and no new positives. It is the latest fully
+green hosted row-count observation recorded here. Its head includes predecessor
+checkpoint `a67cc38` but predates `63a1c7b`, so it does not verify the local
+review-9 correction. The Git
+RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar
+parser callback sets remain unbounded by retained evidence, with no
+impossibility claim. Caddy and Git-LFS retain their exact `runtime.rt0_go`
+owners. No fresh six-row replay, selector broadening, new positive, or support
+promotion is claimed, and `child.general-ownership` remains open.

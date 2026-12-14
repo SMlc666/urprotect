@@ -422,13 +422,26 @@ tests plus the relevant malformed-input path:
   affected slot facts; unknown memory effects clear them. Recursive or
   ambiguous targets, unknown extents, unmodeled transfers, stack-derived
   aliases escaping through arguments or memory, and work-budget exhaustion
-  fail closed. Callers retain local-call slot facts only when proven unchanged
-  on every returning path; a newly returned caller-visible stack-base spill
-  makes escape sticky. Unresolved BLR and unknown-ABI calls never preserve
-  caller stack facts. An exact source-validated AAPCS stub may preserve them
-  only with a known SP, no stack-base spills or aliases in X0-X29, and no
-  saved-X30 or code-address spill below SP. X19-X29 provenance survives only
-  an exact validated AAPCS call; Go and unknown-ABI calls clear it. Pair memory
+  fail closed. Bounded local-call summaries join every returning path. An old
+  caller-slot fact survives only when unchanged on every path. New stack-base
+  spills propagate only when identical across all returns; X0-X29 stack-base
+  facts are conservatively merged, with disagreement represented as unknown
+  and returned to the caller. A consistent new spill remains tracked at any
+  caller-relative offset, including below callee-entry SP. A divergent spill,
+  escaped alias, missing return, or over-budget summary fails closed.
+  Unresolved BLR and unknown-ABI calls never preserve caller
+  stack facts. A source-proved canonical BLR owner callsite or exact validated
+  AAPCS stub may preserve them only with known SP, no stack-base spills or
+  aliases in X0-X29, and no saved-X30 or code-address spill below SP. X19-X29
+  provenance survives only an exact validated AAPCS call; Go and unknown-ABI
+  calls clear it. The indirect-call owner prepass has no bounded callee
+  memory-write summary, so every direct or indirect call clears stack-stored
+  owner facts, including `ImportedFunction` and `ElfAddress` facts. Only
+  selected exact-owner proofs for canonical `BLR` produce
+  `ValidatedAapcsCallSites`; authenticated call forms stay inventoried but
+  cannot produce a validated site. The shared LR consumer independently
+  checks both indirect-call classification and the canonical `BLR` mnemonic.
+  Pair memory
   input footprints cover both lanes for LDP/LDNP/LDPSW and supported exclusive
   pair forms, including overlap by the second lane; an unknown lane shape fails
   closed. Lifecycle-array and relocation-offset resolution are separate
@@ -575,10 +588,29 @@ tests plus the relevant malformed-input path:
   passed. The Debug test-project build had zero warnings/errors. The filtered
   VSTest run could not connect to testhost within 90 seconds and is not counted.
   Neither hosted failure log contains a FIFO failure. Run `49309668740`
-  predates `a67cc38`; the latest fully green row-count artifact is still run
-  `49284984963`, with 18 existing positives and no new positives. No fresh
+  predates `a67cc38`; at that time the latest fully green row-count artifact
+  was run `49284984963`, with 18 existing positives and no new positives. No fresh
   six-row replay, selector broadening, support promotion, or impossibility
   finding is claimed; `child.general-ownership` remains open.
+  Review-9 local checkpoint `63a1c7b` fixes the shared call-summary and owner
+  boundaries: returned stack-base register facts and consistent spills are
+  retained across exact bounded local calls, and every call clears
+  stack-stored owner facts in the owner prepass. Authenticated indirect calls
+  remain inventoried but do not pass the canonical-BLR owner gate or the
+  consumer's independent gate. The Debug test-project build passed with zero
+  warnings/errors and focused direct invocation passed 16 cases across 12
+  methods. Hosted run
+  [#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
+  completed with CI green at `c7a0a9f`; its artifact verifies 18 existing
+  positives and no new positives. It is the latest fully green hosted
+  row-count observation recorded here. Its head includes predecessor
+  checkpoint `a67cc38` but predates `63a1c7b`, so it does not verify the local
+  review-9 correction. No fresh six-row replay, selector
+  broadening, support promotion, or impossibility finding is claimed. The Git
+  RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar
+  parser callback sets remain unbounded by retained evidence. Caddy and
+  Git-LFS retain their exact `runtime.rt0_go` owners, and
+  `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
