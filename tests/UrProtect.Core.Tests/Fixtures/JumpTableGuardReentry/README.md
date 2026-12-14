@@ -1,0 +1,19 @@
+# Jump-table guard re-entry fixture
+
+`no-return-fallthrough.so` exercises the signed 16-bit, scale-4 jump-table
+resolver. Its `main` uses `CMP`/`B.LS`; the out-of-range fallthrough calls the
+bounded `guard_noreturn` function, whose exact local `STT_FUNC` body loops
+without returning. The in-range edge reaches the indexed `LDRH`. The managed
+workflow regression checks analysis and Protected Image publication, including
+source revalidation. The fixture is test input and does not establish runtime
+support.
+
+Rebuild the retained ELF with the AArch64 binutils:
+
+```sh
+aarch64-linux-gnu-as -o /tmp/no-return-fallthrough.o \
+  tests/UrProtect.Core.Tests/Fixtures/JumpTableGuardReentry/no-return-fallthrough.S
+aarch64-linux-gnu-ld -shared --build-id=none --no-undefined --eh-frame-hdr \
+  -z now --emit-relocs /tmp/no-return-fallthrough.o \
+  -o tests/UrProtect.Core.Tests/Fixtures/JumpTableGuardReentry/no-return-fallthrough.so
+```

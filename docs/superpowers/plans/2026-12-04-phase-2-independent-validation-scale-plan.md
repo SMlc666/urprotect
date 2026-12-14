@@ -2548,11 +2548,19 @@ rederive the same guard and no-return facts.
 - [x] Reacquire the three locked Debian packages, verify their locked archive
   digests, disassemble the exact selected `main` BR and predecessor guard, and
   enumerate the resolver/test sibling surface above.
-- [ ] Add red-first regressions for a returning external call followed by a
+- [x] Add red-first regressions for a returning external call followed by a
   fresh compare (`B.HI` re-entry), a proved no-return `B.LS` fallthrough, and a
   returning call followed by a branch to the function exit. Preserve negatives
   for an unproved call-to-load edge, a local call bypass, and call/index/NZCV
-  clobbers. Commit the verified test-only checkpoint.
+  clobbers. The two returning-call positives and the fixture-level no-return
+  publication case were run red against the current resolver; the call-to-load,
+  local-call-bypass, missing-continuation, and existing clobber negatives were
+  observed passing. The test-project build passed with zero warnings/errors.
+  VSTest did not connect to its testhost before discovery; these focused methods
+  were invoked directly as the existing plan workaround.
+  The fixture source and linked AArch64 ELF are retained under
+  `tests/UrProtect.Core.Tests/Fixtures/JumpTableGuardReentry/`. Commit the
+  verified test-only checkpoint.
 - [ ] Extend the resolver through an explicit source-bound no-return provider;
   model ordinary external calls only through their continuation, retain local
   call-target exploration, and terminate only calls independently proved

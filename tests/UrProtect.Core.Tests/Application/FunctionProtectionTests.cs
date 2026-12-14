@@ -13,6 +13,7 @@ namespace UrProtect.Core.Tests.Application;
 public sealed partial class FunctionProtectionTests
 {
     private const string VersionedFixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
+    private const string JumpTableGuardReentryFixturePath = "Fixtures/JumpTableGuardReentry/no-return-fallthrough.so";
 
     private static readonly string[] RegisterPermutationPassNames = ["register-permutation"];
     private static readonly uint[] RelativePointerRegisterClobberSuffix =
@@ -1079,6 +1080,41 @@ public sealed partial class FunctionProtectionTests
             && diagnostic.Message.Contains(
                 "direct transfer enters the B.LS guarded interval without a fresh bounds guard",
                 StringComparison.Ordinal));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SignedHalfwordJumpTableProvesNoReturnBlsFallthroughThroughPublication()
+    {
+        using var temporary = new TemporaryDirectory();
+        var inputPath = temporary.Path("input.elf");
+        var outputPath = temporary.Path("protected.elf");
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, JumpTableGuardReentryFixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var main = Assert.Single(parsed.File!.FunctionSymbols, function => function.IsDynamic && function.Name == "main");
+        var options = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(main.Table, main.TableIndex, main.Name, main.Value) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+
+        var plan = new FunctionProtectionService().Plan(source, options);
+
+        Assert.True(plan.IsSuccess, string.Join(Environment.NewLine, plan.Diagnostics));
+        Assert.Contains(plan.Functions, function => function.Function == main && function.Transformed);
+        var table = Assert.Single(plan.Plan!.SemanticSnapshot!.Extensions.OfType<SemanticJumpTableExtension>());
+        Assert.Equal(0, table.LowerBound);
+        Assert.Equal(1, table.UpperBound);
+        Assert.Equal(2, table.Entries.Count);
+
+        File.WriteAllBytes(inputPath, source);
+        var result = new FunctionProtectionWorkflow().Execute(
+            new FunctionProtectionCommandRequest(inputPath, outputPath, null, options));
+
+        Assert.True(result.Protection.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.True(result.OutputPublished);
+        Assert.NotNull(result.Protection.OutputBytes);
+        Assert.True(File.Exists(outputPath));
+        Assert.True(ElfParser.Parse(result.Protection.OutputBytes!).IsSuccess);
     }
 
     [Fact]
