@@ -31,19 +31,35 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
-    [Theory]
-    [InlineData(Aarch64InstructionEncodingFamily.Call26, 32, "HINT")]
-    [InlineData(Aarch64InstructionEncodingFamily.Branch26, 60, "RET")]
+    [Fact]
     [Trait("Category", "Protect")]
-    public void GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects(
+    public void GenericClosedEntryInventoryAcceptsDirectCallToSelectedEntry()
+    {
+        AssertGenericClosedEntryInventoryAcceptsDirectTransfer(
+            Aarch64InstructionEncodingFamily.Call26,
+            callSiteOffset: 32,
+            expectedInstruction: "HINT");
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GenericClosedEntryInventoryAcceptsDirectBranchToSelectedEntry()
+    {
+        AssertGenericClosedEntryInventoryAcceptsDirectTransfer(
+            Aarch64InstructionEncodingFamily.Branch26,
+            callSiteOffset: 60,
+            expectedInstruction: "RET");
+    }
+
+    private static void AssertGenericClosedEntryInventoryAcceptsDirectTransfer(
         Aarch64InstructionEncodingFamily family,
         uint callSiteOffset,
         string expectedInstruction)
     {
         var (source, file, selected, observer) = ReadStaticFixture();
         // This small fixture does not otherwise use X29 after establishing it.
-        // Clear the alias so this case isolates the call-boundary stack-write
-        // rule from an explicit pointer to the caller's saved X30 slot.
+        // Clear the alias so these cases isolate entry-transfer handling from
+        // an explicit pointer to the caller's saved X30 slot.
         BinaryPrimitives.WriteUInt32LittleEndian(
             source.AsSpan(FileOffsetOf(file, checked(observer.Value + sizeof(uint)))),
             0xD503201Fu);
@@ -74,16 +90,8 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             changedSelected.Value,
             checked(changedSelected.Value + changedSelected.Size),
             out var evidence);
-        if (family == Aarch64InstructionEncodingFamily.Call26)
-        {
-            // The observer does not save its incoming X30 before BL, so its
-            // later return still carries the BL continuation after the exact
-            // selected callee returns.
-            Assert.False(proved);
-            Assert.Null(evidence);
-            return;
-        }
-
+        // The provider proves the selected entry's route closure. It does not
+        // claim that the observer preserves its own incoming X30 after BL.
         Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(changedSelected.Value, evidence!.FunctionStart);
