@@ -613,6 +613,24 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void PairStoreWritebackBaseAliasIsUnclassified()
+    {
+        const uint encoding = 0xA9815273u; // STP X19, X20, [X19, #16]!.
+        var decoded = new AsmStoneAdapter().Decode(encoding, 0x1000);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal("STP", decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Unclassified, decoded.Instruction.MemoryEffect);
+        Assert.Contains(decoded.Instruction.Operands, operand =>
+            operand.Kind == Aarch64OperandKind.Memory
+            && operand.Memory is { WritesBack: true, Base.Class: Aarch64RegisterClass.General, Base.Index: 19 });
+        var inputs = GetDataRegisterLanes(decoded.Instruction, Aarch64OperandDirection.Input);
+        Assert.Equal(2, inputs.Length);
+        Assert.Equal(19, inputs[0].Index);
+        Assert.Equal(20, inputs[1].Index);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void UnclassifiedScalarWritebackCannotRetainOldStackBaseProvenance()
     {
         const uint loadX0FromX19PostIndexed = 0xF8400660u;
