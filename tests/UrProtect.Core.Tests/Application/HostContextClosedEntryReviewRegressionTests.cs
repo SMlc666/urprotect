@@ -960,9 +960,11 @@ public sealed class HostContextClosedEntryReviewRegressionTests
      * - Exact full-width SP-relative stack spills are tracked by slot. Stores
      *   to unknown/non-SP memory, indexed or otherwise unsupported spill forms,
      *   structure/vector-list stores, and unclassified side effects escape.
-     * - Before every call, aliases in any GPR (including argument registers and
-     *   X0-X30) and stack-base spills are inspected; unknown callee memory
-     *   effects invalidate saved LR slots before GPR clobbers are applied.
+     * - Exact local callees are summarized over bounded control flow. At
+     *   validated AAPCS call boundaries, stack-based caller facts are retained
+     *   only with a known SP, no escaped or aliased stack base, and no saved
+     *   LR/address slot below SP. Unresolved and unknown-ABI calls fail
+     *   closed; Go ABI calls do not retain X19-X29 provenance.
      * - A tracked input consumed by an opaque side-effect-only instruction is
      *   also escaped, covering system/implicit destinations that have no typed
      *   register output in the semantic projection.
@@ -1125,6 +1127,414 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 helperWords[index]);
         }
 
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void UnchangedCallEffectBackedgeDoesNotRequeueSafeLoopForever()
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 6);
+        Assert.True(helperCount >= 3);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (2 * sizeof(uint))),
+            helper.Value);
+        caller[3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[4] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[5] = 0xD65F03C0u; // RET.
+
+        var callee = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        callee[0] = EncodeCompareBranch(helper.Value, checked(helper.Value + (2 * sizeof(uint))));
+        callee[1] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Branch26,
+            checked(helper.Value + sizeof(uint)),
+            helper.Value);
+        callee[2] = 0xD65F03C0u; // Return on the loop exit.
+
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, helper, callee);
+
+        AssertInventoryAccepts(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ConditionalCallEffectJoinReprocessesChangedSavedSlotState()
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 6);
+        Assert.True(helperCount >= 5);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (2 * sizeof(uint))),
+            helper.Value);
+        caller[3] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[4] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[5] = 0xD65F03C0u; // RET.
+
+        var helperTarget = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(helper.Value + sizeof(uint)),
+            checked(selected.Value + sizeof(uint)),
+            DestinationRegister: 1));
+        Assert.True(helperTarget.IsSuccess, helperTarget.Diagnostic);
+        var callee = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        callee[0] = 0x34000060u; // CBZ W0, join at instruction 3.
+        callee[1] = helperTarget.Encoding; // ADR X1, selected+4.
+        callee[2] = 0xF90007E1u; // STR X1, [SP, #8] overwrites saved X30.
+        callee[3] = 0xD503201Fu; // join: NOP.
+        callee[4] = 0xD65F03C0u; // RET.
+
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, helper, callee);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ReturnedStackBaseSpillCannotBeForgottenBeforeAValidatedCall()
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(selectedCount >= 8);
+        Assert.True(helperCount >= 3);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (2 * sizeof(uint))),
+            helper.Value);
+        caller[3] = 0xF9400BE0u; // LDR X0, [SP, #16] gets the callee's leaked pointer.
+        caller[4] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (4 * sizeof(uint))),
+            callback.Value);
+        caller[5] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[6] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[7] = 0xD65F03C0u; // RET.
+
+        var callee = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        callee[0] = 0x910023E1u; // ADD X1, SP, #8; address of saved X30.
+        callee[1] = 0xF9000BE1u; // STR X1, [SP, #16] leaks it to the caller.
+        callee[2] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, helper, callee);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ExistingStackBaseSpillAtOutgoingStackArgumentBlocksValidatedCall()
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(instructionCount >= 9);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        words[2] = 0x910023E0u; // ADD X0, SP, #8; address of saved X30.
+        words[3] = 0xF90003E0u; // STR X0, [SP] outgoing stack argument.
+        words[4] = 0xD2800000u; // MOVZ X0, #0 clears the register argument.
+        words[5] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (5 * sizeof(uint))),
+            callback.Value);
+        words[6] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[7] = 0x910083FFu; // ADD SP, SP, #32.
+        words[8] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Theory]
+    [InlineData("below-sp")]
+    [InlineData("unknown-sp")]
+    [Trait("Category", "Protect")]
+    public void ValidatedCallCannotPreserveSavedSlotWithUnsafeStackPointer(string variant)
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(instructionCount >= 10);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8], slot is entry-SP-24.
+        var callIndex = 3;
+        if (variant == "below-sp")
+        {
+            words[2] = 0x910043FFu; // ADD SP, SP, #16; saved slot is now below SP.
+            callIndex = 3;
+            words[4] = 0xD10043FFu; // SUB SP, SP, #16 before reloading.
+        }
+        else
+        {
+            words[2] = 0x910003F3u; // ADD X19, SP, #0 saves a known SP value.
+            words[3] = 0x9100001Fu; // ADD SP, X0, #0 makes SP unknown.
+            callIndex = 4;
+            words[6] = 0x9100027Fu; // ADD SP, X19, #0 restores the known SP.
+        }
+
+        words[callIndex] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + ((ulong)callIndex * sizeof(uint))),
+            callback.Value);
+        var reloadIndex = variant == "below-sp" ? 5 : 7;
+        words[reloadIndex] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[reloadIndex + 1] = 0x910083FFu; // ADD SP, SP, #32.
+        words[reloadIndex + 2] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ValidatedCallCannotPreserveRegisterAddressSpillBelowStackPointer()
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(instructionCount >= 12);
+
+        var callbackTarget = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(selected.Value + (2 * sizeof(uint))),
+            callback.Value,
+            DestinationRegister: 9));
+        Assert.True(callbackTarget.IsSuccess, callbackTarget.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10103FFu; // SUB SP, SP, #64.
+        words[1] = 0xF9001BFEu; // STR X30, [SP, #48] saves X30 at entry-SP-16.
+        words[2] = callbackTarget.Encoding; // ADR X9, exact local callback target.
+        words[3] = 0xF90007E9u; // STR X9, [SP, #8] spills its address below the later SP.
+        words[4] = 0x910043FFu; // ADD SP, SP, #16; current SP is entry-SP-48.
+        words[5] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (5 * sizeof(uint))),
+            callback.Value);
+        words[6] = 0xD10043FFu; // SUB SP, SP, #16.
+        words[7] = 0xF94007E9u; // LDR X9, [SP, #8] reloads the spilled target.
+        words[8] = 0xD63F0120u; // BLR X9 reaches the exact local observer.
+        words[9] = 0xF9401BFEu; // LDR X30, [SP, #48].
+        words[10] = 0x910103FFu; // ADD SP, SP, #64.
+        words[11] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ValidatedCallCannotRetainCalleeSavedStackBaseAlias()
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(instructionCount >= 7);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        words[2] = 0x910023F3u; // ADD X19, SP, #8 aliases saved X30.
+        words[3] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (3 * sizeof(uint))),
+            callback.Value);
+        words[4] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[5] = 0x910083FFu; // ADD SP, SP, #32.
+        words[6] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Theory]
+    [InlineData("safe")]
+    [InlineData("malicious")]
+    [Trait("Category", "Protect")]
+    public void ExactAapcsCallPreservesCalleeSavedX19TargetForBoundedLocalSummary(string targetKind)
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        Assert.True(instructionCount >= 8);
+
+        var localTarget = targetKind == "malicious" ? observer.Value : callback.Value;
+        var x19Target = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(selected.Value + (2 * sizeof(uint))),
+            localTarget,
+            DestinationRegister: 19));
+        Assert.True(x19Target.IsSuccess, x19Target.Diagnostic);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        words[2] = x19Target.Encoding; // ADR X19, exact local target.
+        words[3] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (3 * sizeof(uint))),
+            callback.Value);
+        words[4] = 0xD63F0260u; // BLR X19.
+        words[5] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[6] = 0x910083FFu; // ADD SP, SP, #32.
+        words[7] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        var observerCount = checked((int)(observer.Size / sizeof(uint)));
+        if (targetKind == "malicious")
+        {
+            var maliciousTarget = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+                Aarch64InstructionEncodingFamily.AdrPrelLo21,
+                observer.Value,
+                checked(selected.Value + sizeof(uint)),
+                DestinationRegister: 1));
+            Assert.True(maliciousTarget.IsSuccess, maliciousTarget.Diagnostic);
+            var maliciousBody = Enumerable.Repeat(0xD503201Fu, observerCount).ToArray();
+            maliciousBody[0] = maliciousTarget.Encoding; // ADR X1, selected+4.
+            maliciousBody[1] = 0xF90007E1u; // STR X1, [SP, #8] overwrites saved X30.
+            maliciousBody[2] = 0xD65F03C0u; // RET.
+            WriteFunctionWords(source, file, observer, maliciousBody);
+        }
+        else
+        {
+            var safeBody = Enumerable.Repeat(0xD503201Fu, observerCount).ToArray();
+            safeBody[0] = 0xD65F03C0u;
+            WriteFunctionWords(source, file, observer, safeBody);
+        }
+
+        var routeClosed = IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _);
+        Assert.Equal(targetKind == "safe", routeClosed);
+    }
+
+    [Theory]
+    [InlineData(0xD2920008u, "MOVZ")]
+    [InlineData(0xAA1F0128u, "ORR")]
+    [Trait("Category", "Protect")]
+    public void UnresolvedSelectedBlrCannotKeepSavedX30Facts(uint targetProducer, string mnemonic)
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 8);
+
+        var decodedTarget = new AsmStoneAdapter().Decode(targetProducer, selected.Value + (2 * sizeof(uint)));
+        Assert.True(decodedTarget.IsSuccess, decodedTarget.Diagnostic);
+        Assert.Equal(mnemonic, decodedTarget.Instruction!.Mnemonic, ignoreCase: true);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        words[2] = targetProducer; // Construct a computed target with no exact owner fact.
+        words[3] = 0xD63F0100u; // BLR X8.
+        words[4] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[5] = 0x910083FFu; // ADD SP, SP, #32.
+        words[6] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Theory]
+    [InlineData(0x294187E0u, "LDP", false)] // LDP W0, W1, [SP, #12], lane 1 overlaps.
+    [InlineData(0x694187E0u, "LDPSW", false)] // LDPSW X0, X1, [SP, #12], lane 1 overlaps.
+    [InlineData(0xA9400660u, "LDP", true)] // LDP X0, X1, [X19], unaligned lane-1 overlap.
+    [InlineData(0xA94087E0u, "LDP", false)] // Exact X lane load is a positive control.
+    [Trait("Category", "Protect")]
+    public void PairLoadSecondLaneOverlapRetainsStackBaseTaint(
+        uint pairLoad,
+        string mnemonic,
+        bool useUnalignedStackBase)
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 13);
+        var decoder = new AsmStoneAdapter();
+        var pairAddress = selected.Value + ((useUnalignedStackBase ? 5UL : 4UL) * sizeof(uint));
+        var decoded = decoder.Decode(pairLoad, pairAddress);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal(mnemonic, decoded.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Read, decoded.Instruction.MemoryEffect);
+
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        words[2] = 0x910043E9u; // ADD X9, SP, #16; derived pointer.
+        words[3] = 0xF9000BE9u; // STR X9, [SP, #16] stack-base spill.
+        var pairIndex = useUnalignedStackBase ? 5 : 4;
+        if (useUnalignedStackBase)
+        {
+            words[4] = 0x910013F3u; // ADD X19, SP, #4; pair lane 1 partly overlaps the spill.
+        }
+
+        words[pairIndex] = pairLoad;
+        words[pairIndex + 1] = 0xF9000BFFu; // STR XZR, [SP, #16] clears the spill slot.
+        words[pairIndex + 2] = 0xAA0103E0u; // MOV X0, X1.
+        words[pairIndex + 3] = 0xD2800009u; // MOVZ X9, #0.
+        words[pairIndex + 4] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + ((ulong)(pairIndex + 4) * sizeof(uint))),
+            observer.Value); // Safe local callee; only the loaded alias should reject it.
+        words[pairIndex + 5] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[pairIndex + 6] = 0x910083FFu; // ADD SP, SP, #32.
+        words[pairIndex + 7] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, words);
+        var observerWords = Enumerable.Repeat(
+            0xD503201Fu,
+            checked((int)(observer.Size / sizeof(uint)))).ToArray();
+        Assert.NotEmpty(observerWords);
+        observerWords[0] = 0xD65F03C0u;
+        WriteFunctionWords(source, file, observer, observerWords);
+
+        Assert.False(IsLinkRouteClosed(source, selected, new HashSet<ulong>(), out _));
         AssertInventoryRejects(source, selected);
     }
 
@@ -2678,6 +3088,80 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             file,
             selected,
             Assert.Single(file.FunctionSymbols, function => function.IsDynamic && function.Name == "urp_observer"));
+    }
+
+    private static void WriteFunctionWords(
+        byte[] source,
+        ElfFile file,
+        ElfFunctionSymbol function,
+        IReadOnlyList<uint> words)
+    {
+        var instructionCount = checked((int)(function.Size / sizeof(uint)));
+        Assert.True(words.Count <= instructionCount);
+        for (var index = 0; index < instructionCount; index++)
+        {
+            var encoding = index < words.Count ? words[index] : 0xD503201Fu;
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, function.Value + checked((ulong)(index * sizeof(uint))))),
+                encoding);
+        }
+    }
+
+    private static bool IsLinkRouteClosed(
+        byte[] source,
+        ElfFunctionSymbol originalSelected,
+        IReadOnlySet<ulong> validatedAapcsCallTargets,
+        out string? failureReason)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, function =>
+            function.Table == originalSelected.Table && function.TableIndex == originalSelected.TableIndex);
+        var sectionNameTable = file.SectionHeaders[file.Header.SectionNameIndex];
+        var sectionNameBytes = file.Bytes.Slice(
+            checked((int)sectionNameTable.Offset),
+            checked((int)sectionNameTable.Size));
+        var sectionNames = new string[file.SectionHeaders.Count];
+        for (var index = 0; index < sectionNames.Length; index++)
+        {
+            Assert.True(ElfParserUtilities.TryReadString(
+                sectionNameBytes,
+                file.SectionHeaders[index].Name,
+                out sectionNames[index]));
+        }
+
+        var instructions = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        var decoder = new AsmStoneAdapter();
+        foreach (var section in file.SectionHeaders.Where(section => (section.Flags & 0x4) != 0))
+        {
+            Assert.Equal(0UL, section.Size % sizeof(uint));
+            var sectionOffset = checked((int)section.Offset);
+            var sectionSize = checked((int)section.Size);
+            for (var relative = 0; relative < sectionSize; relative += sizeof(uint))
+            {
+                var address = checked(section.Address + (ulong)relative);
+                var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                    file.Bytes.Span.Slice(sectionOffset + relative, sizeof(uint)));
+                var decoded = decoder.Decode(encoding, address);
+                Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+                instructions.Add((address, decoded.Instruction!));
+            }
+        }
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
+        return HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            sectionNames,
+            selected,
+            instructions,
+            relocationIndex!,
+            out failureReason,
+            validatedAapcsCallTargets: validatedAapcsCallTargets);
     }
 
     private static void IsolateExecutableSectionInItsOwnLoad(byte[] source, ElfFile file)

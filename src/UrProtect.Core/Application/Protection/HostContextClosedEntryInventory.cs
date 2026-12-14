@@ -476,8 +476,7 @@ internal static class HostContextClosedEntryInventory
                     .Concat(pltRoutes.EntryRootForbiddenRanges)
                     .ToArray(),
                 entryRootForbiddenRanges: pltRoutes.EntryRootForbiddenRanges,
-                validatedAapcsCallTargets: pltRoutes.ExactStubEntries,
-                allowUnresolvedAapcsIndirectCalls: true))
+                validatedAapcsCallTargets: pltRoutes.ExactStubEntries))
         {
             closedEntryFailureReason = $"function-owner-link-register-route-inventory:{linkRouteFailure}";
             return null;

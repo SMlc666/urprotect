@@ -34,8 +34,7 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges = null,
         IReadOnlyList<(ulong Start, ulong End)>? linkRegisterGuardedTransferRanges = null,
         IReadOnlyList<(ulong Start, ulong End)>? linkRegisterIntraFunctionOwnerRanges = null,
-        IReadOnlySet<ulong>? validatedAapcsCallTargets = null,
-        bool allowUnresolvedAapcsIndirectCalls = false)
+        IReadOnlySet<ulong>? validatedAapcsCallTargets = null)
     {
         failureReason = null;
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
@@ -213,7 +212,6 @@ internal static class HostContextLinkRegisterRouteInventory
             functionEntryRanges ?? Array.Empty<(ulong Start, ulong End)>(),
             relocations,
             validatedAapcsCallTargets ?? new HashSet<ulong>(),
-            allowUnresolvedAapcsIndirectCalls,
             linkValueSafety,
             stackSlotWork);
         var entryRoots = GetEntryRoots(
@@ -374,23 +372,32 @@ internal static class HostContextLinkRegisterRouteInventory
             // that independent provenance fact across the architectural write.
             state.RegisterStackBases[30] = null;
             state.RegisterStackBaseUnknown[30] = false;
-            // Only retain caller stack facts when the exact local callee has a
-            // bounded stack-write effect, or a later owner proof will bind this
-            // opaque indirect call to the AAPCS boundary. Escaped stack aliases,
-            // unknown local extents, recursive effects, and unknown ABIs all
-            // invalidate the caller slots.
-            if (!callStackEffects.TryApply(address, instruction, state))
+            // Retain caller stack facts only for an exact local callee with a
+            // bounded stack-write effect or an exact source-validated AAPCS
+            // stub target whose stack boundary passes the alias and extent
+            // checks below. Escaped stack aliases, unknown local extents,
+            // recursive effects, and unknown ABIs invalidate caller slots.
+            var callStackFactsPreserved = callStackEffects.TryApply(
+                address,
+                instruction,
+                state,
+                out var preservesAapcsCalleeSavedRegisters);
+            if (!callStackFactsPreserved)
             {
                 InvalidateCallerStackFactsAtCall(state, stackSlotWork);
             }
 
-            // This image-wide route walk carries no call-effect contract for
-            // arbitrary callees. In particular, Go ABIInternal has no
-            // callee-saved X19-X29, and unknown ABIs provide no preservation
-            // guarantee. Match the indirect-call provenance rule by discarding
-            // all general-register provenance through X29 at each call.
+            // Caller-saved registers are invalidated at every call. Preserve
+            // X19-X29 only when the exact target has the source-validated
+            // AAPCS contract; Go ABIInternal and unknown in-image ABIs provide
+            // no callee-save guarantee.
             for (var register = 0; register <= 29; register++)
             {
+                if (preservesAapcsCalleeSavedRegisters && register >= 19)
+                {
+                    continue;
+                }
+
                 state.RegisterAddresses[register] = null;
                 state.RegisterStackBases[register] = null;
                 state.RegisterStackBaseUnknown[register] = false;
@@ -1792,13 +1799,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
             if (!TryGetMemoryBaseStackOffset(memory, state, out var baseOffset)
                 || !TryGetStackMemoryAddress(memory, baseOffset, out var address)
-                || memory.AccessSize <= 0
-                || address > long.MaxValue - memory.AccessSize)
+                || !TryGetMemoryTransferWidth(instruction, memory, out var transferWidth)
+                || address > long.MaxValue - transferWidth)
             {
                 return true;
             }
 
-            var end = address + memory.AccessSize;
+            var end = address + transferWidth;
             if (state.StackBaseSpills.Keys.Any(slot =>
                     slot <= long.MaxValue - sizeof(ulong)
                     && address < slot + sizeof(ulong)
@@ -1809,6 +1816,69 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         return false;
+    }
+
+    private static bool TryGetMemoryTransferWidth(
+        Aarch64Instruction instruction,
+        Aarch64MemoryReference memory,
+        out int transferWidth)
+    {
+        transferWidth = memory.AccessSize;
+        if (transferWidth <= 0)
+        {
+            return false;
+        }
+
+        var pairMnemonic = instruction.Mnemonic.ToUpperInvariant() is
+            "LDP" or "LDNP" or "LDPSW" or "STP" or "STNP"
+                or "LDXP" or "LDAXP" or "STXP" or "STLXP";
+        var pairOperands = instruction.Operands
+            .Where(operand => operand.Kind == Aarch64OperandKind.RegisterPair
+                && !operand.IsImplicit
+                && operand.Direction is Aarch64OperandDirection.Input
+                    or Aarch64OperandDirection.Output
+                    or Aarch64OperandDirection.InputOutput)
+            .ToArray();
+        if (!pairMnemonic && pairOperands.Length == 0)
+        {
+            return true;
+        }
+
+        if (pairOperands.Length > 1 || (!pairMnemonic && pairOperands.Length != 1))
+        {
+            return false;
+        }
+
+        IReadOnlyList<Aarch64RegisterView> lanes;
+        if (pairMnemonic)
+        {
+            var laneDirection = instruction.Mnemonic.ToUpperInvariant() is
+                "STP" or "STNP" or "STXP" or "STLXP"
+                    ? Aarch64OperandDirection.Input
+                    : Aarch64OperandDirection.Output;
+            lanes = instruction.Operands
+                .Where(operand => (operand.Kind is Aarch64OperandKind.Register or Aarch64OperandKind.RegisterPair)
+                    && !operand.IsImplicit
+                    && operand.Direction == laneDirection)
+                .SelectMany(operand => operand.Register is { } register
+                    ? new[] { register }
+                    : operand.Registers)
+                .ToArray();
+        }
+        else
+        {
+            lanes = pairOperands[0].Register is { } register
+                ? new[] { register }
+                : pairOperands[0].Registers;
+        }
+
+        if (lanes.Count != 2 || transferWidth > int.MaxValue / lanes.Count)
+        {
+            return false;
+        }
+
+        transferWidth = checked(transferWidth * lanes.Count);
+        return true;
     }
 
     private static bool HasStackBaseCallArgument(RouteState state)
@@ -2300,7 +2370,6 @@ internal static class HostContextLinkRegisterRouteInventory
         private readonly IReadOnlyList<(ulong Start, ulong End)> functionEntryRanges;
         private readonly BoundedRelocationOffsetIndex relocations;
         private readonly IReadOnlySet<ulong> validatedAapcsCallTargets;
-        private readonly bool allowUnresolvedAapcsIndirectCalls;
         private readonly LinkValueSafetyContext linkValueSafety;
         private readonly StackSlotWorkBudget stackSlotWork;
         private readonly Dictionary<ulong, CallTargetBody?> bodyByEntry = [];
@@ -2315,7 +2384,6 @@ internal static class HostContextLinkRegisterRouteInventory
             IReadOnlyList<(ulong Start, ulong End)> functionEntryRanges,
             BoundedRelocationOffsetIndex relocations,
             IReadOnlySet<ulong> validatedAapcsCallTargets,
-            bool allowUnresolvedAapcsIndirectCalls,
             LinkValueSafetyContext linkValueSafety,
             StackSlotWorkBudget stackSlotWork)
         {
@@ -2326,13 +2394,24 @@ internal static class HostContextLinkRegisterRouteInventory
             this.functionEntryRanges = functionEntryRanges;
             this.relocations = relocations;
             this.validatedAapcsCallTargets = validatedAapcsCallTargets;
-            this.allowUnresolvedAapcsIndirectCalls = allowUnresolvedAapcsIndirectCalls;
             this.linkValueSafety = linkValueSafety;
             this.stackSlotWork = stackSlotWork;
         }
 
-        public bool TryApply(ulong callAddress, Aarch64Instruction call, RouteState callerState)
+        public bool TryApply(
+            ulong callAddress,
+            Aarch64Instruction call,
+            RouteState callerState,
+            out bool preservesAapcsCalleeSavedRegisters)
         {
+            preservesAapcsCalleeSavedRegisters = false;
+            if (!TryGetCallTarget(call, callerState, out var target))
+            {
+                return false;
+            }
+
+            var validatedAapcsTarget = validatedAapcsCallTargets.Contains(target);
+            preservesAapcsCalleeSavedRegisters = validatedAapcsTarget;
             if (callerState.StackBaseEscaped
                 || HasStackBaseCallArgument(callerState)
                 || HasStackBaseRegisterOrMemoryInput(call, callerState))
@@ -2340,21 +2419,14 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
 
-            if (!TryGetCallTarget(call, callerState, out var target))
+            if (validatedAapcsTarget)
             {
-                return allowUnresolvedAapcsIndirectCalls
-                    && call.IsIndirectCall
-                    && call.Mnemonic.Equals("BLR", StringComparison.OrdinalIgnoreCase);
-            }
-
-            if (validatedAapcsCallTargets.Contains(target))
-            {
-                return true;
+                return CanPreserveCallerStackFactsAcrossAapcsCall(callerState);
             }
 
             if (!IsExecutableLoadAddress(file, target))
             {
-                return allowUnresolvedAapcsIndirectCalls && call.IsIndirectCall;
+                return false;
             }
 
             if (!TryGetCallTargetBody(target, out var body)
@@ -2371,6 +2443,28 @@ internal static class HostContextLinkRegisterRouteInventory
             {
                 activeEntries.Remove(target);
             }
+        }
+
+        private static bool CanPreserveCallerStackFactsAcrossAapcsCall(RouteState callerState)
+        {
+            if (callerState.StackPointerOffset is not { } entryStackPointer
+                || callerState.StackBaseSpills.Count > 0
+                || callerState.StackSlots.Keys.Any(slot => slot < entryStackPointer)
+                || callerState.RegisterAddressSpills.Keys.Any(slot => slot < entryStackPointer))
+            {
+                return false;
+            }
+
+            for (var register = 0; register <= 29; register++)
+            {
+                if (callerState.RegisterStackBases[register] is not null
+                    || callerState.RegisterStackBaseUnknown[register])
+                {
+                    return false;
+                }
+            }
+
+            return true;
         }
 
         private bool TrySimulateCallTarget(CallTargetBody body, RouteState callerState)
@@ -2457,7 +2551,7 @@ internal static class HostContextLinkRegisterRouteInventory
                         continue;
                     }
 
-                    if (!incoming[successor]!.MergeFrom(outgoing, linkValueSafety, stackSlotWork))
+                    if (incoming[successor]!.MergeFrom(outgoing, linkValueSafety, stackSlotWork))
                     {
                         pending.Enqueue(successor);
                         updates++;
@@ -2503,6 +2597,17 @@ internal static class HostContextLinkRegisterRouteInventory
                 }
 
                 callerState.StackBaseSpills.Remove(original.Key);
+                callerState.StackBaseEscaped = true;
+            }
+
+            if (returned.StackBaseSpills.Keys.Any(slot =>
+                    slot >= entryStackPointer
+                    && !callerState.StackBaseSpills.ContainsKey(slot)))
+            {
+                // A new pointer spill at or above the callee entry SP is
+                // caller-visible after return. The summary does not propagate
+                // arbitrary newly created caller memory facts, so retain a
+                // sticky escape marker for any later call boundary.
                 callerState.StackBaseEscaped = true;
             }
 
