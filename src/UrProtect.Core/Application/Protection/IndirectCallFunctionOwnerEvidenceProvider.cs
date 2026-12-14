@@ -351,7 +351,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
         // then seals PT_GNU_RELRO read-only.  Require one unique, file-backed
         // RELRO interval over the exact slot; a writable PT_LOAD alone is not
         // evidence that the relocation value remains constant after startup.
-        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
+        if (!HostContextClosedEntryInventory.HasExactlyOneLoaderRelroSegment(file)
+            || file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
             || !TryGetSegmentRange(file, address, size, executable: false, writable: true, out var slotFileOffset))
         {
             return false;

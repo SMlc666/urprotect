@@ -3734,7 +3734,8 @@ internal static class HostContextClosedEntryInventory
         // seals PT_GNU_RELRO afterward. A uniquely owned writable relocation
         // slot without that seal remains mutable and cannot define a closed
         // external-hook route.
-        if (file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
+        if (!HasExactlyOneLoaderRelroSegment(file)
+            || file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) != 1
             || !TryGetWritableFileBackedRange(file, address, size, out var slotFileOffset))
         {
             return false;
@@ -3757,6 +3758,9 @@ internal static class HostContextClosedEntryInventory
             && address - relro.VirtualAddress <= ulong.MaxValue - relro.Offset
             && relro.Offset + (address - relro.VirtualAddress) == slotFileOffset.Value;
     }
+
+    internal static bool HasExactlyOneLoaderRelroSegment(ElfFile file) =>
+        file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtGnuRelro) == 1;
 
     private static bool TryValidateGoProtectedRelocationWriters(
         ElfFile file,
@@ -5104,7 +5108,7 @@ internal static class HostContextClosedEntryInventory
         var isRuntimeLoadedSharedObject = file.Header.Type == ElfConstants.TypeDyn
             && file.Kind == ElfFileKind.SharedObject;
         var hasDynamicLoader = hasInterpreter || isRuntimeLoadedSharedObject;
-        if (!hasDynamicLoader)
+        if (!hasDynamicLoader || !HasExactlyOneLoaderRelroSegment(file))
         {
             return false;
         }

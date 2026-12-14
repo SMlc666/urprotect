@@ -758,6 +758,27 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void RelativeFunctionPointerOwnerRejectsMultipleRelroHeaders()
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend: 0x1200,
+            relroCovered: true);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = WithAdditionalDisjointRelroHeader(parsed.File!);
+        var relocation = Assert.Single(file.RelaRelocations);
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryResolveRelativeFunctionPointerOwner(
+            file,
+            relocation.Offset,
+            relocation,
+            out var owner));
+        Assert.Null(owner);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RepeatedRelativeOwnerLookupsEnumerateRelocationTablesOnce()
     {
         var source = ElfFixture.RelativeGotAddressReferencePie(
@@ -2526,6 +2547,38 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             file.RelaRelocations.ToArray(),
             file.DynamicSymbols.ToArray(),
             file.FunctionSymbols.ToArray());
+    }
+
+    private static ElfFile WithAdditionalDisjointRelroHeader(ElfFile file)
+    {
+        var headers = file.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtGnuRelro,
+                ElfConstants.PfR,
+                0,
+                0x7000,
+                0x7000,
+                sizeof(ulong),
+                sizeof(ulong),
+                sizeof(ulong)))
+            .ToArray();
+        return new ElfFile(
+            file.Bytes,
+            file.Header with { ProgramHeaderCount = checked((ushort)headers.Length) },
+            headers,
+            file.SectionHeaders,
+            LoadMap.Create(headers),
+            file.Notes,
+            file.DynamicMetadata,
+            file.SymbolVersions,
+            file.DynamicEntries,
+            file.RelaRelocations,
+            file.SectionRelocations,
+            file.RelrWords,
+            file.AndroidPackedRelocations,
+            file.DynamicSymbols,
+            file.FunctionSymbols,
+            file.TlsMetadata);
     }
 
     private static bool TryCloseLinkRegisterInventory(

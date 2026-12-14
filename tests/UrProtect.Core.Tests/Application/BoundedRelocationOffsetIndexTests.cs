@@ -191,6 +191,46 @@ public sealed class BoundedRelocationOffsetIndexTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void HostContextPointerRoutesRejectMultipleRelroHeadersEvenWhenOnlyOneOverlapsTheSlot()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var exactRelro = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var disjointRelro = new ProgramHeader(
+            ElfConstants.PtGnuRelro,
+            ElfConstants.PfR,
+            0,
+            0x7000,
+            0x7000,
+            sizeof(ulong),
+            sizeof(ulong),
+            sizeof(ulong));
+        var multipleRelro = WithProgramHeaders(
+            exactRelro,
+            exactRelro.ProgramHeaders.Append(disjointRelro).ToArray());
+
+        Assert.False(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            multipleRelro,
+            slot,
+            sizeof(ulong)));
+        Assert.False(HostContextClosedEntryInventory.IsLoaderRelroProtectedRange(
+            multipleRelro,
+            slot,
+            sizeof(ulong)));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            multipleRelro.RelaRelocations,
+            multipleRelro.SectionRelocations,
+            out var index));
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            multipleRelro,
+            index!,
+            slot,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void HostContextPointerRouteRejectsRelroInStaticPieWithoutRuntimeLoader()
     {
         const ulong slot = 0x2D0;
