@@ -2239,7 +2239,7 @@ patching:
 
 | Finding | Sibling routes and disposition |
 |---|---|
-| Caller stack writes across calls | The shared `HostContextLinkRegisterRouteInventory.Transfer` handles direct BL and indirect BLR for Generic and Go inventory paths, their call-target and continuation states, plus X30 stack slots and stack-base spills. `CreateCalleeEntry` remains its separate clean callee seed. There is no per-callee stack-write summary, so every BL/BLR clears all caller `StackSlots` and `StackBaseSpills` and makes `StackBaseEscaped` sticky. This covers positive offsets from entry SP and reuse of deallocated caller slots below entry SP after frame allocation; no register alias observation is needed. |
+| Caller stack writes across calls | At review-7 checkpoint `40e9745`, the shared `HostContextLinkRegisterRouteInventory.Transfer` handled direct BL and indirect BLR for Generic and Go inventory paths, their call-target and continuation states, plus X30 stack slots and stack-base spills. `CreateCalleeEntry` remained its separate clean callee seed. That checkpoint had no per-callee stack-write summary, so every BL/BLR cleared all caller `StackSlots` and `StackBaseSpills` and made `StackBaseEscaped` sticky. This covered positive offsets from entry SP and reuse of deallocated caller slots below entry SP after frame allocation; no register alias observation was used. The later bounded local call-effect correction is recorded below. |
 | Stack-base spill reload laundering | The shared transfer examines explicit GPR inputs and memory Base/Index inputs before scalar and pair memory effects mutate facts. Exact unindexed 64-bit LDR/LDUR and LDP/LDNP reloads from a known spill may restore it. Indexed, unknown-address, non-GPR destination, and unmodeled forms retain unknown/escape state; overlapping stores invalidate the spill. Generic and Go paths share this rule. |
 | Section-only ABS64 raw pointer | `TryReadRelocatedPointer` is the Generic/Go X30 pointer route. Since the runtime loader does not apply section relocations, section-only ABS64 is accepted only when raw file bytes equal checked `S+A`. Dynamic RELATIVE remains tied to its dynamic row, symbol-zero, nonnegative-addend, and loader-stability proof. Lifecycle-array resolution and `BoundedRelocationOffsetIndex` use separate resolvers and were not granted X30 pointer authority. |
 | Pair writeback alias | Decoder memory-effect classification covers STP/STNP stores and LDP/LDNP loads, including 32/64-bit lanes. A writeback base alias with either data lane is unclassified for loads and stores; existing load duplicate-destination rejection remains. Such a shape cannot create trusted stack or X30 spill facts. |
@@ -2275,3 +2275,38 @@ so it does not verify these fixes. No fresh six-row replay, new positive,
 selector broadening, or support promotion is claimed. The six rows retain their
 prior fail-closed observations, the unbounded aria2/cpio/gnu-tar routes are not
 declared impossible, and `child.general-ownership` remains open.
+
+## Hosted run 49255219819 — bounded local call-effect correction
+
+Hosted run [#49255219819](https://github.com/SMlc666/urprotect/actions/runs/49255219819)
+at `8158acc7a07dcf2d8cbd86adc75b54e08673c0eb` failed `managed-tests` and
+`protection-and-tls`. Managed tests reported 47 failures and 1,411 passes;
+the failures included closed-entry owner and fixture routes ending in
+`IndirectTargetUnresolved` or `unsafe-return`. In `protection-and-tls`, the
+transformed TLS matrix step passed, then the CFI/unwind evidence producer
+failed at `urp_entry` (`0x10000`), BLR `0x10030`, with
+`function-owner-link-register-route-inventory:unsafe-return` and zero
+transformed functions. Neither failed log contains a FIFO failure.
+
+The route analyzer could not recover the exact static callback target after
+the production ADRP/ADD value was stored and reloaded through `[SP,#40]`. It
+treated the call as opaque, retaining the caller's saved-X30 slot under the
+Generic owner AAPCS boundary even when the local callback body overwrote that
+slot. The regression first restored the fixture's BLR and confirmed its benign
+callback still proves closed entry, then changed the exact local callback to
+overwrite `[SP,#8]` and observed the unsafe inventory be accepted. Checkpoint
+`c8557a5` tracks exact 64-bit GPR address spills across scalar and pair
+SP-relative stores/reloads, overlapping and unbounded writes, route joins, and
+bounded local-call returns. Exact local target simulation then observes the
+saved-X30 overwrite and fails closed. No owner selector or six-row disposition
+was broadened.
+
+The Debug test-project build passed with zero warnings/errors. Focused direct
+invocations passed 15/15 cases, including local callee safe/unsafe controls,
+stack-spilled static target, existing stack invalidation regressions, CFI
+fixture inventory, static and dynamic owner workflows, HostContext callback
+publication, and relocation enumeration. This is not a full VSTest pass. The
+latest fully green hosted artifact remains run #49238731294, which verified 18
+existing positives and no new positives. Checkpoint `c8557a5` has no hosted
+verification yet; there is no fresh six-row CLI replay, support promotion, or
+impossibility finding. `child.general-ownership` remains open.

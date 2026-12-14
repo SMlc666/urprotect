@@ -411,18 +411,24 @@ tests plus the relevant malformed-input path:
   BLR claim from the source at the publication boundary, including HostContext
   X0 field identity and guard proof; retained target metadata cannot prove
   itself. An entry symbol or FDE alone never satisfies the gate.
-  The shared Generic and Go LR route analyzer has no callee stack-write
-  summary: every BL/BLR clears caller saved-X30 stack slots and stack-base
-  spills and sets sticky `StackBaseEscaped`, since callees can write positive
-  SP offsets or reuse caller memory below entry SP after allocating a frame.
-  Stack-base spill provenance is restored only by exact unindexed 64-bit
-  LDR/LDUR or LDP/LDNP reads from a known slot. Indexed or unknown-address
-  reads and non-GPR destinations preserve unknown/escape state; memory Base
-  and Index inputs, scalar and pair effects, and GPR and non-GPR destinations
-  are included in alias checks. Pair store/load writeback with the base
-  aliasing either data lane is unclassified, so it cannot create trusted
-  per-lane spill facts. Lifecycle-array and relocation-offset resolution are
-  separate consumers and do not inherit X30 pointer authority.
+  The shared Generic and Go LR route analyzer applies bounded call stack-write
+  effects only for exact image-local targets with one exact body extent from a
+  function symbol or supplied function-entry range. Bodies must decode
+  contiguously, stay within the 1,048,576 instruction, call-effect, and
+  stack-slot work limits, have modeled control flow, and return with the entry
+  SP restored. Transfer simulation tracks saved-X30 slots,
+  stack-base spills, and exact 64-bit GPR address spills through unindexed
+  SP-relative LDR/LDUR/LDP/LDNP reloads. Overlapping stores invalidate the
+  affected slot facts; unknown memory effects clear them. Recursive or
+  ambiguous targets, unknown extents, unmodeled transfers, stack-derived
+  aliases escaping through arguments or memory, and work-budget exhaustion
+  fail closed. Callers retain only slot facts proven unchanged on every
+  returning path. The Generic owner path may preserve facts across an opaque
+  BLR only behind its source-bound AAPCS owner proof and with no stack-derived
+  call argument; Go opaque indirect calls do not use that assumption. Exact
+  validated PLT stubs use their separately supplied AAPCS contract. Lifecycle-
+  array and relocation-offset resolution are separate consumers and do not
+  inherit X30 pointer authority.
 - HostContext callback rederivation is claim-specific and begins with a
   source-validated exact `HostContextProofContextFactory` context; a generic
   function-owner provider cannot fill a missing HostContext inventory during
@@ -498,7 +504,7 @@ tests plus the relevant malformed-input path:
   predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
   `a10a27d`, and `bd80f01`; focused local Release direct-invocation checks pass
   for those fixes. No fresh six-row replay or support promotion is claimed.
-  The latest hosted run
+  The latest fully green hosted observation was run
   [#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
   completed successfully at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`;
   its artifact verifies the 18 existing positives and no new positives. It
@@ -507,6 +513,20 @@ tests plus the relevant malformed-input path:
   zero warnings/errors, and focused Release direct invocation passed 28/28
   methods. No full VSTest suite pass or fresh six-row replay is claimed. No
   support promotion is claimed, and `child.general-ownership` remains open.
+  The next hosted run
+  [#49255219819](https://github.com/SMlc666/urprotect/actions/runs/49255219819)
+  at `8158acc7a07dcf2d8cbd86adc75b54e08673c0eb` failed `managed-tests` and
+  `protection-and-tls`. Both logs include closed-entry route failures after an
+  exact static callback target was lost across an SP-relative spill/reload;
+  the CFI/unwind producer reported
+  `function-owner-link-register-route-inventory:unsafe-return` at `urp_entry`
+  and emitted zero transformed functions. The preceding transformed TLS
+  matrix step passed, and neither failed log contains a FIFO failure. Local
+  checkpoint `c8557a5` carries exact GPR address spills through the bounded
+  local call summary; the Debug test-project build and 15/15 focused
+  direct-invocation cases passed. The last verified real-samples artifact is
+  still run `49238731294` (18 existing positives, no new positives); there is
+  no post-fix hosted verification, fresh six-row replay, or support promotion.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

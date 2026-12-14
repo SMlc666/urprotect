@@ -830,17 +830,20 @@ stack-slot facts follow checked 64-bit ADD/SUB-immediate operations from a
 tracked stack-derived base, including its current displacement, and pure
 64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled
 arithmetic, clear the tracked offset. Unknown exits and returns also fail
-closed. Every BL/BLR in the shared Generic and Go route analyzer clears all
-caller saved-X30 stack-slot and stack-base spill facts and sets sticky
-`StackBaseEscaped`: there is no callee stack-write summary, and a callee can
-write positive SP offsets or reuse memory below its entry SP after allocating
-a frame. Stack-base reloads restore spill provenance only from exact,
-unindexed 64-bit LDR/LDUR or LDP/LDNP reads. Indexed or unknown-address loads
-and non-GPR destinations preserve unknown/escape state, so overwriting or
-laundering a spill cannot restore trust. Pair store/load writeback that aliases
-the base with either data lane is unclassified and cannot establish spill
-facts. Lifecycle-array and relocation-offset consumers retain their separate
-bounded readers.
+closed. The shared Generic and Go route analyzer applies bounded stack-write
+effects for exact image-local call targets with one exact body extent. Unknown
+or unbounded calls, recursive or ambiguous targets, unmodeled memory effects,
+and escaped stack aliases invalidate caller spill facts and fail closed. Its
+transfer model tracks saved X30, stack-base, and exact 64-bit GPR address
+spills through unindexed SP-relative LDR/LDUR and LDP/LDNP reloads; overlapping
+writes invalidate those facts. Stack-base pointer aliases passed in argument
+registers remain unsafe, and Generic opaque BLR calls use only their
+source-bound AAPCS owner proof. Go opaque indirect calls do not use that
+assumption. Indexed or unknown-address loads and non-GPR destinations preserve
+unknown/escape state, so overwriting or laundering a spill cannot restore
+trust. Pair store/load writeback that aliases the base with either data lane is
+unclassified and cannot establish spill facts. Lifecycle-array and
+relocation-offset consumers retain their separate bounded readers.
 
 The relocation classifier resolves only supported absolute pointer kinds and
 requires defined relocation symbols to use `SHN_ABS` or a valid ordinary
@@ -1095,7 +1098,7 @@ static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
 positive, selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
 
-The latest hosted observation is run
+The latest fully green hosted observation is run
 [#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
 at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`; GitHub reports the CI
 run completed successfully. Its real-samples artifact verifies the 18 existing
@@ -1106,6 +1109,22 @@ the focused Release direct-invocation probe passed 28/28 methods. No full
 VSTest suite pass or fresh six-row replay is claimed. No new positive, selector
 broadening, or support promotion is claimed; `child.general-ownership` remains
 open.
+
+The next hosted run
+[#49255219819](https://github.com/SMlc666/urprotect/actions/runs/49255219819)
+at `8158acc7a07dcf2d8cbd86adc75b54e08673c0eb` failed `managed-tests` and
+`protection-and-tls`. The CFI/unwind producer stopped at `urp_entry`'s BLR
+with `function-owner-link-register-route-inventory:unsafe-return` and zero
+transformed functions; the preceding transformed TLS matrix step passed. The
+managed failures also included closed-entry owner routes ending in
+`IndirectTargetUnresolved` or `unsafe-return`. The shared fix restores exact
+SP-relative code-address spills across bounded local call effects and is
+checkpointed at `c8557a5`. The local Debug build passed, and 15/15 focused
+direct-invocation cases passed. No FIFO failure appears in the hosted logs.
+This local checkpoint has no post-fix hosted artifact or fresh six-row CLI
+replay, so the last verified real-samples count remains the 18 existing
+positives with no new positives at run `49238731294`; no new positive or
+support promotion is claimed.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

@@ -907,18 +907,21 @@ Section-backed pointers require ABS64, a valid ordinary in-range
 post-index forms), while every W-register write clears address provenance.
 For a section-only ABS64 pointer read, the raw file word must already equal
 resolved `S+A`: the runtime loader does not apply section relocations. Dynamic
-RELATIVE values retain their separate loader-applied proof. Every BL/BLR in
-the shared Generic and Go route walk clears all caller saved-X30 stack slots
-and stack-base spill facts and sets sticky `StackBaseEscaped`, because no
-callee stack-write summary exists and a callee can write positive SP offsets
-or reuse caller memory below its entry SP after frame allocation. Stack-base
-reloads restore a spill only from an exact unindexed 64-bit LDR/LDUR or
-LDP/LDNP slot; indexed or unknown-address reads and non-GPR destinations keep
-the escape/unknown state, including when the stack spill is overwritten. The
-decoder classifies pair store/load writeback with the base aliasing either
-data lane as unclassified, so it cannot create trusted spill facts. These
-rules apply to scalar/pair and GPR/non-GPR effects; the separate lifecycle
-array and relocation-offset readers keep their own resolvers.
+RELATIVE values retain their separate loader-applied proof. The shared Generic
+and Go route walk applies bounded stack-write effects for exact image-local
+call targets with one exact body extent. Those effects require contiguous
+decoded instructions, modeled control flow, a returning path at the entry SP,
+and work within fixed instruction and state budgets. The transfer model tracks
+saved X30, stack-base, and exact 64-bit GPR address spills through unindexed
+SP-relative LDR/LDUR and LDP/LDNP reloads; overlapping writes invalidate the
+affected facts. Recursive or ambiguous targets, unmodeled effects, and escaped
+stack aliases fail closed. Generic opaque BLR calls use only their source-bound
+AAPCS owner proof and no stack-derived call argument; Go opaque indirect calls
+do not use that assumption. The decoder classifies pair store/load writeback
+with the base aliasing either data lane as unclassified, so it cannot create
+trusted spill facts. These rules apply to scalar/pair and GPR/non-GPR effects;
+the separate lifecycle-array and relocation-offset readers keep their own
+resolvers.
 GPR pair-load output facts are snapshotted from the pre-instruction state so
 writeback and an earlier output lane cannot change a later lane's slot lookup.
 SP stack-slot facts follow checked 64-bit ADD/SUB-immediate operations from a
@@ -1123,7 +1126,7 @@ static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
 positive, selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
 
-The latest hosted observation is run
+The latest fully green hosted observation is run
 [#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
 at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`; GitHub reports the CI
 run completed successfully. Its real-samples artifact verifies the 18 existing
@@ -1134,6 +1137,22 @@ and the focused direct-invocation probe passed 28/28 methods. No full VSTest
 suite pass or fresh six-row replay is claimed. No new positive, selector
 broadening, or support promotion is claimed; `child.general-ownership` remains
 open.
+
+The subsequent hosted run
+[#49255219819](https://github.com/SMlc666/urprotect/actions/runs/49255219819)
+at head `8158acc7a07dcf2d8cbd86adc75b54e08673c0eb` failed both
+`managed-tests` and `protection-and-tls`. The managed failures included
+closed-entry owner and fixture routes ending in `IndirectTargetUnresolved` or
+`unsafe-return`; the CFI/unwind producer in `protection-and-tls` stopped at
+`urp_entry`'s BLR with `function-owner-link-register-route-inventory:unsafe-return`
+and emitted zero transformed functions. Its preceding transformed TLS matrix
+step passed. The shared cause was loss of an exact static callback target
+spilled through an SP-relative slot after unconditional call invalidation; the
+bounded local call-effect fix is checkpointed at `c8557a5`. The local Debug
+test-project build passed and the focused direct-invocation probe passed
+15/15 cases. The hosted logs contain no FIFO failure. This checkpoint has no
+post-fix hosted verification, fresh six-row replay, new positive, selector
+broadening, or support promotion; `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified
