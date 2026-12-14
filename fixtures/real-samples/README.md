@@ -703,7 +703,8 @@ Slice 10 hosted record and review-follow-up status are recorded below.
 The last six exact locked Release CLI replays below predate review-fix
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
-`51db36e`. The
+`51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
+`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -837,6 +838,16 @@ The recorded six row outcomes above are last pre-review-repair observations,
 not current-head replays or impossibility findings. `child.general-ownership`
 remains open; the inventory makes no general computed-owner completeness
 claim. Git's selected RELATIVE slot `0x3a13f0` is outside `PT_GNU_RELRO`.
+
+Review 6 fixes shared pair-load provenance by snapshotting output address and
+stack-base facts before memory transfer and deriving every pair lane from the
+same pre-instruction state. The Go range CFG clears X0–X30 facts on call
+continuations. Lifecycle, X30-pointer, and relative-owner consumers now
+require exactly one `PT_GNU_RELRO` header in the image; section-linked
+`SHN_UNDEF` cannot fall through to `.dynsym`, and `R_AARCH64_RELATIVE`
+resolves only from dynamic rows with symbol index zero. Focused Release
+direct-invocation checks passed 20/20 methods. These local review-6 changes do
+not change the hosted totals or claim a new six-row replay.
 
 Review-fix checkpoints `1270131` and `eb16965` also close Go CFG, LR, and weak
 GOT symbol soundness gaps: MOVZ high-half shifts, SP arithmetic and `SUB SP`
@@ -1055,7 +1066,7 @@ two-second FIFO promptness timeout; the isolated FIFO case passed locally. All
 other validation jobs, including `real-sample-matrix`, succeeded. Run
 `49191836168` predates `44ab92d` and does not verify this fix.
 
-The latest fully green hosted observation is run
+The preceding fully green hosted observation was run
 [#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
 at head `28ee228ed168eef018e7b85ca002dca77d4d369f`; all required CI jobs were
 green, and its real-samples artifact verifies the 18 existing positives with
@@ -1064,6 +1075,19 @@ no new positives. It predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
 Release direct-invocation checks passed for SP aliases, X30 pointer sources,
 static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
 positive, selector broadening, or support promotion is claimed;
+`child.general-ownership` remains open.
+
+The latest hosted observation is run
+[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
+at code head `3fac3f3910a535e3350598d25b3452263bd80b55`; GitHub reports the CI
+run completed successfully. Its real-samples artifact verifies the 18 existing
+positives and records no new positives. It predates local review-6 checkpoints
+`e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it
+does not verify those changes. Focused Release direct-invocation checks passed
+20/20 methods across the review-6 regressions and positive controls. Local
+VSTest reached test discovery, then stalled while starting execution and was
+canceled; no suite pass is claimed. No fresh six-row replay, new positive,
+selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** result remains

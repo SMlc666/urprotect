@@ -290,7 +290,8 @@ tests plus the relevant malformed-input path:
   routes require
   exact hook entry and reject mid-sequence ingress; their indirect branch
   mnemonic/register and complete instruction sequence are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
-  slot, exact file-offset and memory coverage by one `PT_GNU_RELRO`, no
+  slot, exactly one `PT_GNU_RELRO` header in the image with exact file-offset
+  and memory coverage, no
   same-name loader-visible definition, and exclusive RELA/RELR
   relocation-writer proof; a slot outside RELRO remains mutable. The same-name
   check covers eligible dynamic definitions and scans at most 2,000,000
@@ -299,8 +300,9 @@ tests plus the relevant malformed-input path:
   table routes require the exact guard, ADRP/ADD base, and indexed-load
   sequence, immutable table bytes, and validated non-PLT destinations. The
   bounded Go CFG follows intra-owner BL targets and exact validated sibling `BR X27`
-  table edges; any reachable unmodeled sibling indirect branch or out-of-range
-  index fails closed. No Go
+  table edges; call-target and post-call edges invalidate X30 range facts, and
+  the post-call edge clears X0–X30. Any reachable unmodeled sibling indirect
+  branch or out-of-range index fails closed. No Go
   startup-main, async-preemption, SVC, or runtime callback
   waiver bounds a computed destination. An FDE identifies a call site's source
   range but does not bound its BLR destination. Selected
@@ -325,10 +327,15 @@ tests plus the relevant malformed-input path:
   file-backed loader-stable slot. Read-only slots are stable; writable slots
   with exact RELRO coverage are stable only when a runtime linker applies
   relocations and seals RELRO: exactly one `PT_INTERP`, or an `ET_DYN`
-  `SharedObject` loaded by another image's linker. Static PIE has no interpreter
-  and its writable RELRO is not stable. A dynamic RELATIVE writer requires
-  symbol index zero, a nonnegative addend, and exclusive write ownership;
-  section-backed pointer relocations are limited to ABS64 with checked signed
+  `SharedObject` loaded by another image's linker. The image must contain
+  exactly one `PT_GNU_RELRO` header in total, not merely one overlapping the
+  queried range. Static PIE has no interpreter and its writable RELRO is not
+  stable. A dynamic RELATIVE writer requires a dynamic relocation row, symbol
+  index zero, a nonnegative addend, and exclusive write ownership; section-only
+  RELATIVE rows are unsupported. Dynamic relocation symbols resolve through
+  `.dynsym`; section-only symbols resolve through their linked table, and a
+  section-linked `SHN_UNDEF` never falls back to `.dynsym`.
+  Section-backed pointer relocations are limited to ABS64 with checked signed
   S+A and a valid ordinary in-range `st_shndx` or `SHN_ABS`. Reserved indices,
   including `SHN_COMMON` and unresolved `SHN_XINDEX`, fail closed. Offset and
   pre-indexed LDRs use base plus offset, post-indexed LDR uses the pre-update
@@ -349,14 +356,18 @@ tests plus the relevant malformed-input path:
   source, 32 MiB of executable sections, 64 MiB of pclntab, 2,000,000 functions,
   1,000,000 route facts, 32 MiB of route material, 1,048,576 LR-route
   instructions, and 32 MiB of executable-data probe.
-- Relocation target classification is type-specific: only modeled absolute
-  pointer kinds such as `ABS64`, `RELATIVE`, `GLOB_DAT`, and `JUMP_SLOT` resolve
-  as pointer values. Defined symbols must use `SHN_ABS` or a valid ordinary
-  in-range section index. Reserved indices, including `SHN_COMMON` and
-  unresolved `SHN_XINDEX`, fail closed; unresolved imports keep only the
-  narrow `GLOB_DAT`/`JUMP_SLOT` disposition. Known PC-relative, instruction,
-  and TLS kinds do not use a generic `S + A` pointer formula; unknown or
-  unsupported write kinds fail closed.
+- Relocation target classification is type- and source-specific: only modeled
+  absolute pointer kinds such as `ABS64`, dynamic `RELATIVE`, `GLOB_DAT`, and
+  `JUMP_SLOT` resolve as pointer values. Dynamic RELATIVE rows require symbol
+  index zero and a nonnegative addend; section-only RELATIVE rows are
+  unsupported. Dynamic rows resolve symbols through `.dynsym`; section-only
+  rows use their linked symbol table. A section-linked `SHN_UNDEF` is
+  unsupported and never falls back to `.dynsym`. Defined symbols must use
+  `SHN_ABS` or a valid ordinary in-range section index. Reserved indices,
+  including `SHN_COMMON` and unresolved `SHN_XINDEX`, fail closed; unresolved
+  imports keep only the narrow `GLOB_DAT`/`JUMP_SLOT` disposition. Known
+  PC-relative, instruction, and TLS kinds do not use a generic `S + A` pointer
+  formula; unknown or unsupported write kinds fail closed.
   RELR writes participate in protected-slot and executable-pointer checks.
 - The Go CFG proof evaluates MOVZ values in an unsigned wide representation
   before applying the bounded table-index limit, so valid high-half encodings
@@ -366,8 +377,13 @@ tests plus the relevant malformed-input path:
   tracking follows checked 64-bit ADD/SUB-immediate operations from a tracked
   stack-derived base, including its current displacement, and pure 64-bit MOV
   aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
-  clear the tracked offset. The proof uses decoded operand and memory-effect
-  classes for MOVZ shifts, SP arithmetic and aliases, stack-derived escapes,
+  clear the tracked offset. Pair-load output address and stack-base facts are
+  snapshotted before the memory-effect transfer; every lane uses the same
+  pre-instruction state, so writeback and earlier output lanes cannot shift a
+  later lane's slot lookup. The Go range CFG clears X0–X30 range facts on the
+  post-call continuation and clears X30 on the intra-function callee edge. The
+  proof uses decoded operand and memory-effect classes for MOVZ shifts, SP
+  arithmetic and aliases, stack-derived escapes,
   flags, all destination registers, pair and atomic write footprints, and
   Go/unknown-ABI
   call clobbers. Saved X30 state is restored only from an exact full-width
@@ -376,7 +392,8 @@ tests plus the relevant malformed-input path:
   entries, and loader `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots.
   A shared object's `e_entry` is not a dynamic-loader entry route. Lifecycle
   arrays must be bounded, file-backed, loader-stable (writable arrays require
-  exact `PT_GNU_RELRO` coverage plus a runtime-loader profile: one `PT_INTERP`
+  exact coverage by the sole `PT_GNU_RELRO` header plus a runtime-loader
+  profile: one `PT_INTERP`
   or an `ET_DYN` shared object loaded by another image's linker; static PIE is
   excluded), and their RELATIVE targets are resolved; a lifecycle
   target into the selected extent rejects the proof. Until resolver return
@@ -462,9 +479,21 @@ tests plus the relevant malformed-input path:
   [#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
   at `28ee228ed168eef018e7b85ca002dca77d4d369f` has all required CI jobs green;
   its real-samples artifact verifies the 18 existing positives with no new
-  positives. It predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
+  positives. It was the latest green observation before run `49225824438` and
+  predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
   `a10a27d`, and `bd80f01`; focused local Release direct-invocation checks pass
-  for those fixes. No fresh six-row replay or support promotion is claimed, and
+  for those fixes. No fresh six-row replay or support promotion is claimed.
+  The latest hosted run
+  [#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
+  completed successfully at code head `3fac3f3910a535e3350598d25b3452263bd80b55`;
+  its artifact verifies the 18 existing positives and no new positives. It
+  predates local review-6 checkpoints `e738763`, `06ebdec`, `f6e2e6a`,
+  `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it does not verify them. Focused
+  Release direct-invocation checks passed 20/20 methods across pair-load
+  provenance, Go X30 call clobbers, RELRO cardinality, and relocation-source
+  validation. Local VSTest reached test discovery, then stalled while starting
+  execution and was canceled, so no suite pass is claimed. No fresh six-row
+  replay or support promotion is claimed, and
   `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the

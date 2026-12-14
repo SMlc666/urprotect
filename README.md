@@ -812,8 +812,9 @@ verify the later Slice 10 review fixes.
 The table below records the last six locked Release CLI replays before review
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
-`51db36e`. Those runs exited 4 at
-`SemanticPlan`,
+`51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
+`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`. Those runs exited
+4 at `SemanticPlan`,
 published no candidate, and retained `CandidateNeedsValidation`. They are not
 fresh replays of those checkpoints: sanitized evidence removed the locked raw members,
 and the repository's acquisition and execution path is CI-only. The current
@@ -869,9 +870,9 @@ validated stub entry; internal PLT fallthrough remains part of that stub route.
 Weak-hook
 routes require exact hook entry with no mid-sequence ingress, the expected
 branch mnemonic/register, and exclusive relocation ownership; weak hooks also
-require one `PT_INTERP`, a writable file-backed slot, exact file-offset and
-memory coverage by one
-`PT_GNU_RELRO`, no same-name loader-visible definition in dynamic symbols or
+require one `PT_INTERP`, a writable file-backed slot, exactly one
+`PT_GNU_RELRO` header in the image with exact file-offset and memory coverage,
+no same-name loader-visible definition in dynamic symbols or
 the at-most-2,000,000-row bounded static-symbol scan (malformed or over-budget
 tables fail closed), and no overlapping RELA or RELR writer. Go table routes
 require the exact guard and base/load sequence, bounded immutable table
@@ -894,15 +895,20 @@ exact-RELRO slots when a runtime linker will apply relocations and seal RELRO
 (exactly one `PT_INTERP`, or an `ET_DYN` `SharedObject` loaded by another
 image's linker). Static PIE has no interpreter to apply relocations or seal
 RELRO, so its writable RELRO ranges are not stable. Dynamic RELATIVE slots
-require symbol index zero, a nonnegative addend, and exclusive writer
-ownership. Section-backed pointers require ABS64, a valid ordinary in-range
+require a dynamic relocation row, symbol index zero, a nonnegative addend,
+and exclusive writer ownership; section-linked RELATIVE rows are unsupported.
+Section-backed pointers require ABS64, a valid ordinary in-range
 `st_shndx` or `SHN_ABS`, and checked signed `S+A`; reserved indices such as
-`SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. Plain 64-bit LDR
-provenance uses its effective address (the pre-update base for post-index
-forms), while every W-register write clears address provenance. SP stack-slot
-facts follow checked 64-bit ADD/SUB-immediate operations from a tracked
-stack-derived base, including its current displacement, and pure 64-bit MOV
-aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
+`SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. A section-linked
+`SHN_UNDEF` never falls back to `.dynsym`; dynamic relocations resolve through
+`.dynsym`, and section-only relocations through their linked table. Plain
+64-bit LDR provenance uses its effective address (the pre-update base for
+post-index forms), while every W-register write clears address provenance.
+GPR pair-load output facts are snapshotted from the pre-instruction state so
+writeback and an earlier output lane cannot change a later lane's slot lookup.
+SP stack-slot facts follow checked 64-bit ADD/SUB-immediate operations from a
+tracked stack-derived base, including its current displacement, and pure
+64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
 clear the tracked offset. Unknown returns and exits also fail closed.
 Rehydration rederives the closed-entry inventory from the same source digest
 before Native Image publication. HostContext X0 callback evidence
@@ -911,8 +917,12 @@ function-owner provider cannot
 substitute for missing HostContext closed-entry evidence.
 
 The bounded Go CFG evaluates MOVZ shifts in unsigned wide values before its
-table-index cap. ABS64 addends that cannot produce a representable target,
-including `long.MinValue` underflow, return `Unsupported` without throwing.
+table-index cap, clears X0–X30 range facts on call continuations, and clears
+X30 on intra-function callee edges. ABS64 addends that cannot produce a
+representable target, including `long.MinValue` underflow, return
+`Unsupported` without throwing. Writable RELRO checks require exactly one
+`PT_GNU_RELRO` header across the image in lifecycle, X30-pointer, and
+relative-owner consumers; read-only file-backed slots do not require RELRO.
 
 External DSOs, host callbacks that re-enter the selected function,
 signal-context edits, and external `longjmp`/context-restore implementations
@@ -1076,7 +1086,7 @@ two-second FIFO promptness timeout; the isolated FIFO case passed locally. All
 other validation jobs, including `real-sample-matrix`, succeeded. Run
 `49191836168` predates `44ab92d` and does not verify this fix.
 
-The latest fully green hosted observation is run
+The preceding fully green hosted observation was run
 [#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
 at head `28ee228ed168eef018e7b85ca002dca77d4d369f`; all required CI jobs were
 green, and its real-samples artifact verifies the 18 existing positives with
@@ -1086,6 +1096,19 @@ Release direct-invocation checks passed for SP aliases, X30 pointer sources,
 static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
 positive, selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
+
+The latest hosted observation is run
+[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
+at code head `3fac3f3910a535e3350598d25b3452263bd80b55`; GitHub reports the CI
+run completed successfully. Its real-samples artifact verifies the 18 existing
+positives and records no new positives. It predates local review-6 checkpoints
+`e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it
+does not verify those changes. Focused Release direct-invocation checks passed
+20/20 methods across pair-load provenance, Go X30 call clobbers, all three
+RELRO consumers, and relocation-source validation. Local VSTest reached test
+discovery, then stalled while starting execution and was canceled; no suite pass
+is claimed. No fresh six-row replay, new positive, selector broadening, or
+support promotion is claimed; `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified

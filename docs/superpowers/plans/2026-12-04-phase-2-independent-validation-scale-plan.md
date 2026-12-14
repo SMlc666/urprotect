@@ -1692,7 +1692,8 @@ producer changes. The table below retains that coverage and records the
 fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 `fad9575`, `7a2ffa6`, `adab292`, `01aac5b`, `3938c14`, `2bab8eb`, `578e792`,
 `44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, and
-`bd80f01`.
+`bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and
+`7ca5ab7`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
@@ -1720,6 +1721,35 @@ fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 | SP updates, W/X register aliases, stack-derived address copies, and writeback bases | Track checked 64-bit ADD/SUB-immediate operations from a tracked SP-derived base, including its displacement, and pure 64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled arithmetic, clear the SP offset. Track `SUB`-from-SP escapes, MOVZ halfword shifts using unsigned wide values before bounded-index checks, and architectural register identity. Apply writeback invalidation after data outputs so same-instruction outputs cannot restore stale state. Every W-register write clears address provenance instead of retaining a truncated X-register fact. `ABS64` addend magnitude handles `long.MinValue` without throwing and returns `Unsupported` for an unrepresentable target. |
 | Calls and escaped stack pointers | Set X30 to the call continuation, invalidate escaped caller slots, and discard X0–X29 facts across unknown/Go ABI calls. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
 | Unknown memory effects, non-GPR destinations, opaque side effects, and unclassified decoder families | Fail closed or invalidate all facts they can affect; never retain a saved return because a decoder omitted an output. |
+
+Review 6 adds three shared producer guards. The LR route analyzer used by both
+Generic and Go inventories snapshots every GPR output's address and stack-base
+facts from the pre-instruction state before the memory-effect transfer. Every
+LDP/LDNP lane therefore uses the same pre-state, even when SP or a destination
+register aliases the memory base; writeback and lane ordering cannot shift a
+subsequent slot lookup. Its sibling paths include scalar loads, pair loads,
+X30 slot restoration, pair stores, stack-base spills, output invalidation, and
+writeback-base invalidation.
+
+The Go indexed-X27 CFG clears X30 range facts on the intra-function callee
+edge, and clears X0–X30 range facts on the post-call continuation edge. XZR
+(register 31) remains untracked. Guard evaluation, all indexed-load sources,
+validated sibling table edges, and the independent selected-function LR walk
+retain their existing fail-closed boundaries. Lifecycle stability,
+HostContext relocated-pointer and weak-GOT routes, and relative-owner paths
+now require exactly one `PT_GNU_RELRO` header in the whole image when they
+rely on writable RELRO; a read-only
+file-backed range does not use this rule. A shared helper enforces the total
+header count for all three consumers.
+
+Relocation source provenance is explicit at both resolution layers:
+`BoundedRelocationOffsetIndex.TryResolve` and `TryGetRelocationTarget`. Only a
+dynamic `R_AARCH64_RELATIVE` row with symbol index zero and nonnegative addend
+resolves. A section-only RELATIVE row is unsupported. Dynamic symbols are read
+from `.dynsym`; section-only rows use their linked symbol table; a section
+symbol with `SHN_UNDEF` is unsupported and never falls back to a dynamic row.
+Exclusive dynamic writer checks and reserved-section-index checks remain in
+force.
 
 **Sibling proof/publication routes in scope:**
 
@@ -2135,7 +2165,7 @@ section-index cases 2/2. A local VSTest attempt did not connect to the test host
 within 90 seconds, so no full VSTest-suite pass is claimed. No fresh six-row
 CLI replay or impossibility finding is claimed for the six locked rows.
 
-The latest green hosted observation is run
+The preceding green hosted observation is run
 [#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
 at code head `28ee228ed168eef018e7b85ca002dca77d4d369f`; `gh` reports completed
 success and all required CI jobs green. The real-samples artifact verifies 18
@@ -2143,3 +2173,60 @@ existing positives and no new positives. It predates local checkpoints
 `d90dd1c`, `5996ae3`, `a10a27d`, and `bd80f01`, so it does not verify these
 review-5 fixes. No new positive, selector broadening, or support promotion is
 claimed; `child.general-ownership` remains open.
+
+## PR #63 formal re-review 6 — pair-load provenance, Go call clobbers, RELRO, and relocations
+
+The full re-review identified two high-severity route-proof gaps and several
+low-severity RELRO/relocation edge cases. Sibling surfaces were enumerated
+before implementation:
+
+| Finding | Shared siblings and root fix |
+|---|---|
+| Pair-load state ordering | `HostContextLinkRegisterRouteInventory.Transfer` serves Generic and Go producers. Its sibling effects include scalar and pair loads, pair stores, X30 save/restore slots, stack-base spills, output facts, and writeback-base invalidation. Transfer now snapshots every GPR output's address and stack-base facts from the pre-instruction state before the memory handler mutates SP or a base register. All pair lanes use that same state. |
+| Go `AfterCall` X30 clobber | `TryProveGoIntraFunctionCfgIndexedX27Bound` has separate intra-function callee and post-call continuation successors. Both now invalidate X30 range facts; the continuation clears X0–X30, while register 31 remains untracked. Guard evaluation, indexed table loads, selected-function LR analysis, and sibling table destinations retain their own checks. |
+| Multiple `PT_GNU_RELRO` headers | Lifecycle and writable loader-stable ranges, HostContext relocated-pointer reads and weak-GOT routes, and the relative-function-owner provider all consume RELRO evidence. The shared cardinality helper requires exactly one header in the whole image before any writable RELRO proof; read-only file-backed ranges remain independent of RELRO. |
+| RELATIVE and linked-symbol provenance | `BoundedRelocationOffsetIndex.TryResolve` is the lifecycle route; `TryGetRelocationTarget` is shared by the closed-entry relocation scan and section-backed X30 pointer route. Both now require dynamic provenance, symbol index zero, and a nonnegative addend for RELATIVE. Dynamic symbols resolve only through `.dynsym`; section-only rows resolve only through their linked table, and a section-linked `SHN_UNDEF` is unsupported with no dynamic-table fallback. |
+
+Checkpoint commits:
+
+1. **`e738763` — snapshot pair-load output facts.** The pre-index writeback
+   and same-register-base lane-alias regressions were red first: inventory
+   creation returned evidence for the selected-interior return. Both pass
+   after the pre-state snapshot.
+2. **`06ebdec` — clear Go X30 range facts after calls.** The X30-indexed
+   `BR X27` regression was red first: the provider accepted the dispatch
+   because `AfterCall` retained the bounded zero value. The post-call state
+   now clears X0–X30; the rejection and existing valid guarded-table control
+   pass.
+3. **`f6e2e6a` — reject multiple RELRO headers.** The disjoint-header
+   lifecycle/HostContext range and relative-owner regressions were red first.
+   The shared helper closes all three consumers. Exact single-header pointer,
+   relative-owner, and weak-GOT positives continue to pass.
+4. **`5f7ad7f` — require dynamic RELATIVE provenance.** The dynamic
+   nonzero-symbol RELATIVE case and section-linked undefined-symbol fallback
+   were red first. Lifecycle resolution now rejects section-only RELATIVE rows
+   and dynamic RELATIVE rows with nonzero symbol indices; section `SHN_UNDEF`
+   never resolves through `.dynsym`.
+5. **`b09dbce` — strengthen the section-only RELATIVE regression.** Its
+   dynamic snapshot now matches the fixture metadata, so the test reaches the
+   source-classification decision instead of failing for a mismatched dynamic
+   relocation snapshot.
+6. **`7ca5ab7` — cover duplicate RELRO through weak-GOT routing.** The test
+   extends a writable load with a second, disjoint RELRO interval and verifies
+   that the Generic weak-hook inventory rejects it.
+
+The focused Release direct-invocation runner passed **20/20 xUnit methods**
+across the new regressions and existing positive controls. Local VSTest reached
+test discovery, stalled while starting execution, and was canceled; no full
+VSTest-suite pass is claimed.
+
+Hosted run
+[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
+completed successfully at code head `3fac3f3910a535e3350598d25b3452263bd80b55`.
+Its real-samples artifact verifies the 18 existing positives and no new
+positives. It predates local review-6 checkpoints `e738763`, `06ebdec`,
+`f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`; it does not verify these fixes.
+No fresh six-row CLI replay, selector broadening, new positive, or support
+promotion is claimed. The six locked rows retain their prior fail-closed
+observations; the unbounded aria2/cpio/gnu-tar routes are not declared
+impossible. `child.general-ownership` remains open.
