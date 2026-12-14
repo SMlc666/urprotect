@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Globalization;
 using UrProtect.Core.Aarch64Semantics;
 using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
@@ -60,6 +61,9 @@ internal static class HostContextLinkRegisterRouteInventory
         var externalExits = new bool[instructions.Count];
         var hasUnmappedExecutableTarget = false;
         ulong? firstUnmappedExecutableTarget = null;
+        var hasUnmodeledTransferTarget = false;
+        ulong? firstUnmodeledTransferSource = null;
+        ulong? firstUnmodeledTransferTarget = null;
         var hasForbiddenInteriorTarget = false;
         ulong? firstForbiddenInteriorTarget = null;
         var hasForbiddenEntryRoute = false;
@@ -158,43 +162,40 @@ internal static class HostContextLinkRegisterRouteInventory
 
             void AddDirectTarget(ulong? target, bool isCallTarget)
             {
-                if (target is { } address)
+                if (target is not { } address
+                    || address % sizeof(uint) != 0
+                    || !IsExecutableLoadAddress(file, address)
+                    || !indexByAddress.TryGetValue(address, out var targetIndex))
                 {
-                    if (noInteriorEntryRanges is not null
-                        && noInteriorEntryRanges.Any(range => address > range.Start && address < range.End))
-                    {
-                        hasForbiddenInteriorTarget = true;
-                        firstForbiddenInteriorTarget ??= address;
-                    }
+                    hasUnmodeledTransferTarget = true;
+                    firstUnmodeledTransferSource ??= row.Address;
+                    firstUnmodeledTransferTarget ??= target;
+                    return;
+                }
 
-                    if (indexByAddress.TryGetValue(address, out var targetIndex))
-                    {
-                        edges.Add(new RouteEdge(targetIndex, isCallTarget));
-                    }
-                    else
-                    {
-                        externalExits[index] = !isCallTarget;
-                        if (IsExecutableLoadAddress(file, address))
-                        {
-                            hasUnmappedExecutableTarget = true;
-                            firstUnmappedExecutableTarget ??= address;
-                        }
-                    }
-                }
-                else
+                if (noInteriorEntryRanges is not null
+                    && noInteriorEntryRanges.Any(range => address > range.Start && address < range.End))
                 {
-                    externalExits[index] = !isCallTarget;
+                    hasForbiddenInteriorTarget = true;
+                    firstForbiddenInteriorTarget ??= address;
                 }
+
+                edges.Add(new RouteEdge(targetIndex, isCallTarget));
             }
         }
 
-        if (hasUnmappedExecutableTarget || hasForbiddenInteriorTarget || hasForbiddenEntryRoute)
+        if (hasUnmodeledTransferTarget
+            || hasUnmappedExecutableTarget
+            || hasForbiddenInteriorTarget
+            || hasForbiddenEntryRoute)
         {
             failureReason = hasForbiddenEntryRoute
                 ? $"forbidden-entry-route:{firstForbiddenEntryRoute:X}"
                 : hasForbiddenInteriorTarget
                     ? $"forbidden-interior-target:{firstForbiddenInteriorTarget:X}"
-                    : $"unmapped-executable-target:{firstUnmappedExecutableTarget:X}";
+                    : hasUnmodeledTransferTarget
+                        ? $"unmodeled-direct-target:{firstUnmodeledTransferSource:X}:{firstUnmodeledTransferTarget?.ToString("X", CultureInfo.InvariantCulture) ?? "unknown"}"
+                        : $"unmapped-executable-target:{firstUnmappedExecutableTarget:X}";
             return false;
         }
 

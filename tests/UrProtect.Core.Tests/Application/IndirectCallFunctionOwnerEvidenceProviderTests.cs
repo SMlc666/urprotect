@@ -1466,6 +1466,300 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             out _));
     }
 
+    [Theory]
+    [InlineData(Aarch64InstructionEncodingFamily.Branch26, 0x2080UL)]
+    [InlineData(Aarch64InstructionEncodingFamily.Branch26, 0x6000UL)]
+    [InlineData(Aarch64InstructionEncodingFamily.ConditionalBranch19, 0x2080UL)]
+    [InlineData(Aarch64InstructionEncodingFamily.ConditionalBranch19, 0x6000UL)]
+    [InlineData(Aarch64InstructionEncodingFamily.Call26, 0x2080UL)]
+    [InlineData(Aarch64InstructionEncodingFamily.Call26, 0x6000UL)]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryRejectsDirectTransfersWithoutDecodedTargets(
+        Aarch64InstructionEncodingFamily family,
+        ulong target)
+    {
+        var original = CreateGoPclntabElf();
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            family,
+            0x1200,
+            target));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        var decodedBranch = new AsmStoneAdapter().Decode(branch.Encoding, 0x1200);
+        var decodedReturn = new AsmStoneAdapter().Decode(0xD65F03C0u, 0x1204);
+        Assert.True(decodedBranch.IsSuccess, decodedBranch.Diagnostic);
+        Assert.True(decodedReturn.IsSuccess, decodedReturn.Diagnostic);
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            0,
+            0,
+            3,
+            0x1210,
+            sizeof(uint));
+        var instructions = new[]
+        {
+            (0x1200UL, decodedBranch.Instruction!),
+            (0x1204UL, decodedReturn.Instruction!),
+        };
+
+        Assert.False(TryCloseLinkRegisterInventory(original, selected, instructions, out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryRejectsSelectedCallToUnmodeledTargetAfterSavedReturnRestore()
+    {
+        var original = CreateGoPclntabElf();
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            0x1204,
+            0x2080));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        var decoder = new AsmStoneAdapter();
+        var save = decoder.Decode(0xA9BF7BFDu, 0x1200); // STP X29, X30, [SP, #-16]!
+        var call = decoder.Decode(branch.Encoding, 0x1204);
+        var restore = decoder.Decode(0xA8C17BFDu, 0x1208); // LDP X29, X30, [SP], #16.
+        var ret = decoder.Decode(0xD65F03C0u, 0x120C);
+        Assert.True(save.IsSuccess, save.Diagnostic);
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        Assert.True(restore.IsSuccess, restore.Diagnostic);
+        Assert.True(ret.IsSuccess, ret.Diagnostic);
+        Assert.Equal(Aarch64MemoryEffect.Read, restore.Instruction!.MemoryEffect);
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            0,
+            0,
+            3,
+            0x1200,
+            4 * sizeof(uint));
+
+        Assert.False(TryCloseLinkRegisterInventory(original, selected, new[]
+        {
+            (0x1200UL, save.Instruction!),
+            (0x1204UL, call.Instruction!),
+            (0x1208UL, restore.Instruction),
+            (0x120CUL, ret.Instruction!),
+        }, out _));
+    }
+
+    [Theory]
+    [InlineData(false, Aarch64InstructionEncodingFamily.Branch26, "data")]
+    [InlineData(false, Aarch64InstructionEncodingFamily.Branch26, "unmapped")]
+    [InlineData(false, Aarch64InstructionEncodingFamily.ConditionalBranch19, "data")]
+    [InlineData(false, Aarch64InstructionEncodingFamily.ConditionalBranch19, "unmapped")]
+    [InlineData(false, Aarch64InstructionEncodingFamily.Call26, "data")]
+    [InlineData(false, Aarch64InstructionEncodingFamily.Call26, "unmapped")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.Branch26, "data")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.Branch26, "unmapped")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.ConditionalBranch19, "data")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.ConditionalBranch19, "unmapped")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.Call26, "data")]
+    [InlineData(true, Aarch64InstructionEncodingFamily.Call26, "unmapped")]
+    [Trait("Category", "Protect")]
+    public void FunctionOwnerProducerRejectsDirectTransfersOutsideDecodedExecutableCode(
+        bool useGoInventory,
+        Aarch64InstructionEncodingFamily family,
+        string targetKind)
+    {
+        var original = CreateLargeGoPclntabElf(instructionCount: 16);
+        var source = original.Bytes.ToArray();
+        if (!useGoInventory)
+        {
+            source[0x80] = 0; // Force the Generic producer while preserving the ELF mappings.
+        }
+
+        var selected = Assert.Single(original.FunctionSymbols);
+        var target = targetKind switch
+        {
+            "data" => Assert.Single(original.ProgramHeaders, header =>
+                header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfX) == 0
+                && header.FileSize >= sizeof(uint)).VirtualAddress,
+            "unmapped" => 0x6000UL,
+            _ => throw new ArgumentOutOfRangeException(nameof(targetKind)),
+        };
+        if (targetKind == "data")
+        {
+            Assert.Contains(original.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+                && (header.Flags & ElfConstants.PfX) == 0
+                && target >= header.VirtualAddress
+                && target - header.VirtualAddress < header.FileSize);
+        }
+        else
+        {
+            Assert.DoesNotContain(original.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+                && target >= header.VirtualAddress
+                && target - header.VirtualAddress < header.MemorySize);
+        }
+
+        var branch = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            family,
+            0x1200,
+            target));
+        Assert.True(branch.IsSuccess, branch.Diagnostic);
+        Assert.True(original.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(0x1200),
+            sizeof(uint),
+            out var sourceOffset));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)sourceOffset.Value)),
+            branch.Encoding);
+        var file = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            original.FunctionSymbols.ToArray());
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            file,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryUsesPreUpdateAddressForPostIndexedLdr()
+    {
+        const ulong pointerSlot = 0x2D0;
+        const ulong selectedStart = 0x1610;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var original = WithExactRelroRange(parsed.File!, pointerSlot, 2 * sizeof(ulong));
+        var source = original.Bytes.ToArray();
+        Assert.True(original.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(pointerSlot),
+            2 * sizeof(ulong),
+            out var slotOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)slotOffset.Value)),
+            0x6000);
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)slotOffset.Value + sizeof(ulong))),
+            selectedStart + 1);
+        var file = new ElfFile(
+            source,
+            original.Header,
+            original.ProgramHeaders,
+            original.SectionHeaders,
+            original.LoadMap,
+            original.Notes,
+            original.DynamicMetadata,
+            original.SymbolVersions,
+            original.DynamicEntries,
+            original.RelaRelocations,
+            original.SectionRelocations,
+            original.RelrWords,
+            original.AndroidPackedRelocations,
+            original.DynamicSymbols,
+            original.FunctionSymbols,
+            original.TlsMetadata);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            relocationIndex!,
+            pointerSlot,
+            out var baseTarget));
+        Assert.Equal(0x6000UL, baseTarget);
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            relocationIndex!,
+            pointerSlot + sizeof(ulong),
+            out var postUpdateTarget));
+        Assert.Equal(selectedStart + 1, postUpdateTarget);
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            0x1600,
+            pointerSlot,
+            DestinationRegister: 8));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+        var decoder = new AsmStoneAdapter();
+        var adrInstruction = decoder.Decode(adr.Encoding, 0x1600);
+        var postIndexedLoad = decoder.Decode(0xF8408509u, 0x1604); // LDR X9, [X8], #8.
+        var moveToLinkRegister = decoder.Decode(0x9100013Eu, 0x1608); // ADD X30, X9, #0.
+        var ret = decoder.Decode(0xD65F03C0u, 0x160C);
+        Assert.True(adrInstruction.IsSuccess, adrInstruction.Diagnostic);
+        Assert.True(postIndexedLoad.IsSuccess, postIndexedLoad.Diagnostic);
+        Assert.True(moveToLinkRegister.IsSuccess, moveToLinkRegister.Diagnostic);
+        Assert.True(ret.IsSuccess, ret.Diagnostic);
+        var memory = Assert.Single(postIndexedLoad.Instruction!.Operands,
+            operand => operand.Kind == Aarch64OperandKind.Memory && !operand.IsImplicit).Memory;
+        Assert.Equal("PostIndexed", memory!.AddressingMode);
+        Assert.True(memory.WritesBack);
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            0,
+            0,
+            3,
+            selectedStart,
+            sizeof(uint));
+
+        var closed = TryCloseLinkRegisterInventory(file, selected, new[]
+        {
+            (0x1600UL, adrInstruction.Instruction!),
+            (0x1604UL, postIndexedLoad.Instruction),
+            (0x1608UL, moveToLinkRegister.Instruction!),
+            (0x160CUL, ret.Instruction!),
+        }, out var failureReason);
+        Assert.True(closed, failureReason);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryDropsAddressFactsAfterWRegisterAdd()
+    {
+        var original = CreateGoPclntabElf();
+        const ulong externalAddress = 0x6000;
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            0x1200,
+            externalAddress,
+            DestinationRegister: 8));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+        var decoder = new AsmStoneAdapter();
+        var adrInstruction = decoder.Decode(adr.Encoding, 0x1200);
+        var narrowWrite = decoder.Decode(0x11000108u, 0x1204); // ADD W8, W8, #0.
+        var moveToLinkRegister = decoder.Decode(0x9100011Eu, 0x1208); // ADD X30, X8, #0.
+        var ret = decoder.Decode(0xD65F03C0u, 0x120C);
+        Assert.True(adrInstruction.IsSuccess, adrInstruction.Diagnostic);
+        Assert.True(narrowWrite.IsSuccess, narrowWrite.Diagnostic);
+        Assert.True(moveToLinkRegister.IsSuccess, moveToLinkRegister.Diagnostic);
+        Assert.True(ret.IsSuccess, ret.Diagnostic);
+        Assert.Equal("ADD", narrowWrite.Instruction!.Mnemonic, ignoreCase: true);
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Static,
+            1,
+            0,
+            0,
+            3,
+            0x1210,
+            sizeof(uint));
+
+        Assert.False(TryCloseLinkRegisterInventory(original, selected, new[]
+        {
+            (0x1200UL, adrInstruction.Instruction!),
+            (0x1204UL, narrowWrite.Instruction),
+            (0x1208UL, moveToLinkRegister.Instruction!),
+            (0x120CUL, ret.Instruction!),
+        }, out _));
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void LinkRegisterInventoryRejectsReturnIntoWeakGotMidSequence()
@@ -2133,6 +2427,59 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             file.DynamicSymbols,
             file.FunctionSymbols,
             file.TlsMetadata);
+    }
+
+    private static ElfFile WithExactRelroRange(ElfFile file, ulong address, ulong size)
+    {
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(address),
+            size,
+            out var offset));
+        var headers = file.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtGnuRelro,
+                ElfConstants.PfR,
+                offset.Value,
+                address,
+                address,
+                size,
+                size,
+                sizeof(ulong)))
+            .ToArray();
+        return BuildGoElf(
+            file.Bytes.ToArray(),
+            file,
+            headers,
+            file.SectionHeaders.ToArray(),
+            file.DynamicEntries.ToArray(),
+            file.RelaRelocations.ToArray(),
+            file.DynamicSymbols.ToArray(),
+            file.FunctionSymbols.ToArray());
+    }
+
+    private static bool TryCloseLinkRegisterInventory(
+        ElfFile file,
+        ElfFunctionSymbol selected,
+        IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> instructions,
+        out string? failureReason)
+    {
+        if (!BoundedRelocationOffsetIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations,
+                out var relocationIndex)
+            || relocationIndex is null)
+        {
+            failureReason = "relocation-index";
+            return false;
+        }
+
+        return HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            file.SectionHeaders.Select(static _ => string.Empty).ToArray(),
+            selected,
+            instructions,
+            relocationIndex,
+            out failureReason);
     }
 
     private static ElfFile CreateGoPclntabElf(byte[]? source = null)
