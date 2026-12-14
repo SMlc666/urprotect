@@ -422,13 +422,17 @@ tests plus the relevant malformed-input path:
   affected slot facts; unknown memory effects clear them. Recursive or
   ambiguous targets, unknown extents, unmodeled transfers, stack-derived
   aliases escaping through arguments or memory, and work-budget exhaustion
-  fail closed. Callers retain only slot facts proven unchanged on every
-  returning path. The Generic owner path may preserve facts across an opaque
-  BLR only behind its source-bound AAPCS owner proof and with no stack-derived
-  call argument; Go opaque indirect calls do not use that assumption. Exact
-  validated PLT stubs use their separately supplied AAPCS contract. Lifecycle-
-  array and relocation-offset resolution are separate consumers and do not
-  inherit X30 pointer authority.
+  fail closed. Callers retain local-call slot facts only when proven unchanged
+  on every returning path; a newly returned caller-visible stack-base spill
+  makes escape sticky. Unresolved BLR and unknown-ABI calls never preserve
+  caller stack facts. An exact source-validated AAPCS stub may preserve them
+  only with a known SP, no stack-base spills or aliases in X0-X29, and no
+  saved-X30 or code-address spill below SP. X19-X29 provenance survives only
+  an exact validated AAPCS call; Go and unknown-ABI calls clear it. Pair memory
+  input footprints cover both lanes for LDP/LDNP/LDPSW and supported exclusive
+  pair forms, including overlap by the second lane; an unknown lane shape fails
+  closed. Lifecycle-array and relocation-offset resolution are separate
+  consumers and do not inherit X30 pointer authority.
 - HostContext callback rederivation is claim-specific and begins with a
   source-validated exact `HostContextProofContextFactory` context; a generic
   function-owner provider cannot fill a missing HostContext inventory during
@@ -540,8 +544,21 @@ tests plus the relevant malformed-input path:
   direct-branch positive facts. Its Debug build passed, and focused direct
   invocation passed 10/10 cases, including unselected-transfer and malicious-
   callee negatives. The log contains no FIFO failure. Run `49278194334` is not
-  fully green and does not verify `50ca779`; the last fully green row-count
-  artifact remains run `49238731294` (18 existing positives, no new positives).
+  fully green and does not verify `50ca779`. At that checkpoint, the latest
+  fully green row-count artifact was run `49238731294` (18 existing positives,
+  no new positives).
+  The later hosted run
+  [#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963)
+  completed successfully at code head
+  `2f166acc0953fee6c587cf102434b31a1416f68b`; its artifact verifies 18 existing
+  positives and no new positives. It predates local review-8 checkpoint
+  `0ae6f5d` and does not verify that code. The Debug test-project build passed
+  with zero warnings/errors, and focused direct invocation passed 27/27 cases
+  across 19 methods. The VSTest wrapper timed out connecting to testhost and is
+  not counted. Sanitized local evidence does not retain the six raw row members,
+  so there is no fresh local locked-row replay. No new positive, selector
+  broadening, support promotion, or impossibility finding is claimed;
+  `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

@@ -1693,7 +1693,8 @@ fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 `fad9575`, `7a2ffa6`, `adab292`, `01aac5b`, `3938c14`, `2bab8eb`, `578e792`,
 `44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`,
 `bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`,
-`7ca5ab7`, `f054b1e`, `40e9745`, `4516620`, and `d17f7ec`.
+`7ca5ab7`, `f054b1e`, `40e9745`, `4516620`, `d17f7ec`, `c8557a5`,
+`50ca779`, and `0ae6f5d`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
@@ -1717,9 +1718,9 @@ fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 |---|---|
 | Scalar stores and GPR `STP`/`STNP` offset, pre-index, and post-index forms | Invalidate every overlapping saved-X30 and stack-base spill slot using the complete byte footprint and ordered lanes. Preserve zero-register placeholders. |
 | Conditional and read/modify/write memory effects, including CAS/CASP, SWP, LDADD, and STXP families | Treat each conditional or atomic effect as a write for overlap invalidation. Unknown width, alias, or multi-lane footprint clears affected facts. |
-| Scalar loads and GPR `LDP`/`LDNP` forms | Restore only exact full-width X30 provenance from the exact slot/lane. W30, duplicate destinations, unmodeled second outputs, lane ambiguity, malformed pair shape, or writeback/data alias makes provenance unknown. |
+| Scalar loads and GPR `LDP`/`LDNP` forms | Restore only exact full-width X30 provenance from the exact slot/lane. Stack-base alias checks use the complete two-lane read footprint for LDP/LDNP/LDPSW and supported exclusive pair forms, including separately projected register lanes; unknown lane counts fail closed. W30, duplicate destinations, unmodeled second outputs, lane ambiguity, malformed pair shape, or writeback/data alias makes provenance unknown. |
 | SP updates, W/X register aliases, stack-derived address copies, and writeback bases | Track checked 64-bit ADD/SUB-immediate operations from a tracked SP-derived base, including its displacement, and pure 64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled arithmetic, clear the SP offset. Track `SUB`-from-SP escapes, MOVZ halfword shifts using unsigned wide values before bounded-index checks, and architectural register identity. Apply writeback invalidation after data outputs so same-instruction outputs cannot restore stale state. Every W-register write clears address provenance instead of retaining a truncated X-register fact. `ABS64` addend magnitude handles `long.MinValue` without throwing and returns `Unsupported` for an unrepresentable target. |
-| Calls and escaped stack pointers | Set X30 to the call continuation, invalidate escaped caller slots, and discard X0–X29 facts across unknown/Go ABI calls. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
+| Calls and escaped stack pointers | Set X30 to the call continuation. Bounded exact-local summaries retain only caller slots unchanged on every returning path; a newly returned caller-visible stack-base spill makes escape sticky. Unresolved BLR and unknown-ABI calls invalidate caller slots. Exact source-validated AAPCS stubs retain them only with known SP, no stack-base spills or X0-X29 aliases, and no saved-X30 or address spill below SP. Preserve X19-X29 provenance only across those exact AAPCS targets; Go and unknown-ABI calls clear it. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
 | Unknown memory effects, non-GPR destinations, opaque side effects, and unclassified decoder families | Fail closed or invalidate all facts they can affect; never retain a saved return because a decoder omitted an output. |
 
 Review 6 adds three shared producer guards. The LR route analyzer used by both
@@ -2340,8 +2341,55 @@ negatives.
 `managed-tests` passed in run `49278194334`; `ci-quality-gate` failed only
 because the managed lane failed. No FIFO failure appears in the log. The run
 exercised the prior implementation checkpoint in its successful lanes but is
-not fully green and does not verify `50ca779`. The last fully green row-count
-artifact remains run `49238731294` (18 existing positives, no new positives).
+not fully green and does not verify `50ca779`. At that checkpoint, the latest
+fully green row-count artifact was run `49238731294` (18 existing positives,
+no new positives).
 No fresh six-row CLI replay, new positive, selector broadening, support
 promotion, or impossibility finding is claimed; `child.general-ownership`
 remains open.
+
+## PR #63 formal re-review 8 — local root fixes and current evidence
+
+The review-8 findings were enumerated across their sibling routes before
+patching:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Bounded call-summary worklist | Conditional and unconditional edges, calls and continuations, loops/backedges, joins, all return states, recursion, and the instruction/state budgets share `TrySimulateCallTarget`. `RouteState.MergeFrom` reports whether state changed, so only changed joins re-enter the queue; unchanged backedges terminate. Each reachable return still contributes to the merged call result, and a missing return or exhausted budget fails closed. |
+| Call-boundary stack and register effects | Exact local direct/BLR targets use bounded body summaries; recursive, ambiguous, unmodeled, and unresolved targets fail closed. Returned stack-base spills at or above the callee entry SP become sticky escape because the summary does not propagate new caller memory facts. Existing stack-base spills, X0-X29 stack-base aliases, unknown SP, saved-X30/address spills below current SP, and register-address spills below SP prevent an exact validated AAPCS boundary from retaining caller slots. X19-X29 provenance survives only that exact validated AAPCS target; Go and unknown-ABI calls clear it. `CreateCalleeEntry` remains a separate clean seed. |
+| Generic unresolved-call effect exception | `HostContextClosedEntryInventory` passed `allowUnresolvedAapcsIndirectCalls` into the shared `TryApply` call-effect path. That let an unresolved BLR preserve caller stack facts at any selected or nonselected call site reached by the Generic/Go route walk; it did not establish the target owner or computed-transfer closure. The flag is removed from the producer and analyzer. Exact bounded local bodies and the source-validated exact PLT-stub target set remain; unresolved BLR calls invalidate caller facts, and nonselected computed transfers still need their separate exact route contract. No owner selector or destination set changed. |
+| Pair memory-input overlap | Scalar accesses and pair loads/stores share `HasStackBaseRegisterOrMemoryInput`. Pair footprints count both lanes for LDP, LDNP, LDPSW, and supported exclusive pair forms, whether lanes are projected as a `RegisterPair` or separate registers. This covers aligned, partial, and unaligned second-lane overlap; unknown or malformed lane counts fail closed. Scalar addressing, base/index provenance, writeback, and the separate pair spill/LR transfer keep their existing checks. |
+| Documentation and hosted attribution | README, the real-samples fixture README, quality guidelines, and this plan distinguish local review-8 verification from the last hosted artifact. The hosted positive count remains 18 with no new positives. The six row dispositions are unchanged; no fresh row replay or impossibility claim is made. |
+
+Checkpoint `0ae6f5d` fixes these shared producers and adds the review
+regressions. The changed-state call-join regression reproduced the worklist
+inversion before its fix, and a separate safe-loop control confirms unchanged
+joins now terminate. RED also reproduced caller and returned stack-spill loss,
+unsafe SP/address-spill AAPCS boundaries, lost X19-X29 target provenance,
+unresolved computed BLR acceptance, and pair-lane overlap. In particular,
+before the pair-width fix the route with
+`LDP W0,W1,[SP,#12]` and lane 1 overlapping a spilled stack pointer remained
+closed; the same regression now rejects it. Exact local safe callees remain a
+positive control, malicious local callees remain negative, and exact validated
+AAPCS calls retain only their callee-saved X19-X29 facts.
+
+The Debug test-project build completed with zero warnings and errors. Focused
+direct invocation passed 27/27 cases across 19 review and neighboring
+regression methods. The ordinary VSTest invocation timed out after 90 seconds
+while connecting to testhost, before producing a test result, and is not
+counted. `git diff --check` passed. The sanitized checkout has no retained raw
+members for the six locked rows and the acquisition/replay path is CI-only, so
+no fresh local six-row replay is claimed.
+
+Hosted run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963)
+completed successfully at code head
+`2f166acc0953fee6c587cf102434b31a1416f68b`; its real-samples artifact verifies
+the 18 existing positives and no new positives. This hosted run predates
+`0ae6f5d` and does not verify the review-8 changes. The Git RELATIVE slot
+remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback
+sets remain unbounded by retained evidence, with no impossibility claim.
+Caddy and Git-LFS retain their exact `runtime.rt0_go` owners. No selector was
+broadened, no positive or support promotion is claimed, and
+`child.general-ownership` remains open. Hosted verification of `0ae6f5d` and
+the six locked-row replay remain open acceptance work.

@@ -814,7 +814,8 @@ checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`,
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
 `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
-`40e9745`, `4516620`, and `d17f7ec`. Those runs exited
+`40e9745`, `4516620`, `d17f7ec`, `c8557a5`, `50ca779`, and `0ae6f5d`. Those
+runs exited
 4 at `SemanticPlan`,
 published no candidate, and retained `CandidateNeedsValidation`. They are not
 fresh replays of those checkpoints: sanitized evidence removed the locked raw members,
@@ -908,19 +909,23 @@ post-index forms), while every W-register write clears address provenance.
 For a section-only ABS64 pointer read, the raw file word must already equal
 resolved `S+A`: the runtime loader does not apply section relocations. Dynamic
 RELATIVE values retain their separate loader-applied proof. The shared Generic
-and Go route walk applies bounded stack-write effects for exact image-local
-call targets with one exact body extent. Those effects require contiguous
-decoded instructions, modeled control flow, a returning path at the entry SP,
-and work within fixed instruction and state budgets. The transfer model tracks
-saved X30, stack-base, and exact 64-bit GPR address spills through unindexed
-SP-relative LDR/LDUR and LDP/LDNP reloads; overlapping writes invalidate the
-affected facts. Recursive or ambiguous targets, unmodeled effects, and escaped
-stack aliases fail closed. Generic opaque BLR calls use only their source-bound
-AAPCS owner proof and no stack-derived call argument; Go opaque indirect calls
-do not use that assumption. The decoder classifies pair store/load writeback
-with the base aliasing either data lane as unclassified, so it cannot create
-trusted spill facts. These rules apply to scalar/pair and GPR/non-GPR effects;
-the separate lifecycle-array and relocation-offset readers keep their own
+and Go route walk applies bounded stack-write effects to exact local targets
+with one exact body extent. Those effects require contiguous decoded
+instructions, modeled control flow, a returning path at the entry SP, and work
+within fixed instruction and state budgets. Caller slot facts survive a local
+call only when unchanged across every returning path; a new caller-visible
+stack-base spill makes escape sticky. Unresolved BLR and unknown-ABI calls
+never preserve caller stack facts. An exact source-validated AAPCS stub may
+preserve them only with known SP, no stack-base spills or aliases in X0-X29,
+and no saved-X30 or code-address spill below SP. X19-X29 provenance survives
+only such an exact validated AAPCS call; Go and unknown-ABI calls clear it.
+The transfer model tracks saved X30, stack-base, and exact 64-bit GPR address
+spills through unindexed SP-relative LDR/LDUR and LDP/LDNP reloads; overlapping
+writes invalidate affected facts. Pair memory footprints include both lanes
+for LDP/LDNP/LDPSW and supported exclusive pair forms; an unknown lane shape
+fails closed. The decoder classifies pair store/load writeback with the base
+aliasing either data lane as unclassified, so it cannot create trusted spill
+facts. The lifecycle-array and relocation-offset readers keep their own
 resolvers.
 GPR pair-load output facts are snapshotted from the pre-instruction state so
 writeback and an earlier output lane cannot change a later lane's slot lookup.
@@ -1169,9 +1174,22 @@ direct invocation passed 10/10 cases including those positives and the
 unselected-transfer and malicious-callee negatives. The hosted failure has no
 FIFO evidence; it is a stale test expectation. Run `49278194334` exercises the
 previous code checkpoint in its successful lanes but is not a fully green
-run and does not verify `50ca779`. The last fully green row-count artifact
-remains `49238731294` (18 existing positives, no new positives); no fresh
-six-row replay or support promotion is claimed.
+run and does not verify `50ca779`. At that checkpoint the latest fully green
+row-count artifact was run `49238731294` (18 existing positives, no new
+positives); no fresh six-row replay or support promotion is claimed.
+
+The later fully green hosted run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963)
+completed successfully at code head
+`2f166acc0953fee6c587cf102434b31a1416f68b`; its real-samples artifact verifies
+18 existing positives and no new positives. It predates review-8 code
+checkpoint `0ae6f5d`, so it does not verify that local correction. The Debug
+test-project build passed with zero warnings/errors, and focused direct
+invocation passed 27/27 cases across 19 methods. The VSTest wrapper timed out
+connecting to testhost and is not counted as a pass. The sanitized checkout
+does not retain the six raw row members, so no fresh local locked-row replay is
+claimed. No new positive, selector broadening, support promotion, or
+impossibility finding is claimed; `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified

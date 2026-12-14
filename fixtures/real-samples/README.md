@@ -705,7 +705,7 @@ checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`,
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
 `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
-`40e9745`, `4516620`, and `d17f7ec`. The
+`40e9745`, `4516620`, `d17f7ec`, `c8557a5`, `50ca779`, and `0ae6f5d`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -833,17 +833,23 @@ arithmetic, clear the tracked offset. Unknown exits and returns also fail
 closed. The shared Generic and Go route analyzer applies bounded stack-write
 effects for exact image-local call targets with one exact body extent. Unknown
 or unbounded calls, recursive or ambiguous targets, unmodeled memory effects,
-and escaped stack aliases invalidate caller spill facts and fail closed. Its
-transfer model tracks saved X30, stack-base, and exact 64-bit GPR address
-spills through unindexed SP-relative LDR/LDUR and LDP/LDNP reloads; overlapping
-writes invalidate those facts. Stack-base pointer aliases passed in argument
-registers remain unsafe, and Generic opaque BLR calls use only their
-source-bound AAPCS owner proof. Go opaque indirect calls do not use that
-assumption. Indexed or unknown-address loads and non-GPR destinations preserve
-unknown/escape state, so overwriting or laundering a spill cannot restore
-trust. Pair store/load writeback that aliases the base with either data lane is
-unclassified and cannot establish spill facts. Lifecycle-array and
-relocation-offset consumers retain their separate bounded readers.
+and escaped stack aliases invalidate caller spill facts and fail closed. A
+local call summary retains caller slots only when unchanged across every
+returning path; a new caller-visible stack-base spill makes escape sticky.
+Unresolved BLR and unknown-ABI calls never preserve caller stack facts. An
+exact source-validated AAPCS stub may preserve them only with known SP, no
+stack-base spills or aliases in X0-X29, and no saved-X30 or code-address spill
+below SP. X19-X29 provenance survives only an exact validated AAPCS call; Go
+and unknown-ABI calls clear it. The transfer model tracks saved X30,
+stack-base, and exact 64-bit GPR address spills through unindexed SP-relative
+LDR/LDUR and LDP/LDNP reloads; overlapping writes invalidate those facts. Pair
+memory footprints include both lanes for LDP/LDNP/LDPSW and supported
+exclusive pair forms; unknown lane shape fails closed. Indexed or
+unknown-address loads and non-GPR destinations preserve unknown/escape state,
+so overwriting or laundering a spill cannot restore trust. Pair store/load
+writeback that aliases the base with either data lane is unclassified and
+cannot establish spill facts. Lifecycle-array and relocation-offset
+consumers retain their separate bounded readers.
 
 The relocation classifier resolves only supported absolute pointer kinds and
 requires defined relocation symbols to use `SHN_ABS` or a valid ordinary
@@ -1136,8 +1142,23 @@ and `protection-and-tls`, but `managed-tests` had one stale assertion failure
 fail even though the bounded call summary proves that route. The assertion was
 split into direct-call and direct-branch positive facts at `50ca779`; 10/10
 focused direct-invocation cases pass locally. The failed log contains no FIFO
-failure. The last fully green row-count artifact remains run `49238731294`;
-this task does not claim a new six-row replay or support promotion.
+failure. At that checkpoint, the latest fully green row-count artifact was
+run `49238731294`; that run verifies 18 existing positives and no new
+positives. This task did not yet claim a new six-row replay or support
+promotion.
+
+The subsequent fully green hosted run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963)
+completed successfully at code head
+`2f166acc0953fee6c587cf102434b31a1416f68b`. Its real-samples artifact verifies
+18 existing positives and no new positives. It predates local review-8 code
+checkpoint `0ae6f5d`, so it does not verify that correction. The Debug test
+project built with zero warnings/errors, and focused direct invocation passed
+27/27 cases across 19 methods; the VSTest wrapper timed out connecting to
+testhost and is not counted. Sanitized local evidence does not retain the six
+raw row members, so there is no fresh local locked-row replay. No new positive,
+selector broadening, support promotion, or impossibility finding is claimed;
+`child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified
