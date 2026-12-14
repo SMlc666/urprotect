@@ -5919,7 +5919,7 @@ internal static class HostContextClosedEntryInventory
         public CfgRangeState AfterCall(bool hasUnmodeledSpEscape, ulong minEscapedSpOffset)
         {
             var nextRegs = ((bool, int, int)[])regs.Clone();
-            for (var r = 0; r <= 29; r++)
+            for (var r = 0; r < nextRegs.Length; r++)
             {
                 nextRegs[r] = default;
             }

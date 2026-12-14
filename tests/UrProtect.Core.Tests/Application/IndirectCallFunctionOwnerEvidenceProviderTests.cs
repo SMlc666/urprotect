@@ -2191,6 +2191,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("flag-preserving-cmp-guard", "signed-ge-without-nonnegative-proof")]
     [InlineData("constant-index", "constant-index-shifted-movz")]
     [InlineData("call-clobbered-x19", "none")]
+    [InlineData("call-clobbered-x30", "none")]
     [InlineData("intra-function-call-target-clobbers-index", "none")]
     [InlineData("cfg-table-with-sibling-constant-route", "none")]
     [InlineData("sp-subtraction", "none")]
@@ -4120,6 +4121,20 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
                 0xD61F0360, // BR X27
             });
         }
+        else if (variant == "call-clobbered-x30")
+        {
+            instructions.AddRange(new uint[]
+            {
+                0xD280001E, // MOV X30, #0.
+                0x94000000, // BL selected, patched after the selected entry is laid out.
+                0xF1000BDF, // CMP X30, #2.
+                0x5400000A, // B.GE selected, patched after layout.
+                0xB0000003, // ADRP X3, table page.
+                0x910C0063, // ADD X3, X3, #0x300.
+                0xF87E787B, // LDR X27, [X3, X30, LSL #3].
+                0xD61F0360, // BR X27.
+            });
+        }
         else if (variant is "sp-subtraction" or "overlapping-wide-store")
         {
             instructions.AddRange(new uint[]
@@ -4271,7 +4286,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             instructions[other1Idx] = EncodeAdr(30, other1Addr, 0x1200 + (5 * sizeof(uint)));
         }
 
-        if (variant == "call-clobbered-x19")
+        if (variant is "call-clobbered-x19" or "call-clobbered-x30")
         {
             instructions[1] = 0x94000000u | checked((uint)(selectedIdx - 1));
             instructions[3] = 0x5400000Au | checked((uint)((selectedIdx - 3) << 5));
