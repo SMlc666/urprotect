@@ -1602,9 +1602,14 @@ internal static class HostContextLinkRegisterRouteInventory
             }
         }
 
+        // A defined, non-local dynamic symbol can be found by the loader or
+        // referenced by another image even when ELF classifies it as NOTYPE,
+        // OBJECT, or a zero-sized FUNC. Treat each such executable address as
+        // an entry root; AddRoot ignores ordinary non-executable data values
+        // and fails closed for uncovered PF_X addresses.
         foreach (var symbol in file.DynamicSymbols.Where(symbol =>
-                     (symbol.Info & 0x0Fu) == ElfConstants.SttGnuIfunc
-                     && symbol.SectionIndex != 0))
+                     symbol.SectionIndex != 0
+                     && (symbol.Info >> 4) != 0))
         {
             AddRoot(symbol.Value);
         }

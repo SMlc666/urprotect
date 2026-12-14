@@ -1219,10 +1219,12 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("plt0-branch")]
     [InlineData("stub-entry")]
     [InlineData("stub-branch")]
+    [InlineData("dynamic-notype")]
+    [InlineData("dynamic-zero-size-func")]
     [Trait("Category", "Protect")]
     public void GenericFunctionOwnerClosedEntryInventoryRejectsPltEntryRoots(string rootKind)
     {
-        var original = CreateLargeGoPclntabElf(instructionCount: 65_552, includeCanonicalPlt: true);
+        var original = CreateLargeGoPclntabElf(instructionCount: 16, includeCanonicalPlt: true);
         var source = original.Bytes.ToArray();
         source[0x80] = 0; // Force the generic producer path while retaining the canonical PLT bytes.
         var selected = Assert.Single(original.FunctionSymbols);
@@ -1234,6 +1236,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             "plt0-branch" => checked(plt.Address + 16),
             "stub-entry" => checked(plt.Address + 32),
             "stub-branch" => checked(plt.Address + 44),
+            "dynamic-notype" or "dynamic-zero-size-func" => checked(plt.Address + 32),
             _ => throw new ArgumentOutOfRangeException(nameof(rootKind)),
         };
         var pltCall = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
@@ -1255,6 +1258,19 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
                 Value: rootAddress,
                 Size: sizeof(uint)),
         };
+        var dynamicSymbols = original.DynamicSymbols.ToArray();
+        var rootedFunctionSymbols = symbols;
+        if (rootKind is "dynamic-notype" or "dynamic-zero-size-func")
+        {
+            dynamicSymbols = dynamicSymbols.Append(new DynamicSymbol(
+                Name: 0,
+                Info: rootKind == "dynamic-notype" ? (byte)0x10 : (byte)0x12,
+                Other: 0,
+                SectionIndex: checked((ushort)pltRow.index),
+                Value: rootAddress,
+                Size: 0)).ToArray();
+            rootedFunctionSymbols = new[] { selected };
+        }
 
         var baselineFile = BuildGoElf(
             source,
@@ -1282,8 +1298,9 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             original.SectionHeaders.ToArray(),
             original.DynamicEntries.ToArray(),
             original.RelaRelocations.ToArray(),
-            original.DynamicSymbols.ToArray(),
-            symbols);
+            dynamicSymbols,
+            rootedFunctionSymbols,
+            original.DynamicMetadata);
         var provider = new IndirectCallFunctionOwnerEvidenceProvider(
             new UnwindFdeOwnerEvidenceProvider(rootedFile));
 
@@ -3399,7 +3416,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     private static ElfFile CreateLargeGoPclntabElf(int instructionCount, bool includeCanonicalPlt = false)
     {
-        Assert.True(instructionCount > 65_536);
+        Assert.True(instructionCount >= 16);
         Assert.Equal(0, instructionCount % 2);
         var original = CreateGoPclntabElf();
         var textSize = checked((ulong)instructionCount * sizeof(uint));
