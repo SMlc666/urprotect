@@ -702,7 +702,8 @@ Slice 10 hosted record and review-follow-up status are recorded below.
 
 The last six exact locked Release CLI replays below predate review-fix
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
-`01aac5b`, `3938c14`, `2bab8eb`, and `578e792`. The
+`01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
+`51db36e`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -755,8 +756,11 @@ link-register route instructions, and a 32 MiB executable-data probe.
 load must be file-backed without a memory tail, aligned, non-overlapping, and
 contain a mapped allocated executable section. Executable sections must map to
 exactly one executable load, be aligned and non-overlapping, and decode word
-by word. Roots, direct targets, and fallthroughs into executable memory must
-resolve to those decoded sections. Allocated non-`SHF_EXEC` sections mapped by
+by word. Direct roots and transfer targets must resolve to an exact decoded
+instruction in those sections. Aligned direct or validated-table targets in
+data, executable gaps, or unmapped space fail closed; a fallthrough to the
+exact start of a source-validated Go terminal-undefined suffix remains its
+narrow modeled terminal sink. Allocated non-`SHF_EXEC` sections mapped by
 `PF_X` loads are bounded-probed for control-transfer and exception encodings;
 non-code load gaps are scanned for raw pointers into the selected interior.
 Non-allocated metadata is skipped because it is not mapped at runtime. These
@@ -797,8 +801,16 @@ computed transfer. The X30 inventory includes sibling Go code and modeled call
 targets; its state propagation follows modeled roots and reachable routes.
 Route joins preserve X30 addresses unless each incoming value is independently
 safe. Both returns and external exits reject X30 values into undecoded `PF_X`
-memory, PLT/weak-hook entries and interiors, and guarded Go-transfer interiors;
-unknown exits and returns also fail closed.
+memory, PLT/weak-hook entries and interiors, and guarded Go-transfer interiors.
+The only undecoded-`PF_X` exception is an authentic BL/BLR continuation at the
+exact start of a source-validated Go terminal-undefined suffix. X30 memory
+provenance reads only unique file-backed loader-stable slots: read-only slots
+or writable slots covered by exact RELRO. Dynamic RELATIVE slots require
+symbol index zero, a nonnegative addend, and exclusive writer ownership;
+section-backed pointers require ABS64 and checked signed `S+A`. Plain 64-bit
+LDR provenance uses the effective address (the pre-update base for post-index
+forms), while every W register write clears address provenance. Unknown exits
+and returns also fail closed.
 
 The relocation classifier resolves only supported absolute pointer kinds;
 known PC-relative/instruction/TLS forms are not pointer targets, while unknown
@@ -1009,7 +1021,7 @@ verifies the 18 existing positives with no new positives. It confirms the
 correction for run #49157854152 and is superseded as the latest hosted
 observation by the run below.
 
-The last fully green hosted observation is run
+At the prior checkpoint, the last fully green hosted observation was run
 [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
 at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
 completed successfully with green CI. Its artifact verifies the 18 existing
@@ -1026,8 +1038,16 @@ source-validated terminal-undefined suffix; local checkpoint `44ab92d` now
 preserves only that exact call continuation. The other failure was the known
 two-second FIFO promptness timeout; the isolated FIFO case passed locally. All
 other validation jobs, including `real-sample-matrix`, succeeded. Run
-`49191836168` predates `44ab92d` and does not verify this fix. No fresh six-row
-replay or support promotion is claimed.
+`49191836168` predates `44ab92d` and does not verify this fix.
+
+The latest fully green hosted observation is run
+[#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
+at head `d87812704df1b728efae66cb22e0e48e6908017e`; all required CI jobs were
+green, and its artifact verifies the 18 existing positives with no new
+positives. It predates local checkpoints `e648618` and `51db36e`, so it does
+not verify the review-4 fixes. No fresh six-row replay, new positive, selector
+broadening, or support promotion is claimed; `child.general-ownership` remains
+open.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

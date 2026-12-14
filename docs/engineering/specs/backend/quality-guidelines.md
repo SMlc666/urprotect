@@ -282,7 +282,7 @@ tests plus the relevant malformed-input path:
   the bounded undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16`
   hook, and Go's validated bounded read-only indexed `BR X27` tables. ELF
   entry, lifecycle, function-symbol, FDE, IRELATIVE, and IFUNC roots into PLT
-  code fail closed, as does fallthrough from outside PLT code into it. A
+  code fail closed, as does fallthrough from outside PLT code into it. An
   admitted direct call may target PLT code only at an exact validated stub
   entry; internal PLT fallthrough remains part of that stub route. Validated Go
   indexed-table destinations exclude all PLT code, including exact stub starts.
@@ -312,8 +312,24 @@ tests plus the relevant malformed-input path:
   independently safe; undecoded `PF_X` addresses cannot collapse into a safe
   exit. Both returns and external exits reject X30 destinations in undecoded
   `PF_X` memory, PLT/weak-hook entry or interior ranges, and guarded Go-transfer
-  interiors. Unknown, clobbered, or selected-interior return routes and unknown
+  interiors. The sole undecoded-`PF_X` exception is an authentic BL/BLR
+  continuation at the exact start of a source-validated Go terminal-undefined
+  suffix. Unknown, clobbered, or selected-interior return routes and unknown
   exits fail closed.
+  Every direct B/B.cond/BL and validated-table target must be instruction
+  aligned, lie in an executable PT_LOAD, and name an exact decoded instruction
+  in the bounded inventory. Data, unmapped, and undecoded targets fail closed,
+  including selected BL destinations; a direct PLT call is accepted only when
+  its exact validated stub instructions are included in that inventory.
+  X30 pointer-load provenance accepts only plain 64-bit LDRs through a unique
+  file-backed loader-stable slot. Read-only slots are stable; writable slots
+  require exact RELRO. A dynamic RELATIVE writer requires symbol index zero, a
+  nonnegative addend, and exclusive write ownership; section-backed pointer
+  relocations are limited to ABS64 with checked signed S+A. Offset and
+  pre-indexed LDRs use base plus offset, post-indexed LDR uses the pre-update
+  base, and unsupported modes fail closed. Any W-register write invalidates
+  address provenance. These X30 memory checks do not replace the distinct
+  lifecycle-array, weak-GOT, or immutable Go-table guards.
   Generic inventories use at most 1,000,000 route facts and
   8 MiB of route-identity text. A source-digest-bound producer rejection
   disposition may identify the first unsupported route in diagnostics, but it
@@ -405,7 +421,8 @@ tests plus the relevant malformed-input path:
   [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
   at `a25a9a99ae975cfde75c5cfed83bfeebc8a46964` had green CI and verifies the
   18 existing positives with no new positives, confirming that earlier
-  correction. The last fully green hosted observation is run
+  correction. At the prior checkpoint, the last fully green hosted
+  observation was run
   [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
   at `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`: CI was green and the artifact
   verifies the 18 existing positives with no new positives. It predates local
@@ -424,8 +441,17 @@ tests plus the relevant malformed-input path:
   two-second FIFO promptness timing flake; that isolated test passed locally.
   All other validation jobs, including the real-sample matrix, succeeded.
   Run `49191836168` predates checkpoint `44ab92d`; it does not verify it. The
-  latest successful hosted artifact remains run `49179042360`, which verifies
-  18 existing positives and no new positives.
+  prior green hosted artifact was run `49179042360`, which verifies 18
+  existing positives and no new positives; the later green observation is
+  recorded below.
+  The subsequent green run
+  [#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
+  at `d87812704df1b728efae66cb22e0e48e6908017e` has all required CI jobs
+  green and an artifact verifying the 18 existing positives with no new
+  positives. It predates local checkpoints `e648618` and `51db36e`; those
+  review-4 fixes have focused local Release verification only. No fresh six-row
+  replay or support promotion is claimed, and `child.general-ownership` remains
+  open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
