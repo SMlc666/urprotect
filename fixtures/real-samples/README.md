@@ -701,7 +701,8 @@ code/evidence head `986bec0`. This is historical Slice 8 evidence; the current
 Slice 10 hosted record and review-follow-up status are recorded below.
 
 The last six exact locked Release CLI replays below predate review-fix
-checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, and `adab292`. The
+checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
+`01aac5b`, `3938c14`, `2bab8eb`, and `578e792`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -764,12 +765,16 @@ Isolated data-only executable loads, uncovered roots/targets, undecoded gaps,
 ambiguous mappings, malformed sections, unsupported unwind routes, and budget
 exhaustion fail closed.
 
-Nonselected computed transfers fail closed except exact executable PLT `BR
-X17` stubs, the bounded undefined weak-function `GLOB_DAT`
+Defined non-local dynamic-symbol entries are roots regardless of symbol type
+or size when they resolve to executable code; non-executable data values do not
+become code roots, and uncovered executable roots fail closed. Nonselected
+computed transfers fail closed except exact executable PLT `BR X17` stubs,
+the bounded undefined weak-function `GLOB_DAT`
 `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's validated bounded read-only indexed
 `BR X27` tables. ELF entry, lifecycle, function-symbol, FDE, IRELATIVE, and
 IFUNC roots into PLT code fail closed, as does fallthrough from outside PLT
-code into it. An admitted direct call may target PLT code only at an exact
+code into it. Go indexed-table destinations exclude all PLT code, including
+exact stub starts. An admitted direct call may target PLT code only at an exact
 validated stub entry; internal PLT fallthrough remains part of that stub route.
 Weak-hook
 routes require exact hook entry with no mid-sequence ingress, the expected
@@ -783,14 +788,17 @@ indexed table requires its exact compare/guard, ADRP/ADD base,
 indexed load, immutable table bytes, and validated destinations. The bounded
 Go CFG follows intra-owner BL targets and exact validated sibling `BR X27`
 table edges; any reachable unmodeled sibling indirect branch or out-of-range
-index fails closed. FDE membership gives a computed call site's source extent
-only; it never proves the destination. No startup-main, async-preemption, SVC,
+index fails closed. Go protected-range ingress checks include FDE starts and
+all defined non-local dynamic-symbol starts, including NOTYPE and zero-size
+rows. FDE membership gives a computed call site's source extent only; it never
+proves the destination. No startup-main, async-preemption, SVC,
 signal-return, or runtime callback waiver closes an otherwise unbounded
 computed transfer. The X30 inventory includes sibling Go code and modeled call
 targets; its state propagation follows modeled roots and reachable routes.
-Both returns and external exits reject an X30 value inside `PF_X` memory when
-that address is absent from the decoded route inventory; unknown exits and
-returns also fail closed.
+Route joins preserve X30 addresses unless each incoming value is independently
+safe. Both returns and external exits reject X30 values into undecoded `PF_X`
+memory, PLT/weak-hook entries and interiors, and guarded Go-transfer interiors;
+unknown exits and returns also fail closed.
 
 The relocation classifier resolves only supported absolute pointer kinds;
 known PC-relative/instruction/TLS forms are not pointer targets, while unknown
@@ -804,8 +812,8 @@ remains open; the inventory makes no general computed-owner completeness
 claim. Git's selected RELATIVE slot `0x3a13f0` is outside `PT_GNU_RELRO`.
 
 Review-fix checkpoints `1270131` and `eb16965` also close Go CFG, LR, and weak
-GOT symbol soundness gaps:
-MOVZ high-half shifts, SP arithmetic and `SUB SP` escapes, Go caller-saved
+GOT symbol soundness gaps: MOVZ high-half shifts, SP arithmetic and `SUB SP`
+escapes, Go caller-saved
 register invalidation, flags and multi-register destinations, atomic/pair
 store footprints, and exact X30 stack-slot reloads. The focused local filters
 passed: DirectInvoker 290/290, `FunctionProtectionTests` 90/90, closed-entry
@@ -993,13 +1001,21 @@ The subsequent hosted run
 at `4bdf019` failed 38/1,387 managed tests because fixture assumptions around
 shared-object `e_entry`, executable metadata, and generic evidence fallback
 conflicted with the exact inventory gate. The local correction preserved the
-fail-closed checks and is recorded in the Slice 10 plan. The later hosted
+fail-closed checks and is recorded in the Slice 10 plan. The previous hosted
 baseline is run
 [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
 at `a25a9a99ae975cfde75c5cfed83bfeebc8a46964`: CI was green and its artifact
-verifies the 18 existing positives with no new positives. It predates review
-follow-up checkpoints `fad9575`, `7a2ffa6`, and `adab292`, so it does not
-verify this code. There is no fresh six-row replay or support promotion;
+verifies the 18 existing positives with no new positives. It confirms the
+correction for run #49157854152 and is superseded as the latest hosted
+observation by the run below.
+
+The latest hosted observation is run
+[#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
+at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
+completed successfully with green CI. Its artifact verifies the 18 existing
+positives and records no new positives. It predates local checkpoints
+`01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not verify those
+changes. No fresh six-row replay or support promotion is claimed;
 `child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** result remains

@@ -810,7 +810,9 @@ verify the later Slice 10 review fixes.
 ### Elimination Slice 10: bounded closed-entry inventory producer
 
 The table below records the last six locked Release CLI replays before review
-checkpoints `1270131` and `eb16965`. Those runs exited 4 at `SemanticPlan`,
+checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
+`01aac5b`, `3938c14`, `2bab8eb`, and `578e792`. Those runs exited 4 at
+`SemanticPlan`,
 published no candidate, and retained `CandidateNeedsValidation`. They are not
 fresh replays of those checkpoints: sanitized evidence removed the locked raw members,
 and the repository's acquisition and execution path is CI-only. The current
@@ -849,12 +851,16 @@ and is excluded. These checks do not turn data into functions or create a
 general BLR-owner set. Uncovered roots/targets, unmapped gaps, malformed
 sections, unsupported unwind routes, and budget exhaustion fail closed.
 
-Nonselected computed transfers fail closed except exact executable PLT `BR
-X17` stubs, the bounded undefined weak-function `GLOB_DAT`
+Defined non-local dynamic-symbol entries are roots regardless of symbol type
+or size when they resolve to executable code; non-executable data values do not
+become code roots, and uncovered executable roots fail closed. Nonselected
+computed transfers fail closed except exact executable PLT `BR X17` stubs,
+the bounded undefined weak-function `GLOB_DAT`
 `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's fully validated read-only indexed
 `BR X27` tables. ELF entry, lifecycle, function-symbol, FDE, IRELATIVE, and
 IFUNC roots into PLT code fail closed, as does fallthrough from outside PLT
-code into it. An admitted direct call may target PLT code only at an exact
+code into it. Go indexed-table destinations exclude all PLT code, including
+exact stub starts. An admitted direct call may target PLT code only at an exact
 validated stub entry; internal PLT fallthrough remains part of that stub route.
 Weak-hook
 routes require exact hook entry with no mid-sequence ingress, the expected
@@ -867,17 +873,25 @@ tables fail closed), and no overlapping RELA or RELR writer. Go table routes
 require the exact guard and base/load sequence, bounded immutable table
 bytes, and validated destinations. The bounded Go CFG follows intra-owner BL
 targets and exact validated sibling `BR X27` table edges; any reachable
-unmodeled sibling indirect branch or out-of-range index fails closed. No
+unmodeled sibling indirect branch or out-of-range index fails closed. Go
+protected-range ingress checks include FDE starts and all defined non-local
+dynamic-symbol starts, including NOTYPE and zero-size rows. No
 startup, async-preemption, signal-return, or other runtime callback waiver
 closes an unbounded computed route. An FDE identifies a call site's source
 range but never bounds its BLR destination. The image-wide X30 route proof
-checks modeled roots and reachable flow; both returns and
-external exits reject an X30 value inside `PF_X` memory when that address is
-absent from the decoded route inventory. Unknown returns and exits also fail
-closed. Rehydration rederives the closed-entry inventory from the same source
-digest before Native Image publication. HostContext X0 callback evidence can only come from the
-exact HostContext proof context; a generic function-owner provider cannot
+checks modeled roots and reachable flow. Route joins preserve X30 addresses
+unless each incoming value is independently safe; returns and external exits
+reject X30 values into undecoded `PF_X` memory, PLT/weak-hook entries and
+interiors, and guarded Go-transfer interiors. Unknown returns and exits also
+fail closed. Rehydration rederives the closed-entry inventory from the same
+source digest before Native Image publication. HostContext X0 callback evidence
+can only come from the exact HostContext proof context; a generic
+function-owner provider cannot
 substitute for missing HostContext closed-entry evidence.
+
+The bounded Go CFG evaluates MOVZ shifts in unsigned wide values before its
+table-index cap. ABS64 addends that cannot produce a representable target,
+including `long.MinValue` underflow, return `Unsupported` without throwing.
 
 External DSOs, host callbacks that re-enter the selected function,
 signal-context edits, and external `longjmp`/context-restore implementations
@@ -1015,14 +1029,21 @@ connect to testhost within 90 seconds, so no local VSTest suite pass is claimed.
 The earlier #49129630165 artifact still verifies the prior 18 positives with
 no new positives; it predates and does not verify that correction.
 
-The latest hosted baseline is run
+The previous hosted baseline is run
 [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
 at code head `a25a9a99ae975cfde75c5cfed83bfeebc8a46964`: CI was green and its
 artifact verifies the 18 existing positives with no new positives. It
-confirms the correction for run #49157854152, but
-predates the local review-follow-up checkpoints `fad9575`, `7a2ffa6`, and
-`adab292`, so it does not verify these changes. No fresh six-row replay or
-support promotion is claimed; `child.general-ownership` remains open.
+confirms the correction for run #49157854152 and is superseded as the latest
+hosted observation by the run below.
+
+The latest hosted observation is run
+[#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
+at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
+completed successfully with green CI. Its real-sample artifact verifies the
+18 existing positives and records no new positives. It predates local
+checkpoints `01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not
+verify those changes. No fresh six-row replay or support promotion is claimed;
+`child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified

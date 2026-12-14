@@ -260,7 +260,12 @@ tests plus the relevant malformed-input path:
   executable; a `SharedObject`'s header entry is not a loader transfer root.
   Defined function, lifecycle, and FDE roots plus direct targets and
   fallthroughs into executable memory must resolve to a decoded executable
-  section. A data-only executable load,
+  section. Every defined non-local dynamic symbol is also an entry root,
+  regardless of symbol type or size; roots mapped to non-executable data do
+  not become code entries, while uncovered executable roots fail closed. A
+  Go protected-range ingress audit checks FDE starts and those same dynamic
+  symbol roots against guarded and validated table ranges. A
+  data-only executable load,
   omitted memory tail, overlapping executable extent, uncovered root/target,
   undecodable word, or fallthrough into an unscanned executable gap fails
   closed. Allocated non-`SHF_EXEC` sections sharing a `PF_X` load are bounded
@@ -279,7 +284,9 @@ tests plus the relevant malformed-input path:
   entry, lifecycle, function-symbol, FDE, IRELATIVE, and IFUNC roots into PLT
   code fail closed, as does fallthrough from outside PLT code into it. A
   admitted direct call may target PLT code only at an exact validated stub
-  entry; internal PLT fallthrough remains part of that stub route. Weak-hook
+  entry; internal PLT fallthrough remains part of that stub route. Validated Go
+  indexed-table destinations exclude all PLT code, including exact stub starts.
+  Weak-hook
   routes require
   exact hook entry and reject mid-sequence ingress; their indirect branch
   mnemonic/register and complete instruction sequence are checked. The weak hook requires one `PT_INTERP`, a writable file-backed
@@ -290,8 +297,8 @@ tests plus the relevant malformed-input path:
   aggregate `SHT_SYMTAB` rows, including non-function symbol types; malformed
   or over-budget static tables make the weak-hook inventory unavailable. Go
   table routes require the exact guard, ADRP/ADD base, and indexed-load
-  sequence, immutable table bytes, and validated destinations. The bounded Go
-  CFG follows intra-owner BL targets and exact validated sibling `BR X27`
+  sequence, immutable table bytes, and validated non-PLT destinations. The
+  bounded Go CFG follows intra-owner BL targets and exact validated sibling `BR X27`
   table edges; any reachable unmodeled sibling indirect branch or out-of-range
   index fails closed. No Go
   startup-main, async-preemption, SVC, or runtime callback
@@ -301,9 +308,12 @@ tests plus the relevant malformed-input path:
   rejected because its callee-entry state is not merged into the original
   function-entry seed. The X30 provenance is followed over modeled roots and
   reachable flow, including sibling Go functions and modeled call targets.
-  Both returns and external exits reject an X30 value inside `PF_X` memory
-  when its address is absent from the decoded route inventory; unknown,
-  clobbered, or selected-interior return routes and unknown exits fail closed.
+  Route joins preserve an X30 address unless each incoming value is
+  independently safe; undecoded `PF_X` addresses cannot collapse into a safe
+  exit. Both returns and external exits reject X30 destinations in undecoded
+  `PF_X` memory, PLT/weak-hook entry or interior ranges, and guarded Go-transfer
+  interiors. Unknown, clobbered, or selected-interior return routes and unknown
+  exits fail closed.
   Generic inventories use at most 1,000,000 route facts and
   8 MiB of route-identity text. A source-digest-bound producer rejection
   disposition may identify the first unsupported route in diagnostics, but it
@@ -324,9 +334,14 @@ tests plus the relevant malformed-input path:
   a generic `S + A` pointer formula; unknown or unsupported write kinds fail
   closed.
   RELR writes participate in protected-slot and executable-pointer checks.
-- The Go CFG proof uses decoded operand and memory-effect classes for MOVZ
-  shifts, SP arithmetic and aliases, stack-derived escapes, flags, all
-  destination registers, pair and atomic write footprints, and Go/unknown-ABI
+- The Go CFG proof evaluates MOVZ values in an unsigned wide representation
+  before applying the bounded table-index limit, so valid high-half encodings
+  cannot overflow into an accepted negative value or throw. `ABS64` relocation
+  addend magnitude handles `long.MinValue` without negation overflow and
+  returns `Unsupported` when the target is unrepresentable. The proof uses
+  decoded operand and memory-effect classes for MOVZ shifts, SP arithmetic
+  and aliases, stack-derived escapes, flags, all destination registers, pair
+  and atomic write footprints, and Go/unknown-ABI
   call clobbers. Saved X30 state is restored only from an exact full-width
   slot; uncertain footprints or decoder outputs invalidate affected facts.
 - The inventory includes `e_entry` for executable ELF kinds, defined function
@@ -389,11 +404,15 @@ tests plus the relevant malformed-input path:
   suite pass is claimed. The subsequent green run
   [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
   at `a25a9a99ae975cfde75c5cfed83bfeebc8a46964` had green CI and verifies the
-  18 existing positives with no new positives, confirming that earlier correction. It
-  predates local review-follow-up checkpoints `fad9575`, `7a2ffa6`, and
-  `adab292`, so there is no hosted result for the current review-follow-up
-  head. The follow-up has focused local test evidence only; sanitized local
-  evidence did not retain the six raw row inputs for a new replay.
+  18 existing positives with no new positives, confirming that earlier
+  correction. The latest hosted observation is run
+  [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
+  at `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`: CI was green and the artifact
+  verifies the 18 existing positives with no new positives. It predates local
+  checkpoints `01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not
+  verify those fixes. The follow-up has focused local test evidence only;
+  sanitized local evidence did not retain the six raw row inputs for a new
+  replay. `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
