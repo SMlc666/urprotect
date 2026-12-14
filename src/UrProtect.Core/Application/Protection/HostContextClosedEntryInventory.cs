@@ -5145,7 +5145,12 @@ internal static class HostContextClosedEntryInventory
     {
         foreach (var row in relocations.Rows)
         {
-            var targetKind = TryGetRelocationTarget(file, row.Relocation, row.SectionSymbol, out var target);
+            var targetKind = TryGetRelocationTarget(
+                file,
+                row.Relocation,
+                row.SectionSymbol,
+                row.IsDynamic,
+                out var target);
             if (targetKind == RelocationTargetDisposition.Unsupported
                 || targetKind == RelocationTargetDisposition.Pointer && isForbiddenTarget(target))
             {
@@ -5178,12 +5183,13 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         RelaRelocation relocation,
         ElfSectionSymbolIdentity? sectionSymbol,
+        bool isDynamic,
         out ulong target)
     {
         target = default;
         if (relocation.Kind == Aarch64RelocationKind.Relative)
         {
-            if (relocation.SymbolIndex != 0 || relocation.Addend < 0)
+            if (!isDynamic || relocation.SymbolIndex != 0 || relocation.Addend < 0)
             {
                 return RelocationTargetDisposition.Unsupported;
             }
@@ -5220,16 +5226,18 @@ internal static class HostContextClosedEntryInventory
         }
 
         ulong symbolValue;
-        if (sectionSymbol is { SectionIndex: not ShnUndefined } linkedSymbol)
+        if (!isDynamic && sectionSymbol is { } linkedSymbol)
         {
-            if (!IsSupportedDefinedSymbolSectionIndex(file, linkedSymbol.SectionIndex))
+            if (linkedSymbol.SectionIndex == ShnUndefined
+                || !IsSupportedDefinedSymbolSectionIndex(file, linkedSymbol.SectionIndex))
             {
                 return RelocationTargetDisposition.Unsupported;
             }
 
             symbolValue = linkedSymbol.Value;
         }
-        else if (relocation.SymbolIndex > 0
+        else if (isDynamic
+            && relocation.SymbolIndex > 0
             && relocation.SymbolIndex < file.DynamicSymbols.Count)
         {
             var dynamicSymbol = file.DynamicSymbols[checked((int)relocation.SymbolIndex)];

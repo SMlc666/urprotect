@@ -1678,10 +1678,57 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             file,
             relocation,
             sectionSymbol: null,
+            isDynamic: true,
             out var target);
 
         Assert.Equal(expectedDisposition, targetKind.ToString());
         Assert.Equal(expectedDisposition == "Pointer", target != 0);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RelativeRelocationTargetRequiresDynamicZeroSymbolRecord()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var dynamicRelative = new RelaRelocation(
+            0x1FFE8,
+            ElfConstants.RArm64Relative,
+            checked((long)selected.Value),
+            0x1F000,
+            IsPlt: false);
+        Assert.Equal(
+            "Pointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                dynamicRelative,
+                sectionSymbol: null,
+                isDynamic: true,
+                out var dynamicTarget).ToString());
+        Assert.Equal(selected.Value, dynamicTarget);
+
+        Assert.Equal(
+            "Unsupported",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                dynamicRelative,
+                sectionSymbol: null,
+                isDynamic: false,
+                out var sectionTarget).ToString());
+        Assert.Equal(0UL, sectionTarget);
+
+        var nonzeroSymbolRelative = dynamicRelative with
+        {
+            Info = ((ulong)checked((uint)selected.TableIndex) << 32) | ElfConstants.RArm64Relative,
+        };
+        Assert.Equal(
+            "Unsupported",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                nonzeroSymbolRelative,
+                sectionSymbol: null,
+                isDynamic: true,
+                out var invalidTarget).ToString());
+        Assert.Equal(0UL, invalidTarget);
     }
 
     [Fact]
@@ -1713,6 +1760,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 file,
                 relocation,
                 ordinarySymbol,
+                isDynamic: false,
                 out var ordinaryTarget).ToString());
         Assert.Equal(selected.Value, ordinaryTarget);
 
@@ -1723,6 +1771,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 file,
                 relocation,
                 absoluteSymbol,
+                isDynamic: false,
                 out var absoluteTarget).ToString());
         Assert.Equal(selected.Value, absoluteTarget);
 
@@ -1740,11 +1789,45 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 file,
                 relocation,
                 invalidSymbol,
+                isDynamic: false,
                 out var target);
 
             Assert.Equal("Unsupported", disposition.ToString());
             Assert.Equal(0UL, target);
         }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SectionLinkedUndefinedSymbolCannotFallBackToAnUnrelatedDynamicSymbol()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var relocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)checked((uint)selected.TableIndex) << 32) | ElfConstants.RArm64Abs64,
+            0,
+            0x1F000,
+            IsPlt: false);
+        var sectionSymbol = new ElfSectionSymbolIdentity(
+            7,
+            1,
+            0,
+            selected.Name,
+            (byte)((selected.Binding << 4) | ElfConstants.SttObject),
+            selected.Other,
+            ElfConstants.ShnUndefined,
+            0,
+            0);
+
+        var disposition = HostContextClosedEntryInventory.TryGetRelocationTarget(
+            file,
+            relocation,
+            sectionSymbol,
+            isDynamic: false,
+            out var target);
+
+        Assert.Equal("Unsupported", disposition.ToString());
+        Assert.Equal(0UL, target);
     }
 
     [Fact]
@@ -1767,6 +1850,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 file,
                 relocation,
                 sectionSymbol: null,
+                isDynamic: true,
                 out var ordinaryTarget).ToString());
         Assert.Equal(selected.Value, ordinaryTarget);
 
@@ -1786,6 +1870,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 changedFile,
                 relocation,
                 sectionSymbol: null,
+                isDynamic: true,
                 out var target);
 
             Assert.Equal("Unsupported", disposition.ToString());
@@ -1804,6 +1889,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 absoluteFile,
                 relocation,
                 sectionSymbol: null,
+                isDynamic: true,
                 out var absoluteTarget).ToString());
         Assert.Equal(selected.Value, absoluteTarget);
 
@@ -1841,6 +1927,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 file,
                 unresolvedImportRelocation,
                 sectionSymbol: null,
+                isDynamic: true,
                 out _).ToString());
     }
 
@@ -1860,6 +1947,7 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             file,
             relocation,
             sectionSymbol: null,
+            isDynamic: true,
             out var target);
 
         Assert.Equal("Unsupported", disposition.ToString());

@@ -1496,6 +1496,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 file,
                 relocation,
                 sectionOwner,
+                isDynamic: false,
                 out target) == HostContextClosedEntryInventory.RelocationTargetDisposition.Pointer)
         {
             return true;

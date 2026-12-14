@@ -286,26 +286,21 @@ internal sealed class BoundedRelocationOffsetIndex
         }
 
         var relocation = row.Relocation;
-        if (relocation.Type != ElfConstants.RArm64Relative || relocation.Addend < 0)
+        if (!row.IsDynamic
+            || relocation.Type != ElfConstants.RArm64Relative
+            || relocation.SymbolIndex != 0
+            || relocation.Addend < 0)
         {
             return false;
         }
 
-        if (row.IsDynamic
-                ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
-                    file,
-                    relocation,
-                    sizeof(ulong),
-                    dynamicRelocations,
-                    DynamicNonPltCount,
-                    DynamicPltCount)
-                : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(
-                    file,
-                    slotAddress,
-                    sizeof(ulong),
-                    dynamicRelocations,
-                    DynamicNonPltCount,
-                    DynamicPltCount))
+        if (!TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                file,
+                relocation,
+                sizeof(ulong),
+                dynamicRelocations,
+                DynamicNonPltCount,
+                DynamicPltCount))
         {
             return false;
         }

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using UrProtect.Core.Application.Protection;
 using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
@@ -110,6 +111,56 @@ public sealed class BoundedRelocationOffsetIndexTests
         Assert.True(parsedElf.IsSuccess, string.Join(Environment.NewLine, parsedElf.Diagnostics));
 
         Assert.False(index!.TryGetUniqueForRange(parsedElf.File!, slot, sizeof(ulong), out _));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Protect")]
+    public void LifecycleResolutionRequiresDynamicZeroSymbolRelativeRelocation(bool useDynamicNonzeroSymbol)
+    {
+        var source = ElfFixture.RelativeGotAddressReferencePie(
+            relativeAddend: 0x1200,
+            relroCovered: true);
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        if (!useDynamicNonzeroSymbol)
+        {
+            var sectionOnly = new RelaRelocation(
+                0x7000,
+                ElfConstants.RArm64Relative,
+                0x1200,
+                0x7100,
+                IsPlt: false);
+            Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+                Array.Empty<RelaRelocation>(),
+                new[] { SectionRow(sectionOnly) },
+                out var sectionIndex));
+            Assert.False(sectionIndex!.TryResolve(file, sectionOnly.Offset, rawTarget: 0, out _));
+            return;
+        }
+
+        var dynamicRelative = Assert.Single(file.RelaRelocations);
+        Assert.Equal(0u, dynamicRelative.SymbolIndex);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(dynamicRelative.SourceAddress),
+            ElfConstants.RelaEntrySize64,
+            out var sourceOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)sourceOffset.Value + sizeof(ulong))),
+            (1UL << 32) | ElfConstants.RArm64Relative);
+        var changed = ElfParser.Parse(source);
+        Assert.True(changed.IsSuccess, string.Join(Environment.NewLine, changed.Diagnostics));
+        file = changed.File!;
+        dynamicRelative = Assert.Single(file.RelaRelocations);
+        Assert.Equal(1u, dynamicRelative.SymbolIndex);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var dynamicIndex));
+
+        Assert.False(dynamicIndex!.TryResolve(file, dynamicRelative.Offset, rawTarget: 0, out _));
     }
 
     [Fact]
