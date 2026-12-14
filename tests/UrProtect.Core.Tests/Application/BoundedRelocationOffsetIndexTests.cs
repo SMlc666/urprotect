@@ -243,6 +243,38 @@ public sealed class BoundedRelocationOffsetIndexTests
             staticPieIndex!,
             slot,
             out _));
+
+        var sharedObject = new ElfFile(
+            relro.Bytes,
+            relro.Header with
+            {
+                Entry = 0,
+                ProgramHeaderCount = checked((ushort)headers.Length),
+            },
+            headers,
+            relro.SectionHeaders,
+            LoadMap.Create(headers),
+            relro.Notes,
+            relro.DynamicMetadata,
+            relro.SymbolVersions,
+            relro.DynamicEntries,
+            relro.RelaRelocations,
+            relro.SectionRelocations,
+            relro.RelrWords,
+            relro.AndroidPackedRelocations,
+            relro.DynamicSymbols,
+            relro.FunctionSymbols,
+            relro.TlsMetadata);
+        Assert.Equal(ElfFileKind.SharedObject, sharedObject.Kind);
+        Assert.True(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            sharedObject,
+            slot,
+            sizeof(ulong)));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            sharedObject,
+            staticPieIndex!,
+            slot,
+            out _));
     }
 
     [Fact]
