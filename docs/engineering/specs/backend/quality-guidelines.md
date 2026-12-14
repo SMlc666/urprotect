@@ -340,7 +340,10 @@ tests plus the relevant malformed-input path:
   including `SHN_COMMON` and unresolved `SHN_XINDEX`, fail closed. Offset and
   pre-indexed LDRs use base plus offset, post-indexed LDR uses the pre-update
   base, and unsupported modes fail closed. Any W-register write invalidates
-  address provenance. These X30 memory checks do not replace the distinct
+  address provenance. A section-only ABS64 pointer read is accepted only when
+  its raw file word equals resolved `S+A`, because the runtime loader does not
+  apply section relocations; dynamic RELATIVE retains its loader-applied
+  provenance rule. These X30 memory checks do not replace the distinct
   lifecycle-array, weak-GOT, or immutable Go-table guards.
   Generic inventories use at most 1,000,000 route facts and
   8 MiB of route-identity text. A source-digest-bound producer rejection
@@ -408,6 +411,18 @@ tests plus the relevant malformed-input path:
   BLR claim from the source at the publication boundary, including HostContext
   X0 field identity and guard proof; retained target metadata cannot prove
   itself. An entry symbol or FDE alone never satisfies the gate.
+  The shared Generic and Go LR route analyzer has no callee stack-write
+  summary: every BL/BLR clears caller saved-X30 stack slots and stack-base
+  spills and sets sticky `StackBaseEscaped`, since callees can write positive
+  SP offsets or reuse caller memory below entry SP after allocating a frame.
+  Stack-base spill provenance is restored only by exact unindexed 64-bit
+  LDR/LDUR or LDP/LDNP reads from a known slot. Indexed or unknown-address
+  reads and non-GPR destinations preserve unknown/escape state; memory Base
+  and Index inputs, scalar and pair effects, and GPR and non-GPR destinations
+  are included in alias checks. Pair store/load writeback with the base
+  aliasing either data lane is unclassified, so it cannot create trusted
+  per-lane spill facts. Lifecycle-array and relocation-offset resolution are
+  separate consumers and do not inherit X30 pointer authority.
 - HostContext callback rederivation is claim-specific and begins with a
   source-validated exact `HostContextProofContextFactory` context; a generic
   function-owner provider cannot fill a missing HostContext inventory during
@@ -484,17 +499,14 @@ tests plus the relevant malformed-input path:
   `a10a27d`, and `bd80f01`; focused local Release direct-invocation checks pass
   for those fixes. No fresh six-row replay or support promotion is claimed.
   The latest hosted run
-  [#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
-  completed successfully at code head `3fac3f3910a535e3350598d25b3452263bd80b55`;
+  [#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
+  completed successfully at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`;
   its artifact verifies the 18 existing positives and no new positives. It
-  predates local review-6 checkpoints `e738763`, `06ebdec`, `f6e2e6a`,
-  `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it does not verify them. Focused
-  Release direct-invocation checks passed 20/20 methods across pair-load
-  provenance, Go X30 call clobbers, RELRO cardinality, and relocation-source
-  validation. Local VSTest reached test discovery, then stalled while starting
-  execution and was canceled, so no suite pass is claimed. No fresh six-row
-  replay or support promotion is claimed, and
-  `child.general-ownership` remains open.
+  predates review-7 checkpoints `f054b1e`, `40e9745`, `4516620`, and `d17f7ec`,
+  so it does not verify them. The Release test-project build completed with
+  zero warnings/errors, and focused Release direct invocation passed 28/28
+  methods. No full VSTest suite pass or fresh six-row replay is claimed. No
+  support promotion is claimed, and `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

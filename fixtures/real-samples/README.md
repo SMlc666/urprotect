@@ -702,9 +702,10 @@ Slice 10 hosted record and review-follow-up status are recorded below.
 
 The last six exact locked Release CLI replays below predate review-fix
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
-`01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
+`01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`,
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
-`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`. The
+`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
+`40e9745`, `4516620`, and `d17f7ec`. The
 sanitized local evidence no longer contains the raw locked members, and the
 repository's acquisition and execution path is CI-only, so these rows are not
 fresh replays of the current code.
@@ -813,16 +814,33 @@ or writable exact-RELRO slots when a runtime linker will apply relocations and
 seal RELRO (exactly one `PT_INTERP`, or an `ET_DYN` `SharedObject` loaded by
 another image's linker). Static PIE has no interpreter to apply relocations or
 seal RELRO, so writable RELRO ranges are not stable. Dynamic RELATIVE slots
-require symbol index zero, a nonnegative addend, and exclusive writer
-ownership. Section-backed pointers require ABS64, a valid ordinary in-range
+require a dynamic relocation row, symbol index zero, a nonnegative addend, and
+exclusive writer ownership; section-linked RELATIVE rows are unsupported.
+Dynamic symbols resolve only through `.dynsym`, while section-only symbols
+resolve only through their linked table; section-linked `SHN_UNDEF` never
+falls back to `.dynsym`. Section-backed pointers require ABS64, a valid
+ordinary in-range
 `st_shndx` or `SHN_ABS`, and checked signed `S+A`; reserved indices such as
 `SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. Plain 64-bit LDR
 provenance uses the effective address (the pre-update base for post-index
-forms), while every W-register write clears address provenance. SP stack-slot
-facts follow checked 64-bit ADD/SUB-immediate operations from a tracked
-stack-derived base, including its current displacement, and pure 64-bit MOV
-aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
-clear the tracked offset. Unknown exits and returns also fail closed.
+forms), while every W-register write clears address provenance. A section-only
+ABS64 pointer read additionally requires the raw file word to equal resolved
+`S+A`, because the runtime loader does not apply section relocations. SP
+stack-slot facts follow checked 64-bit ADD/SUB-immediate operations from a
+tracked stack-derived base, including its current displacement, and pure
+64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled
+arithmetic, clear the tracked offset. Unknown exits and returns also fail
+closed. Every BL/BLR in the shared Generic and Go route analyzer clears all
+caller saved-X30 stack-slot and stack-base spill facts and sets sticky
+`StackBaseEscaped`: there is no callee stack-write summary, and a callee can
+write positive SP offsets or reuse memory below its entry SP after allocating
+a frame. Stack-base reloads restore spill provenance only from exact,
+unindexed 64-bit LDR/LDUR or LDP/LDNP reads. Indexed or unknown-address loads
+and non-GPR destinations preserve unknown/escape state, so overwriting or
+laundering a spill cannot restore trust. Pair store/load writeback that aliases
+the base with either data lane is unclassified and cannot establish spill
+facts. Lifecycle-array and relocation-offset consumers retain their separate
+bounded readers.
 
 The relocation classifier resolves only supported absolute pointer kinds and
 requires defined relocation symbols to use `SHN_ABS` or a valid ordinary
@@ -1078,17 +1096,16 @@ positive, selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
 
 The latest hosted observation is run
-[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
-at code head `3fac3f3910a535e3350598d25b3452263bd80b55`; GitHub reports the CI
+[#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
+at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`; GitHub reports the CI
 run completed successfully. Its real-samples artifact verifies the 18 existing
-positives and records no new positives. It predates local review-6 checkpoints
-`e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it
-does not verify those changes. Focused Release direct-invocation checks passed
-20/20 methods across the review-6 regressions and positive controls. Local
-VSTest reached test discovery, then stalled while starting execution and was
-canceled; no suite pass is claimed. No fresh six-row replay, new positive,
-selector broadening, or support promotion is claimed;
-`child.general-ownership` remains open.
+positives and records no new positives. It predates local review-7 checkpoints
+`f054b1e`, `40e9745`, `4516620`, and `d17f7ec`, so it does not verify those
+changes. The Release test-project build completed with zero warnings/errors;
+the focused Release direct-invocation probe passed 28/28 methods. No full
+VSTest suite pass or fresh six-row replay is claimed. No new positive, selector
+broadening, or support promotion is claimed; `child.general-ownership` remains
+open.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

@@ -1691,9 +1691,9 @@ The full route, lifecycle, and memory-effect surface was enumerated before the
 producer changes. The table below retains that coverage and records the
 fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
 `fad9575`, `7a2ffa6`, `adab292`, `01aac5b`, `3938c14`, `2bab8eb`, `578e792`,
-`44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, and
-`bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and
-`7ca5ab7`.
+`44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`,
+`bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`,
+`7ca5ab7`, `f054b1e`, `40e9745`, `4516620`, and `d17f7ec`.
 
 | Shared entry/transfer surface | Disposition |
 |---|---|
@@ -2230,3 +2230,48 @@ No fresh six-row CLI replay, selector broadening, new positive, or support
 promotion is claimed. The six locked rows retain their prior fail-closed
 observations; the unbounded aria2/cpio/gnu-tar routes are not declared
 impossible. `child.general-ownership` remains open.
+
+## PR #63 formal re-review 7 — caller stack effects and spill provenance
+
+The full review identified two shared LR-route proof gaps, one decoder effect
+gap, and documentation drift. The sibling surfaces were enumerated before
+patching:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Caller stack writes across calls | The shared `HostContextLinkRegisterRouteInventory.Transfer` handles direct BL and indirect BLR for Generic and Go inventory paths, their call-target and continuation states, plus X30 stack slots and stack-base spills. `CreateCalleeEntry` remains its separate clean callee seed. There is no per-callee stack-write summary, so every BL/BLR clears all caller `StackSlots` and `StackBaseSpills` and makes `StackBaseEscaped` sticky. This covers positive offsets from entry SP and reuse of deallocated caller slots below entry SP after frame allocation; no register alias observation is needed. |
+| Stack-base spill reload laundering | The shared transfer examines explicit GPR inputs and memory Base/Index inputs before scalar and pair memory effects mutate facts. Exact unindexed 64-bit LDR/LDUR and LDP/LDNP reloads from a known spill may restore it. Indexed, unknown-address, non-GPR destination, and unmodeled forms retain unknown/escape state; overlapping stores invalidate the spill. Generic and Go paths share this rule. |
+| Section-only ABS64 raw pointer | `TryReadRelocatedPointer` is the Generic/Go X30 pointer route. Since the runtime loader does not apply section relocations, section-only ABS64 is accepted only when raw file bytes equal checked `S+A`. Dynamic RELATIVE remains tied to its dynamic row, symbol-zero, nonnegative-addend, and loader-stability proof. Lifecycle-array resolution and `BoundedRelocationOffsetIndex` use separate resolvers and were not granted X30 pointer authority. |
+| Pair writeback alias | Decoder memory-effect classification covers STP/STNP stores and LDP/LDNP loads, including 32/64-bit lanes. A writeback base alias with either data lane is unclassified for loads and stores; existing load duplicate-destination rejection remains. Such a shape cannot create trusted stack or X30 spill facts. |
+
+Checkpoint commits:
+
+1. **`f054b1e` — preserve stack-base provenance across reload forms.** The
+   indexed-LDR and non-GPR-destination regressions were red before the guard;
+   indexed, unknown-address, and non-GPR reload paths now preserve fail-closed
+   escape state. The combined focused probe includes all four reload variants.
+2. **`40e9745` — invalidate caller spill facts across calls.** Positive-offset
+   writes and frame reuse below the caller entry SP were red before the call
+   boundary change. Direct BL and indirect BLR now clear caller stack facts
+   unconditionally in the shared analyzer.
+3. **`4516620` — require raw section ABS64 value.** A section relocation whose
+   raw bytes did not equal resolved `S+A` was red before the change; the exact
+   raw-value control still passes.
+4. **`d17f7ec` — reject pair writeback base aliases.** `STP X19,X20,[X19,#16]!`
+   was classified as a plain write before the guard and is now unclassified;
+   pair-load alias rejection remains covered.
+
+The Release test-project build completed with zero warnings and errors. The
+focused Release direct-invocation probe passed 28/28 xUnit methods across the
+review-7 regressions and existing positive controls. This is not a full VSTest
+suite result.
+
+Hosted run
+[#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
+completed successfully at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`;
+the real-samples artifact verifies 18 existing positives and no new positives.
+It predates review-7 checkpoints `f054b1e`, `40e9745`, `4516620`, and `d17f7ec`,
+so it does not verify these fixes. No fresh six-row replay, new positive,
+selector broadening, or support promotion is claimed. The six rows retain their
+prior fail-closed observations, the unbounded aria2/cpio/gnu-tar routes are not
+declared impossible, and `child.general-ownership` remains open.

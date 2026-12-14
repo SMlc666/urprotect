@@ -813,7 +813,8 @@ The table below records the last six locked Release CLI replays before review
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
 `01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
-`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`. Those runs exited
+`06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
+`40e9745`, `4516620`, and `d17f7ec`. Those runs exited
 4 at `SemanticPlan`,
 published no candidate, and retained `CandidateNeedsValidation`. They are not
 fresh replays of those checkpoints: sanitized evidence removed the locked raw members,
@@ -904,6 +905,20 @@ Section-backed pointers require ABS64, a valid ordinary in-range
 `.dynsym`, and section-only relocations through their linked table. Plain
 64-bit LDR provenance uses its effective address (the pre-update base for
 post-index forms), while every W-register write clears address provenance.
+For a section-only ABS64 pointer read, the raw file word must already equal
+resolved `S+A`: the runtime loader does not apply section relocations. Dynamic
+RELATIVE values retain their separate loader-applied proof. Every BL/BLR in
+the shared Generic and Go route walk clears all caller saved-X30 stack slots
+and stack-base spill facts and sets sticky `StackBaseEscaped`, because no
+callee stack-write summary exists and a callee can write positive SP offsets
+or reuse caller memory below its entry SP after frame allocation. Stack-base
+reloads restore a spill only from an exact unindexed 64-bit LDR/LDUR or
+LDP/LDNP slot; indexed or unknown-address reads and non-GPR destinations keep
+the escape/unknown state, including when the stack spill is overwritten. The
+decoder classifies pair store/load writeback with the base aliasing either
+data lane as unclassified, so it cannot create trusted spill facts. These
+rules apply to scalar/pair and GPR/non-GPR effects; the separate lifecycle
+array and relocation-offset readers keep their own resolvers.
 GPR pair-load output facts are snapshotted from the pre-instruction state so
 writeback and an earlier output lane cannot change a later lane's slot lookup.
 SP stack-slot facts follow checked 64-bit ADD/SUB-immediate operations from a
@@ -975,6 +990,17 @@ negatives passed 7/7. The weak-GOT symbol/route regression filters also passed
 validation or a fresh six-row replay. No selector was broadened, no new
 positive is claimed, and
 `child.general-ownership` remains open.
+
+Review 7 closes caller-stack and spill-provenance gaps at the shared LR route
+transfer, requires raw section-only ABS64 pointer words to match resolved
+`S+A`, and rejects pair memory writeback when the base aliases a data lane.
+Checkpoint regressions were red before fixes and pass in the combined focused
+Release direct-invocation probe (28/28 methods); the Release test-project build
+completed with zero warnings and errors. Checkpoints are `f054b1e`
+(stack-base reload provenance), `40e9745` (BL/BLR caller-stack invalidation),
+`4516620` (section ABS64 raw-value match), and `d17f7ec` (pair writeback
+alias). No fresh six-row replay, new positive, selector broadening, or support
+promotion is claimed; `child.general-ownership` remains open.
 
 The Slice 8-era local replays all rejected before publication as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their reviewed
@@ -1098,17 +1124,16 @@ positive, selector broadening, or support promotion is claimed;
 `child.general-ownership` remains open.
 
 The latest hosted observation is run
-[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
-at code head `3fac3f3910a535e3350598d25b3452263bd80b55`; GitHub reports the CI
+[#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
+at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`; GitHub reports the CI
 run completed successfully. Its real-samples artifact verifies the 18 existing
-positives and records no new positives. It predates local review-6 checkpoints
-`e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`, so it
-does not verify those changes. Focused Release direct-invocation checks passed
-20/20 methods across pair-load provenance, Go X30 call clobbers, all three
-RELRO consumers, and relocation-source validation. Local VSTest reached test
-discovery, then stalled while starting execution and was canceled; no suite pass
-is claimed. No fresh six-row replay, new positive, selector broadening, or
-support promotion is claimed; `child.general-ownership` remains open.
+positives and records no new positives. It predates local review-7 checkpoints
+`f054b1e`, `40e9745`, `4516620`, and `d17f7ec`, so it does not verify those
+changes. The Release test-project build completed with zero warnings/errors,
+and the focused direct-invocation probe passed 28/28 methods. No full VSTest
+suite pass or fresh six-row replay is claimed. No new positive, selector
+broadening, or support promotion is claimed; `child.general-ownership` remains
+open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified
