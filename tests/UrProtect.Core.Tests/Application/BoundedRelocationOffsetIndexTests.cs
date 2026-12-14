@@ -191,6 +191,62 @@ public sealed class BoundedRelocationOffsetIndexTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void HostContextPointerRouteRejectsRelroInStaticPieWithoutRuntimeLoader()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var relro = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var executableLoad = Assert.Single(relro.ProgramHeaders, header =>
+            header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
+        var headers = relro.ProgramHeaders
+            .Where(header => header.Type != ElfConstants.PtInterp)
+            .ToArray();
+        Assert.NotEqual(relro.ProgramHeaders.Count, headers.Length);
+        var staticPie = new ElfFile(
+            relro.Bytes,
+            relro.Header with
+            {
+                Entry = executableLoad.VirtualAddress,
+                ProgramHeaderCount = checked((ushort)headers.Length),
+            },
+            headers,
+            relro.SectionHeaders,
+            LoadMap.Create(headers),
+            relro.Notes,
+            relro.DynamicMetadata,
+            relro.SymbolVersions,
+            relro.DynamicEntries,
+            relro.RelaRelocations,
+            relro.SectionRelocations,
+            relro.RelrWords,
+            relro.AndroidPackedRelocations,
+            relro.DynamicSymbols,
+            relro.FunctionSymbols,
+            relro.TlsMetadata);
+
+        Assert.Equal(ElfFileKind.StaticPieExecutable, staticPie.Kind);
+        Assert.True(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            relro,
+            slot,
+            sizeof(ulong)));
+        Assert.False(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            staticPie,
+            slot,
+            sizeof(ulong)));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            staticPie.RelaRelocations,
+            staticPie.SectionRelocations,
+            out var staticPieIndex));
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            staticPie,
+            staticPieIndex!,
+            slot,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void HostContextPointerRoutePreservesSignedSectionAbsolute64Addends()
     {
         const ulong slot = 0x2D0;

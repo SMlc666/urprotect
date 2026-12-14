@@ -1714,6 +1714,80 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void StaticPieWritableRelroLifecycleArrayIsNotTreatedAsLoaderSealed()
+    {
+        var (source, original, selected) = ReadDynamicFixture();
+        const ulong arraySlot = 0x1FFE8;
+        Assert.Contains(original.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && (header.Flags & ElfConstants.PfW) != 0
+            && Contains(header.VirtualAddress, header.FileSize, arraySlot, sizeof(ulong)));
+        AppendDynamicEntries(
+            source,
+            new DynamicEntry(ElfConstants.DtInitArray, arraySlot),
+            new DynamicEntry(ElfConstants.DtInitArraySz, sizeof(ulong)));
+        Assert.True(original.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(arraySlot),
+            sizeof(ulong),
+            out var slotOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            source.AsSpan(checked((int)slotOffset.Value)),
+            0);
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selectedInFile = Assert.Single(file.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        var executableLoad = Assert.Single(file.ProgramHeaders, header =>
+            header.Type == ElfConstants.PtLoad && (header.Flags & ElfConstants.PfX) != 0);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(arraySlot),
+            sizeof(ulong),
+            out var arrayFileOffset));
+        var relroHeader = new ProgramHeader(
+            ElfConstants.PtGnuRelro,
+            ElfConstants.PfR,
+            arrayFileOffset.Value,
+            arraySlot,
+            arraySlot,
+            sizeof(ulong),
+            sizeof(ulong),
+            sizeof(ulong));
+        var interpreter = new ProgramHeader(
+            ElfConstants.PtInterp,
+            ElfConstants.PfR,
+            0,
+            0,
+            0,
+            0,
+            0,
+            1);
+        var loaderHeaders = file.ProgramHeaders.Append(interpreter).Append(relroHeader).ToArray();
+        var dynamicImage = WithProgramHeadersAndEntry(file, loaderHeaders, file.Header.Entry);
+        Assert.NotEqual(ElfFileKind.StaticPieExecutable, dynamicImage.Kind);
+        Assert.True(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            dynamicImage,
+            arraySlot,
+            sizeof(ulong)));
+
+        var staticPieHeaders = loaderHeaders
+            .Where(header => header.Type != ElfConstants.PtInterp)
+            .ToArray();
+        Assert.NotEqual(loaderHeaders.Length, staticPieHeaders.Length);
+        var staticPie = WithProgramHeadersAndEntry(
+            file,
+            staticPieHeaders,
+            executableLoad.VirtualAddress);
+        Assert.Equal(ElfFileKind.StaticPieExecutable, staticPie.Kind);
+        Assert.False(HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+            staticPie,
+            arraySlot,
+            sizeof(ulong)));
+        Assert.Null(HostContextClosedEntryInventory.TryCreate(staticPie, selectedInFile, out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RawInitArrayEntryIntoSelectedExtentInvalidatesInventory()
     {
         var (source, file, selected) = ReadDynamicFixture();
@@ -1984,6 +2058,31 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         file.SymbolVersions,
         file.DynamicEntries,
         relocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        file.DynamicSymbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
+
+    private static ElfFile WithProgramHeadersAndEntry(
+        ElfFile file,
+        IReadOnlyList<ProgramHeader> headers,
+        ulong entry) => new(
+        file.Bytes,
+        file.Header with
+        {
+            Entry = entry,
+            ProgramHeaderCount = checked((ushort)headers.Count),
+        },
+        headers,
+        file.SectionHeaders,
+        LoadMap.Create(headers),
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        file.RelaRelocations,
         file.SectionRelocations,
         file.RelrWords,
         file.AndroidPackedRelocations,

@@ -5100,8 +5100,10 @@ internal static class HostContextClosedEntryInventory
             return true;
         }
 
-        var hasDynamicLoader = file.Header.Type == ElfConstants.TypeDyn
-            || file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) == 1;
+        var hasInterpreter = file.ProgramHeaders.Count(header => header.Type == ElfConstants.PtInterp) == 1;
+        var isRuntimeLoadedSharedObject = file.Header.Type == ElfConstants.TypeDyn
+            && file.Kind == ElfFileKind.SharedObject;
+        var hasDynamicLoader = hasInterpreter || isRuntimeLoadedSharedObject;
         if (!hasDynamicLoader)
         {
             return false;
