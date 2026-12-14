@@ -323,9 +323,14 @@ tests plus the relevant malformed-input path:
   its exact validated stub instructions are included in that inventory.
   X30 pointer-load provenance accepts only plain 64-bit LDRs through a unique
   file-backed loader-stable slot. Read-only slots are stable; writable slots
-  require exact RELRO. A dynamic RELATIVE writer requires symbol index zero, a
-  nonnegative addend, and exclusive write ownership; section-backed pointer
-  relocations are limited to ABS64 with checked signed S+A. Offset and
+  with exact RELRO coverage are stable only when a runtime linker applies
+  relocations and seals RELRO: exactly one `PT_INTERP`, or an `ET_DYN`
+  `SharedObject` loaded by another image's linker. Static PIE has no interpreter
+  and its writable RELRO is not stable. A dynamic RELATIVE writer requires
+  symbol index zero, a nonnegative addend, and exclusive write ownership;
+  section-backed pointer relocations are limited to ABS64 with checked signed
+  S+A and a valid ordinary in-range `st_shndx` or `SHN_ABS`. Reserved indices,
+  including `SHN_COMMON` and unresolved `SHN_XINDEX`, fail closed. Offset and
   pre-indexed LDRs use base plus offset, post-indexed LDR uses the pre-update
   base, and unsupported modes fail closed. Any W-register write invalidates
   address provenance. These X30 memory checks do not replace the distinct
@@ -346,25 +351,34 @@ tests plus the relevant malformed-input path:
   instructions, and 32 MiB of executable-data probe.
 - Relocation target classification is type-specific: only modeled absolute
   pointer kinds such as `ABS64`, `RELATIVE`, `GLOB_DAT`, and `JUMP_SLOT` resolve
-  as pointer values. Known PC-relative, instruction, and TLS kinds do not use
-  a generic `S + A` pointer formula; unknown or unsupported write kinds fail
-  closed.
+  as pointer values. Defined symbols must use `SHN_ABS` or a valid ordinary
+  in-range section index. Reserved indices, including `SHN_COMMON` and
+  unresolved `SHN_XINDEX`, fail closed; unresolved imports keep only the
+  narrow `GLOB_DAT`/`JUMP_SLOT` disposition. Known PC-relative, instruction,
+  and TLS kinds do not use a generic `S + A` pointer formula; unknown or
+  unsupported write kinds fail closed.
   RELR writes participate in protected-slot and executable-pointer checks.
 - The Go CFG proof evaluates MOVZ values in an unsigned wide representation
   before applying the bounded table-index limit, so valid high-half encodings
   cannot overflow into an accepted negative value or throw. `ABS64` relocation
   addend magnitude handles `long.MinValue` without negation overflow and
-  returns `Unsupported` when the target is unrepresentable. The proof uses
-  decoded operand and memory-effect classes for MOVZ shifts, SP arithmetic
-  and aliases, stack-derived escapes, flags, all destination registers, pair
-  and atomic write footprints, and Go/unknown-ABI
+  returns `Unsupported` when the target is unrepresentable. SP stack-slot
+  tracking follows checked 64-bit ADD/SUB-immediate operations from a tracked
+  stack-derived base, including its current displacement, and pure 64-bit MOV
+  aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
+  clear the tracked offset. The proof uses decoded operand and memory-effect
+  classes for MOVZ shifts, SP arithmetic and aliases, stack-derived escapes,
+  flags, all destination registers, pair and atomic write footprints, and
+  Go/unknown-ABI
   call clobbers. Saved X30 state is restored only from an exact full-width
   slot; uncertain footprints or decoder outputs invalidate affected facts.
 - The inventory includes `e_entry` for executable ELF kinds, defined function
   entries, and loader `DT_INIT`, `DT_FINI`, preinit/init/fini arrays as roots.
-  A shared object's `e_entry` is not a dynamic-loader entry route. Lifecycle arrays must
-  be bounded, file-backed, loader-stable (writable arrays require exact
-  `PT_GNU_RELRO` coverage), and their RELATIVE targets are resolved; a lifecycle
+  A shared object's `e_entry` is not a dynamic-loader entry route. Lifecycle
+  arrays must be bounded, file-backed, loader-stable (writable arrays require
+  exact `PT_GNU_RELRO` coverage plus a runtime-loader profile: one `PT_INTERP`
+  or an `ET_DYN` shared object loaded by another image's linker; static PIE is
+  excluded), and their RELATIVE targets are resolved; a lifecycle
   target into the selected extent rejects the proof. Until resolver return
   values are modeled, any image-local IRELATIVE relocation or defined GNU IFUNC
   invalidates the inventory. Data relocations and aligned raw words pointing
@@ -445,13 +459,13 @@ tests plus the relevant malformed-input path:
   existing positives and no new positives; the later green observation is
   recorded below.
   The subsequent green run
-  [#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
-  at `d87812704df1b728efae66cb22e0e48e6908017e` has all required CI jobs
-  green and an artifact verifying the 18 existing positives with no new
-  positives. It predates local checkpoints `e648618` and `51db36e`; those
-  review-4 fixes have focused local Release verification only. No fresh six-row
-  replay or support promotion is claimed, and `child.general-ownership` remains
-  open.
+  [#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
+  at `28ee228ed168eef018e7b85ca002dca77d4d369f` has all required CI jobs green;
+  its real-samples artifact verifies the 18 existing positives with no new
+  positives. It predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
+  `a10a27d`, and `bd80f01`; focused local Release direct-invocation checks pass
+  for those fixes. No fresh six-row replay or support promotion is claimed, and
+  `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

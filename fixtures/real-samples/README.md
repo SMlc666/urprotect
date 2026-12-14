@@ -726,10 +726,13 @@ round-2 inventory/publication code at `ee66049`; the independent checker
 remains unchanged, and ambiguous, malformed, unsafe, or unbound reports remain
 `Unknown`.
 
-The earlier review fixes require PT_GNU_RELRO coverage before a RELATIVE slot
-can be treated as immutable; discard address provenance after W-register arithmetic;
-invalidate X19–X29 across Go or unknown-ABI calls; and enforce ARM64 Go pclntab
-quantum 4 plus aligned text, entries, and ranges. Round 4 also invalidates
+Earlier review fixes established `PT_GNU_RELRO` coverage as a necessary
+condition before a RELATIVE slot can be treated as immutable. Review 5 also
+requires a runtime-loader profile, so static-PIE RELRO is not treated as
+relocated or sealed. The other review fixes discard address provenance after
+W-register arithmetic, invalidate X19–X29 across Go or unknown-ABI calls, and
+enforce ARM64 Go pclntab quantum 4 plus aligned text, entries, and ranges.
+Round 4 also invalidates
 saved X30 facts on overlapping stack stores and X19–X29 address facts across
 Go/unknown-ABI calls, with regressions for store widths/aliases, non-overlap,
 paired spills, and call clobbers. A GLOB_DAT import with a name matching a
@@ -805,17 +808,29 @@ memory, PLT/weak-hook entries and interiors, and guarded Go-transfer interiors.
 The only undecoded-`PF_X` exception is an authentic BL/BLR continuation at the
 exact start of a source-validated Go terminal-undefined suffix. X30 memory
 provenance reads only unique file-backed loader-stable slots: read-only slots
-or writable slots covered by exact RELRO. Dynamic RELATIVE slots require
-symbol index zero, a nonnegative addend, and exclusive writer ownership;
-section-backed pointers require ABS64 and checked signed `S+A`. Plain 64-bit
-LDR provenance uses the effective address (the pre-update base for post-index
-forms), while every W register write clears address provenance. Unknown exits
-and returns also fail closed.
+or writable exact-RELRO slots when a runtime linker will apply relocations and
+seal RELRO (exactly one `PT_INTERP`, or an `ET_DYN` `SharedObject` loaded by
+another image's linker). Static PIE has no interpreter to apply relocations or
+seal RELRO, so writable RELRO ranges are not stable. Dynamic RELATIVE slots
+require symbol index zero, a nonnegative addend, and exclusive writer
+ownership. Section-backed pointers require ABS64, a valid ordinary in-range
+`st_shndx` or `SHN_ABS`, and checked signed `S+A`; reserved indices such as
+`SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. Plain 64-bit LDR
+provenance uses the effective address (the pre-update base for post-index
+forms), while every W-register write clears address provenance. SP stack-slot
+facts follow checked 64-bit ADD/SUB-immediate operations from a tracked
+stack-derived base, including its current displacement, and pure 64-bit MOV
+aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
+clear the tracked offset. Unknown exits and returns also fail closed.
 
-The relocation classifier resolves only supported absolute pointer kinds;
-known PC-relative/instruction/TLS forms are not pointer targets, while unknown
-or unsupported write types fail closed. PLT/GOT protection accounts for RELA
-and RELR writers. HostContext X0 evidence is attached only through the exact
+The relocation classifier resolves only supported absolute pointer kinds and
+requires defined relocation symbols to use `SHN_ABS` or a valid ordinary
+in-range section index. Reserved indices, including `SHN_COMMON` and
+unresolved `SHN_XINDEX`, are unsupported; unresolved imports retain only the
+narrow `GLOB_DAT`/`JUMP_SLOT` disposition. Known PC-relative/instruction/TLS
+forms are not pointer targets, while unknown or unsupported write types fail
+closed. PLT/GOT protection accounts for RELA and RELR writers. HostContext X0
+evidence is attached only through the exact
 HostContext proof context and is rederived from the source at publication;
 generic function-owner evidence cannot fill a missing HostContext inventory.
 The recorded six row outcomes above are last pre-review-repair observations,
@@ -1041,13 +1056,15 @@ other validation jobs, including `real-sample-matrix`, succeeded. Run
 `49191836168` predates `44ab92d` and does not verify this fix.
 
 The latest fully green hosted observation is run
-[#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
-at head `d87812704df1b728efae66cb22e0e48e6908017e`; all required CI jobs were
-green, and its artifact verifies the 18 existing positives with no new
-positives. It predates local checkpoints `e648618` and `51db36e`, so it does
-not verify the review-4 fixes. No fresh six-row replay, new positive, selector
-broadening, or support promotion is claimed; `child.general-ownership` remains
-open.
+[#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
+at head `28ee228ed168eef018e7b85ca002dca77d4d369f`; all required CI jobs were
+green, and its real-samples artifact verifies the 18 existing positives with
+no new positives. It predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
+`a10a27d`, and `bd80f01`, so it does not verify those changes. Focused local
+Release direct-invocation checks passed for SP aliases, X30 pointer sources,
+static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
+positive, selector broadening, or support promotion is claimed;
+`child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

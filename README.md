@@ -889,14 +889,23 @@ reject X30 values into undecoded `PF_X` memory, PLT/weak-hook entries and
 interiors, and guarded Go-transfer interiors. The only undecoded-`PF_X`
 exception is an authentic BL/BLR continuation at the exact start of a
 source-validated Go terminal-undefined suffix. X30 memory provenance reads
-only unique file-backed loader-stable slots: read-only slots or writable slots
-covered by exact RELRO. Dynamic RELATIVE slots require symbol index zero, a
-nonnegative addend, and exclusive writer ownership; section-backed pointers
-require ABS64 and checked signed `S+A`. Plain 64-bit LDR provenance uses its
-effective address (the pre-update base for post-index forms), while every W
-register write clears address provenance. Unknown returns and exits also fail
-closed. Rehydration rederives the closed-entry inventory from the same source
-digest before Native Image publication. HostContext X0 callback evidence
+only unique file-backed loader-stable slots: read-only slots or writable
+exact-RELRO slots when a runtime linker will apply relocations and seal RELRO
+(exactly one `PT_INTERP`, or an `ET_DYN` `SharedObject` loaded by another
+image's linker). Static PIE has no interpreter to apply relocations or seal
+RELRO, so its writable RELRO ranges are not stable. Dynamic RELATIVE slots
+require symbol index zero, a nonnegative addend, and exclusive writer
+ownership. Section-backed pointers require ABS64, a valid ordinary in-range
+`st_shndx` or `SHN_ABS`, and checked signed `S+A`; reserved indices such as
+`SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. Plain 64-bit LDR
+provenance uses its effective address (the pre-update base for post-index
+forms), while every W-register write clears address provenance. SP stack-slot
+facts follow checked 64-bit ADD/SUB-immediate operations from a tracked
+stack-derived base, including its current displacement, and pure 64-bit MOV
+aliases. Unsupported SP writes, including masks and unmodeled arithmetic,
+clear the tracked offset. Unknown returns and exits also fail closed.
+Rehydration rederives the closed-entry inventory from the same source digest
+before Native Image publication. HostContext X0 callback evidence
 can only come from the exact HostContext proof context; a generic
 function-owner provider cannot
 substitute for missing HostContext closed-entry evidence.
@@ -1068,13 +1077,15 @@ other validation jobs, including `real-sample-matrix`, succeeded. Run
 `49191836168` predates `44ab92d` and does not verify this fix.
 
 The latest fully green hosted observation is run
-[#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
-at head `d87812704df1b728efae66cb22e0e48e6908017e`; all required CI jobs were
-green, and its artifact verifies the 18 existing positives with no new
-positives. It predates local checkpoints `e648618` and `51db36e`, so it does
-not verify the review-4 fixes. No fresh six-row replay, new positive, selector
-broadening, or support promotion is claimed; `child.general-ownership` remains
-open.
+[#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
+at head `28ee228ed168eef018e7b85ca002dca77d4d369f`; all required CI jobs were
+green, and its real-samples artifact verifies the 18 existing positives with
+no new positives. It predates local review-5 checkpoints `d90dd1c`, `5996ae3`,
+`a10a27d`, and `bd80f01`, so it does not verify those changes. Focused local
+Release direct-invocation checks passed for SP aliases, X30 pointer sources,
+static-PIE RELRO, and relocation symbol indices. No fresh six-row replay, new
+positive, selector broadening, or support promotion is claimed;
+`child.general-ownership` remains open.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified
