@@ -377,15 +377,49 @@ internal static class HostContextLinkRegisterRouteInventory
             return state;
         }
 
+        var writtenRegisters = GetWrittenRegisters(instruction);
+        var hasStackBaseInput = GetInputRegisters(instruction)
+            .Any(register => HasStackBaseProvenance(register, state));
+        var writtenAddressValues = new ulong?[writtenRegisters.Length];
+        var writtenStackBaseValues = new long?[writtenRegisters.Length];
+        var writtenStackBaseKnown = new bool[writtenRegisters.Length];
+        for (var outputIndex = 0; outputIndex < writtenRegisters.Length; outputIndex++)
+        {
+            var output = writtenRegisters[outputIndex];
+            if (output.Class != Aarch64RegisterClass.General
+                || output.Role == Aarch64RegisterRole.Zero
+                || IsStackPointerRegister(output))
+            {
+                continue;
+            }
+
+            if (output.Width == 64
+                && TryGetWrittenAddress(file, instruction, state, relocations, out var knownAddress))
+            {
+                writtenAddressValues[outputIndex] = knownAddress;
+            }
+
+            writtenStackBaseKnown[outputIndex] = TryGetWrittenStackBase(
+                instruction,
+                state,
+                output,
+                out var knownStackBase);
+            if (writtenStackBaseKnown[outputIndex])
+            {
+                writtenStackBaseValues[outputIndex] = knownStackBase;
+            }
+        }
+
+        // Pair loads and writeback can change the base register or SP in the
+        // stack-access transfer below. Preserve each output's provenance from
+        // the architectural pre-instruction state so one lane cannot affect
+        // the next lane's lookup and writeback cannot shift the loaded slot.
         var stackHandled = TryTransferLinkRegisterStackAccess(
             instruction,
             state,
             stackSlotWork,
             out var linkRegisterRestoredFromTrackedSlot,
             out var writebackBaseHandled);
-        var writtenRegisters = GetWrittenRegisters(instruction);
-        var hasStackBaseInput = GetInputRegisters(instruction)
-            .Any(register => HasStackBaseProvenance(register, state));
         if (hasStackBaseInput
             && (writtenRegisters.Any(register => register.Class != Aarch64RegisterClass.General)
                 || writtenRegisters.Length == 0
@@ -399,8 +433,9 @@ internal static class HostContextLinkRegisterRouteInventory
             state.StackBaseEscaped = true;
         }
 
-        foreach (var output in writtenRegisters)
+        for (var outputIndex = 0; outputIndex < writtenRegisters.Length; outputIndex++)
         {
+            var output = writtenRegisters[outputIndex];
             if (output.Class != Aarch64RegisterClass.General || output.Role == Aarch64RegisterRole.Zero)
             {
                 continue;
@@ -426,15 +461,9 @@ internal static class HostContextLinkRegisterRouteInventory
                 continue;
             }
 
-            var addressValue = output.Width != 64
-                ? null
-                : TryGetWrittenAddress(file, instruction, state, relocations, out var knownAddress)
-                ? knownAddress
-                : (ulong?)null;
-            var hasKnownStackBase = TryGetWrittenStackBase(instruction, state, output, out var knownStackBase);
-            var stackBase = hasKnownStackBase
-                ? knownStackBase
-                : (long?)null;
+            var addressValue = writtenAddressValues[outputIndex];
+            var hasKnownStackBase = writtenStackBaseKnown[outputIndex];
+            var stackBase = writtenStackBaseValues[outputIndex];
             state.RegisterAddresses[output.Index] = addressValue;
             state.RegisterStackBases[output.Index] = stackBase;
             state.RegisterStackBaseUnknown[output.Index] = hasStackBaseInput && !hasKnownStackBase;

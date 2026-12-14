@@ -203,6 +203,78 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         Assert.Null(failure);
     }
 
+    [Theory]
+    [InlineData("pre-index-writeback")]
+    [InlineData("pair-output-alias")]
+    [Trait("Category", "Protect")]
+    public void PairLoadStackBaseFactsUseThePreInstructionState(string variant)
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var instructionCount = checked((int)(selected.Size / sizeof(uint)));
+        Assert.True(instructionCount >= 15);
+        var words = Enumerable.Repeat(0xD503201Fu, instructionCount).ToArray();
+        var adrIndex = variant == "pre-index-writeback" ? 7 : 9;
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(selected.Value + (ulong)(adrIndex * sizeof(uint))),
+            checked(selected.Value + sizeof(uint)),
+            DestinationRegister: 1));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+
+        if (variant == "pre-index-writeback")
+        {
+            words[0] = 0xD100C3FFu; // SUB SP, SP, #48.
+            words[1] = 0xF90007FEu; // STR X30, [SP, #8] saves the safe return at -40.
+            words[2] = 0x910023F3u; // ADD X19, SP, #8 -> -40.
+            words[3] = 0xF90013F3u; // STR X19, [SP, #32] -> StackBaseSpills[-16] = -40.
+            words[4] = 0x910063E0u; // ADD X0, SP, #24 -> -24.
+            words[5] = 0x8B1F0000u; // ADD X0, X0, XZR hides its stack-base provenance.
+            words[6] = 0xF9000BE0u; // STR X0, [SP, #16] puts -24 at -32.
+            words[7] = adr.Encoding; // ADR X1, selected+4.
+            words[8] = 0xF9000FE1u; // STR X1, [SP, #24] puts selected+4 at -24.
+            words[9] = 0xA9C153F3u; // LDP X19, X20, [SP, #16]!
+            words[10] = 0xF940027Eu; // LDR X30, [X19] loads selected+4 at runtime.
+            words[11] = 0x910083FFu; // ADD SP, SP, #32.
+            words[12] = 0xD65F03C0u; // RET.
+        }
+        else
+        {
+            words[0] = 0xD10183FFu; // SUB SP, SP, #96.
+            words[1] = 0xF9000BFEu; // STR X30, [SP, #16] saves the safe return at -80.
+            words[2] = 0x910043F3u; // ADD X19, SP, #16 -> -80.
+            words[3] = 0xF9000FF3u; // STR X19, [SP, #24] -> StackBaseSpills[-72] = -80.
+            words[4] = 0xF9001BF3u; // STR X19, [SP, #48] -> StackBaseSpills[-48] = -80.
+            words[5] = 0x9100C3F3u; // ADD X19, SP, #48 -> pair base -48.
+            words[6] = 0x910023E0u; // ADD X0, SP, #8 -> -88.
+            words[7] = 0x8B1F0000u; // ADD X0, X0, XZR hides its stack-base provenance.
+            words[8] = 0xF9001FE0u; // STR X0, [SP, #56] puts -88 at -40.
+            words[9] = adr.Encoding; // ADR X1, selected+4.
+            words[10] = 0xF90007E1u; // STR X1, [SP, #8] puts selected+4 at -88.
+            words[11] = 0xA9405273u; // LDP X19, X20, [X19].
+            words[12] = 0xF940029Eu; // LDR X30, [X20] loads selected+4 at runtime.
+            words[13] = 0x910183FFu; // ADD SP, SP, #96.
+            words[14] = 0xD65F03C0u; // RET.
+        }
+
+        var decoder = new AsmStoneAdapter();
+        var pairIndex = variant == "pre-index-writeback" ? 9 : 11;
+        var decodedPair = decoder.Decode(
+            words[pairIndex],
+            checked(selected.Value + (ulong)(pairIndex * sizeof(uint))));
+        Assert.True(decodedPair.IsSuccess, decodedPair.Diagnostic);
+        Assert.Equal("LDP", decodedPair.Instruction!.Mnemonic, ignoreCase: true);
+        Assert.Equal(Aarch64MemoryEffect.Read, decodedPair.Instruction.MemoryEffect);
+
+        for (var index = 0; index < words.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     /*
      * Generated-table GPR pair forms handled by Aarch64Decoder's pair-memory
      * classifier: STP/ LDP W and X offset, pre-index, and post-index forms
