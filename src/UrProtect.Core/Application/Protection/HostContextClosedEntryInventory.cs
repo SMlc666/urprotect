@@ -1132,7 +1132,9 @@ internal static class HostContextClosedEntryInventory
                     .ToArray(),
                 validatedIndirectBranchTargets: boundedGoBranchTargets,
                 recognizedTerminalRanges: goTextTerminalUndefinedRanges,
-                entryRootForbiddenRanges: goPltRoutes.EntryRootForbiddenRanges))
+                entryRootForbiddenRanges: goPltRoutes.EntryRootForbiddenRanges,
+                linkRegisterGuardedTransferRanges: goTextGuardedTransferRanges,
+                linkRegisterIntraFunctionOwnerRanges: goTextIntraFunctionGuardedRanges))
         {
             failureReason = $"go-image-link-register-route-closure:{linkRouteFailure}";
             return true;

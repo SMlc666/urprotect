@@ -1401,6 +1401,98 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryDoesNotMergeUndecodedExecutableAddressIntoSafeExit()
+    {
+        var original = CreateGenericFunctionOwnerElfWithWeakGotHook().File;
+        var gapFile = WithExecutableLoadGap(original, out var gapAddress);
+        var source = gapFile.Bytes.ToArray();
+        WriteUInt32(source, 0x200, 0xB4000040); // CBZ X0, join at 0x1208.
+        WriteUInt32(source, 0x204, EncodeAdr(30, 0x1204, gapAddress)); // One path gives X30 an undecoded PF_X address.
+        WriteUInt32(source, 0x208, 0xD65F03C0); // The paths merge at the selected RET.
+        var root = new ElfFunctionSymbol("root", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1200, 8);
+        var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, 0x1208, 4);
+        var file = BuildGoElf(
+            source,
+            gapFile,
+            gapFile.ProgramHeaders.ToArray(),
+            gapFile.SectionHeaders.ToArray(),
+            Array.Empty<DynamicEntry>(),
+            Array.Empty<RelaRelocation>(),
+            Array.Empty<DynamicSymbol>(),
+            new[] { root, selected },
+            gapFile.DynamicMetadata);
+        var decoder = new AsmStoneAdapter();
+        var instructionRows = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        foreach (var (address, word) in new[]
+        {
+            (0x1200UL, 0xB4000040u),
+            (0x1204UL, EncodeAdr(30, 0x1204, gapAddress)),
+            (0x1208UL, 0xD65F03C0u),
+        })
+        {
+            var decoded = decoder.Decode(word, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructionRows.Add((address, decoded.Instruction!));
+        }
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            file.SectionHeaders.Select(static _ => string.Empty).ToArray(),
+            selected,
+            instructionRows,
+            relocationIndex!,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryRejectsReturnIntoWeakGotMidSequence()
+    {
+        var original = CreateGenericFunctionOwnerElfWithWeakGotHook().File;
+        var source = original.Bytes.ToArray();
+        WriteUInt32(source, 0x200, EncodeAdr(30, 0x1200, 0x1220)); // X30 points at the hook's BR X16.
+        WriteUInt32(source, 0x204, 0xD65F03C0); // RET into the unguarded middle of the hook.
+        var file = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            original.FunctionSymbols.ToArray(),
+            original.DynamicMetadata);
+        var decoder = new AsmStoneAdapter();
+        var instructionRows = new List<(ulong Address, Aarch64Instruction Instruction)>();
+        for (var address = 0x1200UL; address <= 0x1224; address += sizeof(uint))
+        {
+            Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), sizeof(uint), out var offset));
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(source.AsSpan(checked((int)offset.Value), sizeof(uint)));
+            var decoded = decoder.Decode(word, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructionRows.Add((address, decoded.Instruction!));
+        }
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.False(HostContextLinkRegisterRouteInventory.IsClosed(
+            file,
+            file.SectionHeaders.Select(static _ => string.Empty).ToArray(),
+            file.FunctionSymbols.Single(symbol => symbol.Name == "selected"),
+            instructionRows,
+            relocationIndex!,
+            out _,
+            noInteriorEntryRanges: new[] { (Start: 0x1210UL, End: 0x1224UL) }));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void GoFunctionOwnerClosedEntryInventoryAcceptsExactGuardedReadOnlyX27Table()
     {
         var (file, selected) = CreateGoX27DispatchTableElf();
@@ -1705,6 +1797,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("flag-preserving-cmp-guard", "unguarded-x27")]
     [InlineData("flag-preserving-cmp-guard", "32bit-cmp-with-64bit-load")]
     [InlineData("flag-preserving-cmp-guard", "clobbered-index-between-bhi-and-adrp")]
+    [InlineData("flag-preserving-cmp-guard", "x30-guard-midsequence")]
     [InlineData("flag-preserving-cmp-guard", "writable-table")]
     [InlineData("flag-preserving-cmp-guard", "relocated-table")]
     [InlineData("flag-preserving-cmp-guard", "interior-target")]
@@ -3704,6 +3797,11 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         var selectedAddr = 0x1200UL + (ulong)(selectedIdx * sizeof(uint));
         var other0Addr = 0x1200UL + (ulong)(other0Idx * sizeof(uint));
         var other1Addr = 0x1200UL + (ulong)(other1Idx * sizeof(uint));
+        if (mutation == "x30-guard-midsequence")
+        {
+            instructions[other1Idx] = EncodeAdr(30, other1Addr, 0x1200 + (5 * sizeof(uint)));
+        }
+
         if (variant == "call-clobbered-x19")
         {
             instructions[1] = 0x94000000u | checked((uint)(selectedIdx - 1));

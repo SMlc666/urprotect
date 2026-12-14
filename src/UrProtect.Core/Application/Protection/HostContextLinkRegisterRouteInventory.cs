@@ -29,7 +29,9 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<(ulong Start, ulong End)>? noInteriorEntryRanges = null,
         IReadOnlyList<(ulong SourceAddress, ulong TargetAddress)>? validatedIndirectBranchTargets = null,
         IReadOnlyList<(ulong Start, ulong End)>? recognizedTerminalRanges = null,
-        IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges = null)
+        IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges = null,
+        IReadOnlyList<(ulong Start, ulong End)>? linkRegisterGuardedTransferRanges = null,
+        IReadOnlyList<(ulong Start, ulong End)>? linkRegisterIntraFunctionOwnerRanges = null)
     {
         failureReason = null;
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
@@ -41,6 +43,15 @@ internal static class HostContextLinkRegisterRouteInventory
         var indexByAddress = instructions
             .Select((row, index) => (row.Address, index))
             .ToDictionary(row => row.Address, row => row.index);
+        var linkValueSafety = new LinkValueSafetyContext(
+            file,
+            selectedFunction,
+            indexByAddress,
+            AddressRangeIndex.Create(noInteriorEntryRanges),
+            AddressRangeIndex.Create((entryRootForbiddenRanges ?? Array.Empty<(ulong Start, ulong End)>())
+                .Concat(linkRegisterGuardedTransferRanges ?? Array.Empty<(ulong Start, ulong End)>())
+                .ToArray()),
+            AddressRangeIndex.Create(linkRegisterIntraFunctionOwnerRanges));
         var knownIndirectTargets = (validatedIndirectBranchTargets ?? Array.Empty<(ulong SourceAddress, ulong TargetAddress)>())
             .GroupBy(edge => edge.SourceAddress)
             .ToDictionary(group => group.Key, group => group.Select(edge => edge.TargetAddress).Distinct().ToArray());
@@ -255,7 +266,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
             if (externalExits[index]
-                && IsUnsafeExit(after.LinkRegister, selectedFunction, file, indexByAddress))
+                && IsUnsafeExit(after.LinkRegister, linkValueSafety))
             {
                 failureReason = "unsafe-external-exit";
                 return false;
@@ -264,10 +275,8 @@ internal static class HostContextLinkRegisterRouteInventory
             if (instruction.ControlFlow == Aarch64ControlFlowKind.Return
                 && IsUnsafeReturn(
                     after.LinkRegister,
-                    selectedFunction,
                     instructions[index].Address,
-                    file,
-                    indexByAddress))
+                    linkValueSafety))
             {
                 failureReason = "unsafe-return";
                 return false;
@@ -313,7 +322,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
 
-            if (incoming[targetIndex]!.MergeFrom(outgoing, selectedFunction, stackSlotWork))
+            if (incoming[targetIndex]!.MergeFrom(outgoing, linkValueSafety, stackSlotWork))
             {
                 pending.Enqueue(targetIndex);
                 return false;
@@ -340,7 +349,8 @@ internal static class HostContextLinkRegisterRouteInventory
                 : ulong.MaxValue;
             state.SetLinkRegister(
                 continuation,
-                IsInside(selectedFunction, continuation));
+                IsInside(selectedFunction, continuation),
+                isCallContinuation: true);
             // BL/BLR replaces X30 with the continuation. The new link value
             // is not the prior value's stack-derived address, so do not carry
             // that independent provenance fact across the architectural write.
@@ -432,7 +442,8 @@ internal static class HostContextLinkRegisterRouteInventory
                 {
                     state.SetLinkRegister(
                         targetAddress,
-                        selectedCallContinuation: false);
+                        selectedCallContinuation: false,
+                        isCallContinuation: false);
                 }
                 else
                 {
@@ -1709,10 +1720,8 @@ internal static class HostContextLinkRegisterRouteInventory
 
     private static bool IsUnsafeReturn(
         LinkValue value,
-        ElfFunctionSymbol selectedFunction,
         ulong returnInstructionAddress,
-        ElfFile file,
-        Dictionary<ulong, int> decodedInstructionByAddress)
+        LinkValueSafetyContext safety)
     {
         if (value.Kind == LinkValueKind.Unknown)
         {
@@ -1720,35 +1729,29 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         if (value.MayBeSelectedCallContinuation
-            && IsInside(selectedFunction, returnInstructionAddress))
+            && IsInside(safety.SelectedFunction, returnInstructionAddress))
         {
             return true;
         }
 
-        if (value.Kind == LinkValueKind.Address
-            && IsUndecodedExecutableAddress(file, value.Address, decodedInstructionByAddress))
+        if (safety.IsUnsafeDestination(value))
         {
-            // PF_X memory, including non-code sections and load tails, is an
-            // executable destination. A return into bytes absent from the
-            // decoded inventory is not a safe external return.
             return true;
         }
 
         return value.Kind == LinkValueKind.Address
-            && IsInside(selectedFunction, value.Address)
+            && IsInside(safety.SelectedFunction, value.Address)
             && !value.SelectedCallContinuation;
     }
 
     private static bool IsUnsafeExit(
         LinkValue value,
-        ElfFunctionSymbol selectedFunction,
-        ElfFile file,
-        Dictionary<ulong, int> decodedInstructionByAddress) =>
+        LinkValueSafetyContext safety) =>
         value.Kind == LinkValueKind.Unknown
         || value.MayBeSelectedCallContinuation
+        || safety.IsUnsafeDestination(value)
         || value.Kind == LinkValueKind.Address
-            && (IsInside(selectedFunction, value.Address)
-                || IsUndecodedExecutableAddress(file, value.Address, decodedInstructionByAddress));
+            && IsInside(safety.SelectedFunction, value.Address);
 
     private static bool IsUndecodedExecutableAddress(
         ElfFile file,
@@ -1784,16 +1787,20 @@ internal static class HostContextLinkRegisterRouteInventory
         LinkValueKind Kind,
         ulong Address,
         bool SelectedCallContinuation,
-        bool MayBeSelectedCallContinuation)
+        bool MayBeSelectedCallContinuation,
+        bool IsCallContinuation)
     {
-        public static LinkValue SafeExit => new(LinkValueKind.SafeExit, 0, false, false);
+        public static LinkValue SafeExit => new(LinkValueKind.SafeExit, 0, false, false, false);
 
-        public static LinkValue Unknown => new(LinkValueKind.Unknown, 0, false, false);
+        public static LinkValue Unknown => new(LinkValueKind.Unknown, 0, false, false, false);
 
-        public static LinkValue FromAddress(ulong address, bool selectedCallContinuation) =>
-            new(LinkValueKind.Address, address, selectedCallContinuation, selectedCallContinuation);
+        public static LinkValue FromAddress(
+            ulong address,
+            bool selectedCallContinuation,
+            bool isCallContinuation) =>
+            new(LinkValueKind.Address, address, selectedCallContinuation, selectedCallContinuation, isCallContinuation);
 
-        public static LinkValue Merge(LinkValue left, LinkValue right, ElfFunctionSymbol selectedFunction)
+        public static LinkValue Merge(LinkValue left, LinkValue right, LinkValueSafetyContext safety)
         {
             if (left == right)
             {
@@ -1805,7 +1812,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 return Unknown;
             }
 
-            if (IsSafeTerminal(left, selectedFunction) && IsSafeTerminal(right, selectedFunction))
+            if (IsSafeTerminal(left, safety) && IsSafeTerminal(right, safety))
             {
                 return new LinkValue(
                     LinkValueKind.SafeExit,
@@ -1814,16 +1821,106 @@ internal static class HostContextLinkRegisterRouteInventory
                     left.MayBeSelectedCallContinuation
                         || right.MayBeSelectedCallContinuation
                         || left.SelectedCallContinuation
-                        || right.SelectedCallContinuation);
+                        || right.SelectedCallContinuation,
+                    false);
             }
 
             return Unknown;
         }
 
-        private static bool IsSafeTerminal(LinkValue value, ElfFunctionSymbol selectedFunction) =>
+        private static bool IsSafeTerminal(LinkValue value, LinkValueSafetyContext safety) =>
             value.Kind == LinkValueKind.SafeExit
             || value.Kind == LinkValueKind.Address
-                && (!IsInside(selectedFunction, value.Address) || value.SelectedCallContinuation);
+                && !safety.IsUnsafeDestination(value)
+                && (!IsInside(safety.SelectedFunction, value.Address) || value.SelectedCallContinuation);
+    }
+
+    private readonly record struct LinkValueSafetyContext(
+        ElfFile File,
+        ElfFunctionSymbol SelectedFunction,
+        Dictionary<ulong, int> DecodedInstructionByAddress,
+        AddressRangeIndex NoInteriorEntryRanges,
+        AddressRangeIndex WholeProtectedRanges,
+        AddressRangeIndex IntraFunctionOwnerRanges)
+    {
+        public bool IsUnsafeDestination(LinkValue value)
+        {
+            if (value.Kind != LinkValueKind.Address)
+            {
+                return false;
+            }
+
+            var address = value.Address;
+            return IsUndecodedExecutableAddress(File, address, DecodedInstructionByAddress)
+                || WholeProtectedRanges.Contains(address, includeRangeStart: true)
+                || NoInteriorEntryRanges.Contains(address, includeRangeStart: false)
+                || IntraFunctionOwnerRanges.Contains(address, includeRangeStart: true)
+                    && !value.IsCallContinuation;
+        }
+    }
+
+    private sealed class AddressRangeIndex
+    {
+        private static readonly AddressRangeIndex Empty = new([], []);
+        private readonly (ulong Start, ulong End)[] ranges;
+        private readonly ulong[] prefixMaxEnds;
+
+        private AddressRangeIndex((ulong Start, ulong End)[] ranges, ulong[] prefixMaxEnds)
+        {
+            this.ranges = ranges;
+            this.prefixMaxEnds = prefixMaxEnds;
+        }
+
+        public static AddressRangeIndex Create(IReadOnlyList<(ulong Start, ulong End)>? source)
+        {
+            if (source is null || source.Count == 0)
+            {
+                return Empty;
+            }
+
+            var ranges = source
+                .Where(range => range.Start < range.End)
+                .OrderBy(range => range.Start)
+                .ThenBy(range => range.End)
+                .ToArray();
+            if (ranges.Length == 0)
+            {
+                return Empty;
+            }
+
+            var prefixMaxEnds = new ulong[ranges.Length];
+            var maxEnd = 0UL;
+            for (var index = 0; index < ranges.Length; index++)
+            {
+                maxEnd = Math.Max(maxEnd, ranges[index].End);
+                prefixMaxEnds[index] = maxEnd;
+            }
+
+            return new AddressRangeIndex(ranges, prefixMaxEnds);
+        }
+
+        public bool Contains(ulong address, bool includeRangeStart)
+        {
+            var low = 0;
+            var high = ranges.Length;
+            while (low < high)
+            {
+                var middle = low + ((high - low) / 2);
+                var startsBeforeAddress = includeRangeStart
+                    ? ranges[middle].Start <= address
+                    : ranges[middle].Start < address;
+                if (startsBeforeAddress)
+                {
+                    low = middle + 1;
+                }
+                else
+                {
+                    high = middle;
+                }
+            }
+
+            return low > 0 && prefixMaxEnds[low - 1] > address;
+        }
     }
 
     private readonly record struct SavedLinkValue(LinkValue LinkRegister, ulong? Address);
@@ -1903,9 +2000,12 @@ internal static class HostContextLinkRegisterRouteInventory
             new Dictionary<long, SavedLinkValue>(),
             new Dictionary<long, long>());
 
-        public void SetLinkRegister(ulong address, bool selectedCallContinuation)
+        public void SetLinkRegister(
+            ulong address,
+            bool selectedCallContinuation,
+            bool isCallContinuation)
         {
-            LinkRegister = LinkValue.FromAddress(address, selectedCallContinuation);
+            LinkRegister = LinkValue.FromAddress(address, selectedCallContinuation, isCallContinuation);
             RegisterAddresses[30] = address;
         }
 
@@ -1933,7 +2033,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
         public bool MergeFrom(
             RouteState other,
-            ElfFunctionSymbol selectedFunction,
+            LinkValueSafetyContext safety,
             StackSlotWorkBudget stackSlotWork)
         {
             if (!stackSlotWork.TryCharge(checked((long)StackSlots.Count
@@ -1951,7 +2051,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 changed = true;
             }
 
-            var mergedLink = LinkValue.Merge(LinkRegister, other.LinkRegister, selectedFunction);
+            var mergedLink = LinkValue.Merge(LinkRegister, other.LinkRegister, safety);
             if (mergedLink != LinkRegister)
             {
                 LinkRegister = mergedLink;
@@ -2027,7 +2127,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
                 var current = StackSlots[slot];
                 var merged = new SavedLinkValue(
-                    LinkValue.Merge(current.LinkRegister, otherValue.LinkRegister, selectedFunction),
+                    LinkValue.Merge(current.LinkRegister, otherValue.LinkRegister, safety),
                     current.Address == otherValue.Address ? current.Address : null);
                 if (merged != current)
                 {
