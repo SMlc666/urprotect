@@ -1816,6 +1816,9 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("flag-preserving-cmp-guard", "clobbered-index-between-bhi-and-adrp")]
     [InlineData("flag-preserving-cmp-guard", "movz-lsl48-overflow")]
     [InlineData("flag-preserving-cmp-guard", "x30-guard-midsequence")]
+    [InlineData("flag-preserving-cmp-guard", "plt-stub-target")]
+    [InlineData("flag-preserving-cmp-guard", "fde-guard-ingress")]
+    [InlineData("flag-preserving-cmp-guard", "dynsym-guard-ingress")]
     [InlineData("flag-preserving-cmp-guard", "writable-table")]
     [InlineData("flag-preserving-cmp-guard", "relocated-table")]
     [InlineData("flag-preserving-cmp-guard", "interior-target")]
@@ -1842,6 +1845,25 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             checked(selected.Value + selected.Size),
             out var evidence));
         Assert.Null(evidence);
+        if (mutation is "plt-stub-target" or "fde-guard-ingress" or "dynsym-guard-ingress")
+        {
+            Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider)
+                .TryGetClosedEntryFailure(
+                    file,
+                    selected,
+                    selected.Value,
+                    checked(selected.Value + selected.Size),
+                    out var failure));
+            if (mutation == "plt-stub-target")
+            {
+                Assert.Contains("go-unbounded-computed-transfer", failure!.Disposition, StringComparison.Ordinal);
+            }
+            else
+            {
+                Assert.Equal("go-protected-range-ingress", failure!.Disposition);
+            }
+        }
+
         if (variant == "cfg-table-with-sibling-constant-route")
         {
             Assert.True(((IAarch64IndirectCallFunctionOwnerEvidenceProvider)provider)
@@ -3852,6 +3874,13 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         }
 
         var textSize = checked((uint)(instructions.Count * sizeof(uint)));
+        if (mutation == "plt-stub-target")
+        {
+            var pltStubStart = checked(AlignPage(0x1200UL + textSize) + 32);
+            instructions[other0Idx] = 0x94000000u
+                | checked((uint)((pltStubStart - other0Addr) / sizeof(uint)));
+        }
+
         var offsets = new[] { 0u, (uint)(selectedIdx * 4), (uint)(other0Idx * 4), (uint)(other1Idx * 4) };
         var pcln = CreateGoPclntabBytes(names, offsets, textSize);
         var source = new byte[Math.Max(tableOffset + (tableCount * 8), secondTableOffset + (tableCount * 8)) + 16];
@@ -3866,6 +3895,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         {
             var entryTarget = mutation == "interior-target" && i == 1
                 ? selectedAddr + 4
+                : mutation == "plt-stub-target" && i == 0
+                    ? AlignPage(checked(0x1200UL + textSize)) + 32
                 : useSiblingConstantRoute && i == 0
                     ? 0x1200UL + (12 * 4)
                     : useChained && i == 0
@@ -3920,7 +3951,230 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             ? new[] { new RelaRelocation(tableAddress, ElfConstants.RArm64Abs64, 0, tableOffset, IsPlt: false) }
             : Array.Empty<RelaRelocation>();
         var selected = new ElfFunctionSymbol("selected", ElfSymbolTableKind.Static, 1, 0, 0, 3, selectedAddr, 8);
-        return (BuildGoElf(source, original, programHeaders, sections, Array.Empty<DynamicEntry>(), relocations, Array.Empty<DynamicSymbol>(), new[] { selected }), selected);
+        var file = BuildGoElf(
+            source,
+            original,
+            programHeaders,
+            sections,
+            Array.Empty<DynamicEntry>(),
+            relocations,
+            Array.Empty<DynamicSymbol>(),
+            new[] { selected });
+        if (mutation == "plt-stub-target")
+        {
+            file = AddCanonicalGoPlt(file);
+        }
+        else if (mutation == "fde-guard-ingress")
+        {
+            file = AddEhFrameFde(file, 0x1214, sizeof(uint));
+        }
+        else if (mutation == "dynsym-guard-ingress")
+        {
+            file = BuildGoElf(
+                file.Bytes.ToArray(),
+                file,
+                file.ProgramHeaders.ToArray(),
+                file.SectionHeaders.ToArray(),
+                file.DynamicEntries.ToArray(),
+                file.RelaRelocations.ToArray(),
+                file.DynamicSymbols.Append(new DynamicSymbol(
+                    Name: 0,
+                    Info: 0x10,
+                    Other: 0,
+                    SectionIndex: 3,
+                    Value: 0x1214,
+                    Size: 0)).ToArray(),
+                file.FunctionSymbols.ToArray(),
+                file.DynamicMetadata);
+        }
+
+        return (file, selected);
+    }
+
+    private static ElfFile AddCanonicalGoPlt(ElfFile original)
+    {
+        const ulong pltSize = 32 + 16;
+        var text = original.SectionHeaders[3];
+        var pltAddress = AlignPage(checked(text.Address + text.Size));
+        var pltOffset = AlignPage(checked((ulong)original.Bytes.Length));
+        var pltGotAddress = checked(pltAddress + 0x1000);
+        var pltGotOffset = checked(pltOffset + 0x1000);
+        var jmpRelAddress = checked(pltGotAddress + 0x100);
+        var jmpRelOffset = checked(pltGotOffset + 0x100);
+        var source = new byte[checked((int)(jmpRelOffset + ElfConstants.RelaEntrySize64))];
+        original.Bytes.Span.CopyTo(source);
+
+        var pltFileOffset = checked((int)pltOffset);
+        WriteUInt32(source, pltFileOffset, 0xa9bf7bf0);
+        WriteUInt32(source, pltFileOffset + 4, EncodeAdrpX16(1));
+        WriteUInt32(source, pltFileOffset + 8, 0xf9400a11);
+        WriteUInt32(source, pltFileOffset + 12, 0x91004210);
+        WriteUInt32(source, pltFileOffset + 16, 0xd61f0220);
+        WriteUInt32(source, pltFileOffset + 20, 0xd503201f);
+        WriteUInt32(source, pltFileOffset + 24, 0xd503201f);
+        WriteUInt32(source, pltFileOffset + 28, 0xd503201f);
+        WriteUInt32(source, pltFileOffset + 32, EncodeAdrpX16(1));
+        WriteUInt32(source, pltFileOffset + 36, 0xf9400e11);
+        WriteUInt32(source, pltFileOffset + 40, 0x91006210);
+        WriteUInt32(source, pltFileOffset + 44, 0xd61f0220);
+        var relaOffset = checked((int)jmpRelOffset);
+        WriteUInt64(source, relaOffset, checked(pltGotAddress + (3 * sizeof(ulong))));
+        WriteUInt64(source, relaOffset + sizeof(ulong), (1UL << 32) | ElfConstants.RArm64JumpSlot);
+
+        var stringTable = original.SectionHeaders[original.Header.SectionNameIndex];
+        var pltNameOffset = checked((uint)stringTable.Size);
+        var pltName = Encoding.ASCII.GetBytes(".plt\0");
+        pltName.CopyTo(source.AsSpan(checked((int)(stringTable.Offset + stringTable.Size))));
+        var sections = original.SectionHeaders
+            .Select((section, index) => index == original.Header.SectionNameIndex
+                ? section with { Size = checked(section.Size + (ulong)pltName.Length) }
+                : section)
+            .Append(new SectionHeader(
+                pltNameOffset,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc | ElfConstants.ShfExecInstr,
+                pltAddress,
+                pltOffset,
+                pltSize,
+                0,
+                0,
+                16,
+                0))
+            .ToArray();
+        var headers = original.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfX,
+                pltOffset,
+                pltAddress,
+                pltAddress,
+                pltSize,
+                pltSize,
+                0x1000))
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR | ElfConstants.PfW,
+                pltGotOffset,
+                pltGotAddress,
+                pltGotAddress,
+                0x100 + ElfConstants.RelaEntrySize64,
+                0x100 + ElfConstants.RelaEntrySize64,
+                0x1000))
+            .Append(new ProgramHeader(
+                ElfConstants.PtDynamic,
+                ElfConstants.PfR | ElfConstants.PfW,
+                checked(pltGotOffset + 0x40),
+                checked(pltGotAddress + 0x40),
+                checked(pltGotAddress + 0x40),
+                5 * 16,
+                5 * 16,
+                8))
+            .ToArray();
+        var dynamicEntries = new[]
+        {
+            new DynamicEntry(ElfConstants.DtPltGot, pltGotAddress),
+            new DynamicEntry(ElfConstants.DtJmpRel, jmpRelAddress),
+            new DynamicEntry(ElfConstants.DtPltRelSz, ElfConstants.RelaEntrySize64),
+            new DynamicEntry(ElfConstants.DtPltRel, ElfConstants.DtRela),
+            new DynamicEntry(ElfConstants.DtNull, 0),
+        };
+        var relocations = new[]
+        {
+            new RelaRelocation(
+                checked(pltGotAddress + (3 * sizeof(ulong))),
+                (1UL << 32) | ElfConstants.RArm64JumpSlot,
+                0,
+                jmpRelAddress,
+                IsPlt: true),
+        };
+        var symbols = new[]
+        {
+            default(DynamicSymbol),
+            new DynamicSymbol(Name: 1, Info: 0x12, Other: 0, SectionIndex: 0, Value: 0, Size: 0),
+        };
+        return BuildGoElf(
+            source,
+            original,
+            headers,
+            sections,
+            dynamicEntries,
+            relocations,
+            symbols,
+            original.FunctionSymbols.ToArray(),
+            original.DynamicMetadata with { StringTable = Encoding.ASCII.GetBytes("\0plt_hook\0") });
+    }
+
+    private static ElfFile AddEhFrameFde(ElfFile original, ulong functionStart, ulong functionSize)
+    {
+        const int ehFrameOffset = 0x400;
+        const ulong ehFrameAddress = 0x2400;
+        var frame = new byte[]
+        {
+            0x10, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x01,
+            (byte)'z', (byte)'R', 0x00,
+            0x01,
+            0x78,
+            0x1E,
+            0x01, 0x1B,
+            0x0C, 0x1F, 0x00,
+            0x10, 0x00, 0x00, 0x00,
+            0x18, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00,
+        };
+        var initialLocationFieldAddress = checked(ehFrameAddress + 28);
+        var displacement = checked((long)functionStart - (long)initialLocationFieldAddress);
+        BinaryPrimitives.WriteInt32LittleEndian(frame.AsSpan(28), checked((int)displacement));
+        BinaryPrimitives.WriteUInt32LittleEndian(frame.AsSpan(32), checked((uint)functionSize));
+
+        var source = new byte[Math.Max(original.Bytes.Length, ehFrameOffset + frame.Length)];
+        original.Bytes.Span.CopyTo(source);
+        frame.CopyTo(source.AsSpan(ehFrameOffset));
+        var stringTable = original.SectionHeaders[original.Header.SectionNameIndex];
+        var ehFrameNameOffset = checked((uint)stringTable.Size);
+        var ehFrameName = Encoding.ASCII.GetBytes(".eh_frame\0");
+        ehFrameName.CopyTo(source.AsSpan(checked((int)(stringTable.Offset + stringTable.Size))));
+        var sections = original.SectionHeaders
+            .Select((section, index) => index == original.Header.SectionNameIndex
+                ? section with { Size = checked(section.Size + (ulong)ehFrameName.Length) }
+                : section)
+            .Append(new SectionHeader(
+                ehFrameNameOffset,
+                ElfConstants.ShtProgbits,
+                ElfConstants.ShfAlloc,
+                ehFrameAddress,
+                ehFrameOffset,
+                checked((ulong)frame.Length),
+                0,
+                0,
+                8,
+                0))
+            .ToArray();
+        var headers = original.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtLoad,
+                ElfConstants.PfR,
+                ehFrameOffset,
+                ehFrameAddress,
+                0,
+                checked((ulong)frame.Length),
+                checked((ulong)frame.Length),
+                8))
+            .ToArray();
+        return BuildGoElf(
+            source,
+            original,
+            headers,
+            sections,
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            original.FunctionSymbols.ToArray(),
+            original.DynamicMetadata);
     }
 
     private static (ElfFile File, ElfFunctionSymbol Selected) CreateGoReflectcallX27DispatchElf(string scenario)

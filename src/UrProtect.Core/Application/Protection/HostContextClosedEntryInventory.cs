@@ -949,6 +949,7 @@ internal static class HostContextClosedEntryInventory
                                 tableOwner,
                                 relocationIndex,
                                 relrRelocationSlots,
+                                goPltRoutes,
                                 selectedFunction,
                                 decoder,
                                 address,
@@ -1085,6 +1086,7 @@ internal static class HostContextClosedEntryInventory
                 goTextGuardedTransferRanges,
                 goTextIntraFunctionGuardedRanges,
                 goValidatedJumpTableRanges,
+                ehFrameFdeRanges,
                 goWeakGotRouteRanges))
         {
             failureReason = "go-protected-range-ingress";
@@ -1746,6 +1748,7 @@ internal static class HostContextClosedEntryInventory
         GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<ulong> relrRelocationSlots,
+        GoPltRouteInventory goPltRoutes,
         ElfFunctionSymbol selectedFunction,
         AsmStoneAdapter decoder,
         ulong branchAddress,
@@ -1804,6 +1807,7 @@ internal static class HostContextClosedEntryInventory
                 file,
                 relocations,
                 relrRelocationSlots,
+                goPltRoutes,
                 selectedFunction,
                 sequenceStart,
                 guardedStart: sequenceStart + sizeof(uint),
@@ -1835,6 +1839,7 @@ internal static class HostContextClosedEntryInventory
                 file,
                 relocations,
                 relrRelocationSlots,
+                goPltRoutes,
                 selectedFunction,
                 movAddress,
                 guardedStart: movAddress + sizeof(uint),
@@ -1861,6 +1866,7 @@ internal static class HostContextClosedEntryInventory
                 owner,
                 relocations,
                 relrRelocationSlots,
+                goPltRoutes,
                 selectedFunction,
                 decoder,
                 adrpAddress,
@@ -1876,6 +1882,7 @@ internal static class HostContextClosedEntryInventory
                 file,
                 relocations,
                 relrRelocationSlots,
+                goPltRoutes,
                 selectedFunction,
                 sequenceStart: adrpAddress,
                 guardedStart: adrpAddress + sizeof(uint),
@@ -2100,6 +2107,7 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<ulong> relrRelocationSlots,
+        GoPltRouteInventory goPltRoutes,
         ElfFunctionSymbol selectedFunction,
         ulong sequenceStart,
         ulong guardedStart,
@@ -2147,7 +2155,13 @@ internal static class HostContextClosedEntryInventory
             var target = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
                 checked((int)(tableFileOffset.Value + ((ulong)index * sizeof(ulong)))),
                 sizeof(ulong)));
-            if (!IsValidGoJumpTableTarget(file, selectedFunction, guardedStart, guardedEnd, target))
+            if (!IsValidGoJumpTableTarget(
+                    file,
+                    goPltRoutes,
+                    selectedFunction,
+                    guardedStart,
+                    guardedEnd,
+                    target))
             {
                 return false;
             }
@@ -2178,6 +2192,7 @@ internal static class HostContextClosedEntryInventory
         GoPclntabFunctionTable.GoPclntabFunctionEntry owner,
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<ulong> relrRelocationSlots,
+        GoPltRouteInventory goPltRoutes,
         ElfFunctionSymbol selectedFunction,
         AsmStoneAdapter decoder,
         ulong targetAdrpAddress,
@@ -2292,6 +2307,7 @@ internal static class HostContextClosedEntryInventory
                     file,
                     relocations,
                     relrRelocationSlots,
+                    goPltRoutes,
                     selectedFunction,
                     sequenceStart,
                     sequenceStart + sizeof(uint),
@@ -2317,6 +2333,7 @@ internal static class HostContextClosedEntryInventory
                          file,
                          relocations,
                          relrRelocationSlots,
+                         goPltRoutes,
                          selectedFunction,
                          movAddress,
                          movAddress + sizeof(uint),
@@ -2413,6 +2430,7 @@ internal static class HostContextClosedEntryInventory
                             file,
                             relocations,
                             relrRelocationSlots,
+                            goPltRoutes,
                             selectedFunction,
                             guardedStart: targetAdrpAddress + sizeof(uint),
                             guardedEnd: targetAdrpAddress + (4 * sizeof(uint)),
@@ -2690,6 +2708,7 @@ internal static class HostContextClosedEntryInventory
 
     private static bool IsValidGoJumpTableTarget(
         ElfFile file,
+        GoPltRouteInventory goPltRoutes,
         ElfFunctionSymbol selectedFunction,
         ulong guardedStart,
         ulong guardedEnd,
@@ -2697,6 +2716,7 @@ internal static class HostContextClosedEntryInventory
         target % sizeof(uint) == 0
         && IsExecutableAddress(file, target)
         && IsAllocatedExecutableSectionAddress(file, target)
+        && !goPltRoutes.IsInCodeRange(target)
         && (!ContainsPoint(selectedFunction.Value, selectedFunction.Size, target)
             || target == selectedFunction.Value)
         && !ContainsPoint(guardedStart, guardedEnd - guardedStart, target);
@@ -2711,6 +2731,7 @@ internal static class HostContextClosedEntryInventory
         ElfFile file,
         BoundedRelocationOffsetIndex relocations,
         IReadOnlyList<ulong> relrRelocationSlots,
+        GoPltRouteInventory goPltRoutes,
         ElfFunctionSymbol selectedFunction,
         ulong guardedStart,
         ulong guardedEnd,
@@ -2735,7 +2756,13 @@ internal static class HostContextClosedEntryInventory
         target = BinaryPrimitives.ReadUInt64LittleEndian(file.Bytes.Span.Slice(
             checked((int)entryFileOffset.Value),
             sizeof(ulong)));
-        return IsValidGoJumpTableTarget(file, selectedFunction, guardedStart, guardedEnd, target);
+        return IsValidGoJumpTableTarget(
+            file,
+            goPltRoutes,
+            selectedFunction,
+            guardedStart,
+            guardedEnd,
+            target);
     }
 
     private static bool IsGoProvablyNonReturningDirectCall(
@@ -5386,6 +5413,7 @@ internal static class HostContextClosedEntryInventory
         IReadOnlyList<(ulong Start, ulong End)> goTextGuardedTransferRanges,
         IReadOnlyList<(ulong OwnerStart, ulong OwnerEnd)> goTextIntraFunctionGuardedRanges,
         IReadOnlyList<(ulong TableStart, ulong TableEnd, ulong OwnerStart, ulong OwnerEnd)> goValidatedJumpTableRanges,
+        IReadOnlyList<(ulong Start, ulong End)> ehFrameFdeRanges,
         IReadOnlyList<(ulong Start, ulong End)> weakGotRouteRanges)
     {
         var strictProtected = MergeSortedRanges(
@@ -5468,7 +5496,11 @@ internal static class HostContextClosedEntryInventory
 
         if (ContainsPointInSortedRanges(allEntryProtected, file.Header.Entry)
             || file.FunctionSymbols.Any(symbol => ContainsPointInSortedRanges(allEntryProtected, symbol.Value))
+            || file.DynamicSymbols.Any(symbol => symbol.SectionIndex != ShnUndefined
+                && (symbol.Info >> 4) != 0
+                && ContainsPointInSortedRanges(allEntryProtected, symbol.Value))
             || goTable.Functions.Any(candidate => ContainsPointInSortedRanges(allEntryProtected, candidate.FunctionAddress))
+            || ehFrameFdeRanges.Any(range => ContainsPointInSortedRanges(allEntryProtected, range.Start))
             || HasLoaderLifecycleEntryIntoRange(
                 file,
                 sectionNames,
