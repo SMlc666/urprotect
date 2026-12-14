@@ -1992,10 +1992,65 @@ The full read-only review `elim10-agy-review3.txt` found five findings and a doc
 
 The Release test assembly built successfully. The normal focused VSTest invocation could not connect to testhost within 90 seconds, so no VSTest pass is claimed; direct focused invocations above are the local regression evidence. `git diff --check` passed after code checkpoints. No fresh replay of the six locked rows is claimed because the sanitized local evidence did not retain their raw members and acquisition/replay is CI-only. Their earlier source-bounded dispositions remain observations, not impossibility findings. No selector was broadened, no new positive or support promotion is claimed, and `child.general-ownership` remains open.
 
-The latest hosted observation is run
+The last fully green hosted observation is run
 [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
 at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
 completed successfully with green CI. Its artifact verifies the 18 existing
 positives and records no new positives. It predates local checkpoints
 `01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not verify those
 changes.
+
+## PR #63 managed-test regression — exact Go terminal call continuation
+
+Read-only inspection of hosted run
+[#49191836168](https://github.com/SMlc666/urprotect/actions/runs/49191836168)
+shows PR head `5c7c7db` tested in the merge checkout `1ceecf1`. The Release
+build succeeded with zero warnings and errors. `managed-tests` passed 1,407 of
+1,409 tests; `ci-quality-gate` failed because that required job failed. All
+other validation jobs, including `real-sample-matrix`, succeeded.
+
+The first failure was a genuine regression in
+`GoFunctionOwnerClosedEntryInventoryAcceptsExactMorestackUndefinedReturnGuard`:
+`go-image-link-register-route-closure:unsafe-return`. The producer validates a
+`runtime.morestack` BL immediately before a known terminal-undefined suffix.
+Its authentic BL continuation is exactly the suffix start, which is omitted
+from the decoded instruction map. The re-review 3 X30 join guard therefore
+treated that exact call continuation like an arbitrary X30 address into
+undecoded `PF_X` and failed closed. This is a valid source-proved terminal
+continuation, so the positive fixture must remain accepted.
+
+Before changing the guard, the sibling paths sharing terminal-range treatment
+were enumerated:
+
+| Sibling path | Disposition |
+|---|---|
+| Go terminal-range producers | The bounded validators recognize only the exact `runtime.systemstack_switch`, `runtime.morestack`, and `runtime.abort` suffix forms; their starts and extents are source-derived. The Morestack form additionally requires the immediately preceding same-owner `BL`. |
+| ELF, function, dynsym, FDE, and lifecycle roots | These flow through Go protected-range ingress checks; terminal suffix roots reject. Dynamic and section-backed lifecycle readers remain bounded and feed the same entry-root checks. |
+| Direct B/conditional B/BL and validated X27 table edges | All target paths are checked against strict protected terminal ranges; an edge into the suffix rejects. |
+| ADR/ADRP offset targets, relocations, and raw data pointers | Source-derived address targets and data-pointer scans are checked against protected terminal ranges; they do not inherit call-continuation authority. |
+| Fallthrough | Only a fallthrough whose next address is the exact start of a recognized terminal suffix is modeled as the existing terminal sink. Other missing or interior destinations remain unresolved or rejected. |
+| X30 register and stack-slot flow | BL/BLR alone creates `IsCallContinuation`; saves/restores retain that value. `SafeExit` joins, `RET`, and external-exit checks share the safety predicate. The narrow exception applies only to an authentic call continuation at an exact recognized suffix start; arbitrary ADR values, roots, and suffix interiors remain unsafe. |
+
+Checkpoint `44ab92d` adds the recognized terminal starts to the bounded X30
+safety context and preserves the call-continuation bit through merge decisions.
+The existing exact-Morestack positive was red before the code fix. The
+Morestack near-miss set now also includes ADR X30 into the terminal suffix;
+existing direct-branch suffix ingress remains covered. The Release direct
+harness passed 14 route checks after the fix, including Morestack/Systemstack/
+abort terminal positives, X30 undecoded and weak-GOT negatives, the PLT/FDE/
+dynsym Go-table negatives, and nearby guarded X27 positives. It also passed
+the FIFO test in an isolated local invocation. `git diff --check` passed.
+
+The other hosted failure was
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter`: its
+two-second wait assertion expired at exactly the bound. This is the known
+intermittent FIFO promptness flake, previously observed and isolated in
+[`2026-10-26-runtime-evidence-followup-pr.md`](2026-10-26-runtime-evidence-followup-pr.md);
+the FIFO implementation and test were not changed. The isolated case passed
+after the route checks.
+
+Run `49191836168` predates `44ab92d`; it does not verify the local fix. The last
+fully green hosted run remains `49179042360` at `727bace`, whose artifact
+verifies 18 existing positives and no new positives. No new positive, fresh
+six-row replay, selector broadening, or support promotion is claimed, and
+`child.general-ownership` remains open.

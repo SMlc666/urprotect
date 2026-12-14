@@ -1009,7 +1009,7 @@ verifies the 18 existing positives with no new positives. It confirms the
 correction for run #49157854152 and is superseded as the latest hosted
 observation by the run below.
 
-The latest hosted observation is run
+The last fully green hosted observation is run
 [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
 at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
 completed successfully with green CI. Its artifact verifies the 18 existing
@@ -1017,6 +1017,17 @@ positives and records no new positives. It predates local checkpoints
 `01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not verify those
 changes. No fresh six-row replay or support promotion is claimed;
 `child.general-ownership` remains open.
+
+The subsequent hosted run
+[#49191836168](https://github.com/SMlc666/urprotect/actions/runs/49191836168)
+tested PR head `5c7c7db` and failed `managed-tests` (1,407/1,409 passed).
+The genuine failure was the exact Morestack call-continuation return into its
+source-validated terminal-undefined suffix; local checkpoint `44ab92d` now
+preserves only that exact call continuation. The other failure was the known
+two-second FIFO promptness timeout; the isolated FIFO case passed locally. All
+other validation jobs, including `real-sample-matrix`, succeeded. Run
+`49191836168` predates `44ab92d` and does not verify this fix. No fresh six-row
+replay or support promotion is claimed.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

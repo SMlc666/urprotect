@@ -405,7 +405,7 @@ tests plus the relevant malformed-input path:
   [#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
   at `a25a9a99ae975cfde75c5cfed83bfeebc8a46964` had green CI and verifies the
   18 existing positives with no new positives, confirming that earlier
-  correction. The latest hosted observation is run
+  correction. The last fully green hosted observation is run
   [#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
   at `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`: CI was green and the artifact
   verifies the 18 existing positives with no new positives. It predates local
@@ -413,6 +413,19 @@ tests plus the relevant malformed-input path:
   verify those fixes. The follow-up has focused local test evidence only;
   sanitized local evidence did not retain the six raw row inputs for a new
   replay. `child.general-ownership` remains open.
+- The subsequent hosted run
+  [#49191836168](https://github.com/SMlc666/urprotect/actions/runs/49191836168)
+  tested PR head `5c7c7db`. `managed-tests` built with no warnings/errors and
+  passed 1,407/1,409 tests. One failure was a genuine regression: the X30
+  proof rejected the exact call continuation to a source-validated Morestack
+  terminal-undefined suffix. Local checkpoint `44ab92d` allows only an
+  authentic call continuation at a recognized suffix start; its focused
+  direct harness passed 14 route cases. The second failure was the known
+  two-second FIFO promptness timing flake; that isolated test passed locally.
+  All other validation jobs, including the real-sample matrix, succeeded.
+  Run `49191836168` predates checkpoint `44ab92d`; it does not verify it. The
+  latest successful hosted artifact remains run `49179042360`, which verifies
+  18 existing positives and no new positives.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
