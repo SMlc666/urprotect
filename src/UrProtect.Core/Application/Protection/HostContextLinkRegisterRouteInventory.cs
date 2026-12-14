@@ -1066,31 +1066,38 @@ internal static class HostContextLinkRegisterRouteInventory
             .Select(operand => operand.Immediate!.Value)
             .Take(2)
             .ToArray();
+        var isAdd = instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase);
+        var isSubtract = instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase);
         if (inputs.Length == 1
-            && IsStackPointerRegister(inputs[0])
             && immediate.Length == 1
-            && state.StackPointerOffset is { } spOffset
-            && (instruction.Mnemonic.Equals("ADD", StringComparison.OrdinalIgnoreCase)
-                || instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase)))
+            && (isAdd || isSubtract)
+            && TryGetStackBaseValue(inputs[0], state, out var baseOffset))
         {
             var delta = immediate[0];
-            if (instruction.Mnemonic.Equals("SUB", StringComparison.OrdinalIgnoreCase))
+            if (isSubtract)
             {
                 delta = checked(-delta);
             }
 
-            state.StackPointerOffset = checked(spOffset + delta);
+            state.StackPointerOffset = checked(baseOffset + delta);
             return;
         }
 
-        if (inputs.Length == 1
-            && inputs[0].Index < state.RegisterStackBases.Length
-            && inputs[0].Role != Aarch64RegisterRole.StackPointer)
+        if (instruction.Mnemonic.Equals("MOV", StringComparison.OrdinalIgnoreCase)
+            && inputs.Length == 1
+            && inputs[0].Width == 64
+            && !instruction.Operands.Any(operand => operand.Kind == Aarch64OperandKind.Immediate
+                && !operand.IsImplicit)
+            && TryGetStackBaseValue(inputs[0], state, out var copiedBase))
         {
-            state.StackPointerOffset = state.RegisterStackBases[inputs[0].Index];
+            state.StackPointerOffset = copiedBase;
             return;
         }
 
+        // SP is encoded as register 31 for several unrelated instruction
+        // families. A single GPR input does not make the instruction a copy:
+        // ADD/SUB immediates must include their adjustment, and unsupported
+        // writes (including realignment/masking) cannot retain an old offset.
         state.StackPointerOffset = null;
     }
 

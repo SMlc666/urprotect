@@ -1760,6 +1760,76 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         }, out _));
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    [Trait("Category", "Protect")]
+    public void LinkRegisterInventoryAppliesAddAndSubtractImmediateWhenSpIsBasedOnTrackedRegister(
+        bool subtract)
+    {
+        var (original, _) = CreateLargeGenericFunctionOwnerElf(textSize: 0x200);
+        var source = original.Bytes.ToArray();
+        const ulong selectedStart = 0x1300;
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            0x120C,
+            selectedStart + sizeof(uint),
+            DestinationRegister: 0));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+
+        var selected = new ElfFunctionSymbol(
+            "selected",
+            ElfSymbolTableKind.Dynamic,
+            1,
+            1,
+            0,
+            3,
+            selectedStart,
+            2 * sizeof(uint));
+        var words = new (ulong Address, uint Word)[]
+        {
+            (0x1200, 0xD10083FF), // SUB SP, SP, #32
+            (0x1204, 0x910003F3), // ADD X19, SP, #0
+            (0x1208, 0xA9007BFD), // STP X29, X30, [SP]
+            (0x120C, adr.Encoding), // ADR X0, selected+4
+            (0x1210, subtract ? 0xF90003E0u : 0xF9000BE0u), // STR X0, [SP] or [SP, #16]
+            (0x1214, subtract ? 0xD100227Fu : 0x9100227Fu), // SUB or ADD SP, X19, #8
+            (0x1218, 0xF94007FE), // LDR X30, [SP, #8]
+            (0x121C, 0xD65F03C0), // RET X30
+            (selectedStart, 0xD503201F), // NOP
+            (selectedStart + sizeof(uint), 0xD65F03C0), // RET X30
+        };
+        foreach (var (address, word) in words)
+        {
+            Assert.True(original.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(address),
+                sizeof(uint),
+                out var offset));
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(checked((int)offset.Value)),
+                word);
+        }
+
+        var file = BuildGoElf(
+            source,
+            original,
+            original.ProgramHeaders.ToArray(),
+            original.SectionHeaders.ToArray(),
+            original.DynamicEntries.ToArray(),
+            original.RelaRelocations.ToArray(),
+            original.DynamicSymbols.ToArray(),
+            new[] { selected });
+        var decoder = new AsmStoneAdapter();
+        var instructions = words.Select(row =>
+        {
+            var decoded = decoder.Decode(row.Word, row.Address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            return (row.Address, decoded.Instruction!);
+        }).ToArray();
+
+        Assert.False(TryCloseLinkRegisterInventory(file, selected, instructions, out _));
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void LinkRegisterInventoryRejectsReturnIntoWeakGotMidSequence()
