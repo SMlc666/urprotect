@@ -811,7 +811,7 @@ verify the later Slice 10 review fixes.
 
 The table below records the last six locked Release CLI replays before review
 checkpoints `1270131`, `eb16965`, `fad9575`, `7a2ffa6`, `adab292`,
-`01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`, and
+`01aac5b`, `3938c14`, `2bab8eb`, `578e792`, `44ab92d`, `e648618`,
 `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`, `bd80f01`, `e738763`,
 `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`, `7ca5ab7`, `f054b1e`,
 `40e9745`, `4516620`, and `d17f7ec`. Those runs exited
