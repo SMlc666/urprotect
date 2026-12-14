@@ -12,6 +12,8 @@ internal sealed record Aarch64IndirectCallProofResult(
 {
     public IReadOnlyDictionary<ulong, Diagnostic> FailureDiagnostics { get; init; } =
         new Dictionary<ulong, Diagnostic>();
+
+    public IReadOnlySet<ulong> ValidatedAapcsCallSites { get; init; } = new HashSet<ulong>();
 }
 
 /// <summary>
@@ -21,7 +23,7 @@ internal sealed record Aarch64IndirectCallProofResult(
 /// </summary>
 internal static class Aarch64IndirectCallProofAnalyzer
 {
-    private const int MaximumProofInstructions = 65_536;
+    internal const int MaximumProofInstructions = 65_536;
     private const int MaximumStackSlots = 4_096;
     private const int MaximumProducersPerValue = 64;
     private const int CallerSavedRegisterMaximum = 18;
@@ -48,6 +50,55 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ulong functionEnd,
         Aarch64HostContextProofContext? proofContext,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+        => AnalyzeCore(
+            file,
+            instructions,
+            selectedFunction,
+            functionStart,
+            functionEnd,
+            proofContext,
+            functionOwnerEvidenceProvider,
+            requireClosedEntryEvidence: true);
+
+    internal static Aarch64IndirectCallProofResult AnalyzeForClosedEntryCallEffects(
+        ElfFile file,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        Aarch64HostContextProofContext? proofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
+        IReadOnlyList<RelaRelocation> knownDynamicRelocations,
+        IReadOnlyList<ElfSectionRelocation> knownSectionRelocations,
+        ulong dynamicNonPltCount,
+        ulong dynamicPltCount)
+        => AnalyzeCore(
+            file,
+            instructions,
+            selectedFunction,
+            functionStart,
+            functionEnd,
+            proofContext,
+            functionOwnerEvidenceProvider,
+            requireClosedEntryEvidence: false,
+            knownDynamicRelocations,
+            knownSectionRelocations,
+            dynamicNonPltCount,
+            dynamicPltCount);
+
+    private static Aarch64IndirectCallProofResult AnalyzeCore(
+        ElfFile file,
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionStart,
+        ulong functionEnd,
+        Aarch64HostContextProofContext? proofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
+        bool requireClosedEntryEvidence,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null,
+        IReadOnlyList<ElfSectionRelocation>? knownSectionRelocations = null,
+        ulong? dynamicNonPltCount = null,
+        ulong? dynamicPltCount = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(instructions);
@@ -55,6 +106,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         var resolutions = new Dictionary<ulong, Aarch64RuntimeIndirectCallResolution>();
         var staticFunctionPointerResolutions = new Dictionary<ulong, Aarch64StaticFunctionPointerCallResolution>();
         var failures = new Dictionary<ulong, string>();
+        var validatedAapcsCallSites = new HashSet<ulong>();
         var addressReferences = new Dictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution>();
         var conflictingAddressReferences = new HashSet<(ulong PageProducer, ulong LoadAddress)>();
         var callIndices = instructions
@@ -93,7 +145,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 Array.Empty<Aarch64AddressReferenceResolution>());
         }
 
-        if (callIndices.Length > 0
+        if (requireClosedEntryEvidence
+            && callIndices.Length > 0
             && !HasValidatedClosedEntryEvidence(
                 file,
                 selectedFunction,
@@ -168,7 +221,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
                 before,
                 functionOwnerEvidenceProvider,
                 addressReferences,
-                conflictingAddressReferences);
+                conflictingAddressReferences,
+                knownDynamicRelocations,
+                knownSectionRelocations,
+                dynamicNonPltCount,
+                dynamicPltCount);
             foreach (var edge in successors[index])
             {
                 // A local callee can bypass a producer or guard. It cannot
@@ -222,10 +279,17 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     instruction,
                     state,
                     functionOwnerEvidenceProvider,
+                    requireClosedEntryEvidence,
                     out var resolution,
                     out var runtimeFailure))
             {
                 resolutions.Add(instruction.Address, resolution);
+                if (GetCalleeAbi(file, instruction, state, functionOwnerEvidenceProvider)
+                    == Aarch64IndirectCallCalleeAbi.Aapcs64)
+                {
+                    validatedAapcsCallSites.Add(instruction.Address);
+                }
+
                 continue;
             }
 
@@ -236,11 +300,18 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     selectedFunction,
                     instruction,
                     pair.index,
+                    knownSectionRelocations,
                     out var staticResolution,
                     out var staticApplies,
                     out var staticFailure))
             {
                 staticFunctionPointerResolutions.Add(instruction.Address, staticResolution);
+                if (GetCalleeAbi(file, instruction, state, functionOwnerEvidenceProvider)
+                    == Aarch64IndirectCallCalleeAbi.Aapcs64)
+                {
+                    validatedAapcsCallSites.Add(instruction.Address);
+                }
+
                 continue;
             }
 
@@ -259,7 +330,10 @@ internal static class Aarch64IndirectCallProofAnalyzer
             resolvedAddressReferences
                 .OrderBy(reference => reference.PageProducerAddress)
                 .ThenBy(reference => reference.LoadProducerAddress)
-                .ToArray());
+                .ToArray())
+        {
+            ValidatedAapcsCallSites = validatedAapcsCallSites,
+        };
     }
 
     private static bool HasValidatedClosedEntryEvidence(
@@ -431,6 +505,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ElfFunctionSymbol selectedFunction,
         Aarch64FunctionInstruction call,
         int callIndex,
+        IReadOnlyList<ElfSectionRelocation>? knownSectionRelocations,
         out Aarch64StaticFunctionPointerCallResolution resolution,
         out bool applies,
         out string? failure)
@@ -520,11 +595,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
             return false;
         }
 
-        var adrpRows = file.SectionRelocations
+        var sectionRows = knownSectionRelocations ?? file.SectionRelocations;
+        var adrpRows = sectionRows
             .Where(row => row.Relocation.Offset == adrp.Address
                 && row.Relocation.Type == ElfConstants.RArm64AdrPrelPgHi21)
             .ToArray();
-        var addRows = file.SectionRelocations
+        var addRows = sectionRows
             .Where(row => row.Relocation.Offset == add.Address
                 && row.Relocation.Type == ElfConstants.RArm64AddAbsLo12Nc)
             .ToArray();
@@ -607,8 +683,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
             return false;
         }
 
-        if (!TryGetSingleSectionRelocationRow(file, adrpRow, adrp.Address, ElfConstants.RArm64AdrPrelPgHi21)
-            || !TryGetSingleSectionRelocationRow(file, addRow, add.Address, ElfConstants.RArm64AddAbsLo12Nc)
+        if (!TryGetSingleSectionRelocationRow(sectionRows, adrpRow, adrp.Address, ElfConstants.RArm64AdrPrelPgHi21)
+            || !TryGetSingleSectionRelocationRow(sectionRows, addRow, add.Address, ElfConstants.RArm64AddAbsLo12Nc)
             || !TryGetTargetRegisterForCall(call.Decode.Instruction!, out var decodedTargetRegister)
             || decodedTargetRegister != register)
         {
@@ -635,12 +711,12 @@ internal static class Aarch64IndirectCallProofAnalyzer
     }
 
     private static bool TryGetSingleSectionRelocationRow(
-        ElfFile file,
+        IReadOnlyList<ElfSectionRelocation> sectionRows,
         ElfSectionRelocation row,
         ulong siteAddress,
         uint relocationType)
     {
-        var matches = file.SectionRelocations.Count(candidate =>
+        var matches = sectionRows.Count(candidate =>
             candidate.RelocationSectionIndex == row.RelocationSectionIndex
             && candidate.SymbolTableSectionIndex == row.SymbolTableSectionIndex
             && candidate.TargetSectionIndex == row.TargetSectionIndex
@@ -826,7 +902,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
         FlowState before,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
-        ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
+        ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations,
+        IReadOnlyList<ElfSectionRelocation>? knownSectionRelocations,
+        ulong? dynamicNonPltCount,
+        ulong? dynamicPltCount)
     {
         var decoded = source.Decode.Instruction!;
         var state = before.Clone();
@@ -897,7 +977,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
                             state,
                             functionOwnerEvidenceProvider,
                             addressReferences,
-                            conflictingAddressReferences);
+                            conflictingAddressReferences,
+                            knownDynamicRelocations,
+                            knownSectionRelocations,
+                            dynamicNonPltCount,
+                            dynamicPltCount);
                     }
 
                     return state;
@@ -1209,7 +1293,11 @@ internal static class Aarch64IndirectCallProofAnalyzer
         FlowState state,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
         IDictionary<(ulong PageProducer, ulong LoadAddress), Aarch64AddressReferenceResolution> addressReferences,
-        ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences)
+        ISet<(ulong PageProducer, ulong LoadAddress)> conflictingAddressReferences,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations,
+        IReadOnlyList<ElfSectionRelocation>? knownSectionRelocations,
+        ulong? dynamicNonPltCount,
+        ulong? dynamicPltCount)
     {
         var instruction = source.Decode.Instruction!;
         var memory = instruction.Operands
@@ -1299,7 +1387,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         }
 
         var targetAddress = checked((ulong)effectiveAddress);
-        var ownerFacts = file.RelaRelocations
+        var ownerFacts = (knownDynamicRelocations ?? file.RelaRelocations)
             .Where(relocation => relocation.Offset == targetAddress)
             .ToArray();
         RelaRelocation? owner = ownerFacts.Length == 1 ? ownerFacts[0] : null;
@@ -1318,7 +1406,10 @@ internal static class Aarch64IndirectCallProofAnalyzer
                     baseValue.PageProducerAddress,
                     source.Address,
                     out var resolvedImport,
-                    out var importFailure))
+                    out var importFailure,
+                    knownDynamicRelocations,
+                    dynamicNonPltCount,
+                    dynamicPltCount))
             {
                 import = resolvedImport;
             }
@@ -1687,7 +1778,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         }
 
         if (value.Kind == FlowValueKind.ImportedFunction
-            && value.ImportBinding is { SymbolType: SymbolTypeFunction })
+            && value.ImportBinding is { SymbolType: SymbolTypeFunction or SymbolTypeNoType })
         {
             return Aarch64IndirectCallCalleeAbi.Aapcs64;
         }
@@ -2007,6 +2098,7 @@ internal static class Aarch64IndirectCallProofAnalyzer
         Aarch64FunctionInstruction instruction,
         FlowState state,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider,
+        bool requireClosedEntryEvidence,
         out Aarch64RuntimeIndirectCallResolution resolution,
         out string? failure)
     {
@@ -2029,12 +2121,13 @@ internal static class Aarch64IndirectCallProofAnalyzer
         if (value.Kind == FlowValueKind.HostCallback)
         {
             if (state.ProofContext is not { } proofContext
-                || !proofContext.TryGetClosedEntryEvidence(
-                    file,
-                    selectedFunction,
-                    selectedFunction.Value,
-                    checked(selectedFunction.Value + selectedFunction.Size),
-                    out _))
+                || requireClosedEntryEvidence
+                    && !proofContext.TryGetClosedEntryEvidence(
+                        file,
+                        selectedFunction,
+                        selectedFunction.Value,
+                        checked(selectedFunction.Value + selectedFunction.Size),
+                        out _))
             {
                 failure = "HostContext callback provenance is unavailable without source-matched closed-entry evidence for the exact HostContext entry.";
                 return false;
@@ -2214,11 +2307,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
         ulong? pageProducerAddress,
         ulong pointerLoadProducerAddress,
         out Aarch64DynamicImportBinding? binding,
-        out string failure)
+        out string failure,
+        IReadOnlyList<RelaRelocation>? knownDynamicRelocations = null,
+        ulong? actualDynamicNonPltCount = null,
+        ulong? actualDynamicPltCount = null)
     {
         binding = null;
         failure = "The indirect-call GOT slot has no valid dynamic-symbol owner.";
-        var matchingRelocations = file.RelaRelocations
+        var matchingRelocations = (knownDynamicRelocations ?? file.RelaRelocations)
             .Where(candidate => candidate.Offset == gotAddress)
             .ToArray();
         if (matchingRelocations.Length != 1
@@ -2229,7 +2325,13 @@ internal static class Aarch64IndirectCallProofAnalyzer
             || gotAddress % sizeof(ulong) != 0
             || relocation.SymbolIndex == 0
             || relocation.SymbolIndex >= (uint)file.DynamicSymbols.Count
-            || !ElfParserUtilities.HasExclusiveRelocationWriteRange(file, relocation, sizeof(ulong))
+            || !ElfParserUtilities.HasExclusiveRelocationWriteRange(
+                file,
+                relocation,
+                sizeof(ulong),
+                knownDynamicRelocations,
+                actualDynamicNonPltCount,
+                actualDynamicPltCount)
             || pageAddress is not { } page
             || (page & 0xFFFUL) != 0
             || gotAddress < page

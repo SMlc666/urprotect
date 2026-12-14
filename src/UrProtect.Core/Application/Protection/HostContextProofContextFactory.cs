@@ -61,24 +61,30 @@ public static class HostContextProofContextFactory
         }
 
         var sourceSha256 = Convert.ToHexString(SHA256.HashData(file.Bytes.Span)).ToLowerInvariant();
-        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreate(
+        var provisionalProofContext = CreateProofContext(closedEntryEvidence: null, closedEntryFailureDiagnostic: null);
+        var closedEntryEvidence = HostContextClosedEntryInventory.TryCreateForHostContext(
             file,
             entry,
+            provisionalProofContext,
             out var closedEntryFailureDiagnostic);
-        return new Aarch64HostContextProofContext(
-            entry,
-            sourceSha256,
-            HostContextContract.AbiVersion,
-            HostContextContract.MinimumContextSize,
-            HostContextContract.ThreadLifetimeContextSize,
-            HostContextContract.StructSizeOffset,
-            HostContextContract.CapabilitiesOffset,
-            HostContextContract.UserDataOffset,
-            HostContextContract.EmitDiagnosticCallbackOffset,
-            HostContextContract.CreateImageThreadCallbackOffset,
-            HostContextContract.JoinImageThreadCallbackOffset,
-            (ulong)HostContextCapability.ThreadLifetime,
-            closedEntryEvidence,
-            closedEntryFailureDiagnostic);
+        return CreateProofContext(closedEntryEvidence, closedEntryFailureDiagnostic);
+
+        Aarch64HostContextProofContext CreateProofContext(
+            Aarch64IndirectCallClosedEntryEvidence? closedEntryEvidence,
+            Diagnostic? closedEntryFailureDiagnostic) => new(
+                entry,
+                sourceSha256,
+                HostContextContract.AbiVersion,
+                HostContextContract.MinimumContextSize,
+                HostContextContract.ThreadLifetimeContextSize,
+                HostContextContract.StructSizeOffset,
+                HostContextContract.CapabilitiesOffset,
+                HostContextContract.UserDataOffset,
+                HostContextContract.EmitDiagnosticCallbackOffset,
+                HostContextContract.CreateImageThreadCallbackOffset,
+                HostContextContract.JoinImageThreadCallbackOffset,
+                (ulong)HostContextCapability.ThreadLifetime,
+                closedEntryEvidence,
+                closedEntryFailureDiagnostic);
     }
 }

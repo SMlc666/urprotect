@@ -111,21 +111,56 @@ internal static class HostContextClosedEntryInventory
             selectedFunction,
             relocationIndex,
             allowExactExternalEntry: false,
-            out closedEntryFailureDiagnostic);
+            out closedEntryFailureDiagnostic,
+            out _);
+
+    internal static Aarch64IndirectCallClosedEntryEvidence? TryCreateForHostContext(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        Aarch64HostContextProofContext provisionalProofContext,
+        out Diagnostic? closedEntryFailureDiagnostic)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(selectedFunction);
+        ArgumentNullException.ThrowIfNull(provisionalProofContext);
+        closedEntryFailureDiagnostic = null;
+        if (!provisionalProofContext.MatchesEntry(selectedFunction)
+            || !provisionalProofContext.MatchesSource(file)
+            || !BoundedRelocationOffsetIndex.TryCreate(
+                file.RelaRelocations,
+                file.SectionRelocations,
+                out var relocationIndex)
+            || relocationIndex is null)
+        {
+            return null;
+        }
+
+        return TryCreateCore(
+            file,
+            selectedFunction,
+            relocationIndex,
+            allowExactExternalEntry: false,
+            out closedEntryFailureDiagnostic,
+            out _,
+            provisionalProofContext);
+    }
 
     internal static Aarch64IndirectCallClosedEntryEvidence? TryCreateForFunctionOwner(
         ElfFile file,
         ElfFunctionSymbol selectedFunction,
         BoundedRelocationOffsetIndex relocationIndex,
         out Diagnostic? closedEntryFailureDiagnostic,
-        out string? closedEntryFailureReason)
+        out string? closedEntryFailureReason,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null)
         => TryCreateCore(
             file,
             selectedFunction,
             relocationIndex,
             allowExactExternalEntry: true,
             out closedEntryFailureDiagnostic,
-            out closedEntryFailureReason);
+            out closedEntryFailureReason,
+            provisionalProofContext: null,
+            functionOwnerEvidenceProvider: functionOwnerEvidenceProvider);
 
     private static Aarch64IndirectCallClosedEntryEvidence? TryCreateCore(
         ElfFile file,
@@ -147,7 +182,9 @@ internal static class HostContextClosedEntryInventory
         BoundedRelocationOffsetIndex relocationIndex,
         bool allowExactExternalEntry,
         out Diagnostic? closedEntryFailureDiagnostic,
-        out string? closedEntryFailureReason)
+        out string? closedEntryFailureReason,
+        Aarch64HostContextProofContext? provisionalProofContext = null,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null)
     {
         closedEntryFailureDiagnostic = null;
         closedEntryFailureReason = null;
@@ -464,6 +501,26 @@ internal static class HostContextClosedEntryInventory
             }
         }
 
+        var validatedAapcsCallSites = TryGetValidatedAapcsCallSites(
+            file,
+            selectedFunction,
+            decodedInstructions,
+            relocationIndex,
+            provisionalProofContext,
+            functionOwnerEvidenceProvider);
+        foreach (var callSite in validatedAapcsCallSites.Order())
+        {
+            if (!AppendClosedEntryRouteFact(
+                    material,
+                    ref routeFacts,
+                    callSite,
+                    "selected-call-owner-aapcs64"))
+            {
+                closedEntryFailureReason = "function-owner-route-fact-budget";
+                return null;
+            }
+        }
+
         if (!HostContextLinkRegisterRouteInventory.IsClosed(
                 file,
                 sectionNames,
@@ -476,7 +533,8 @@ internal static class HostContextClosedEntryInventory
                     .Concat(pltRoutes.EntryRootForbiddenRanges)
                     .ToArray(),
                 entryRootForbiddenRanges: pltRoutes.EntryRootForbiddenRanges,
-                validatedAapcsCallTargets: pltRoutes.ExactStubEntries))
+                validatedAapcsCallTargets: pltRoutes.ExactStubEntries,
+                validatedAapcsCallSites: validatedAapcsCallSites))
         {
             closedEntryFailureReason = $"function-owner-link-register-route-inventory:{linkRouteFailure}";
             return null;
@@ -488,6 +546,71 @@ internal static class HostContextClosedEntryInventory
             sourceSha256,
             Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material.ToString())))
                 .ToLowerInvariant());
+    }
+
+    private static IReadOnlySet<ulong> TryGetValidatedAapcsCallSites(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        IReadOnlyList<(ulong Address, Aarch64Instruction Instruction)> decodedInstructions,
+        BoundedRelocationOffsetIndex relocationIndex,
+        Aarch64HostContextProofContext? provisionalProofContext,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider)
+    {
+        if (selectedFunction.Size == 0
+            || selectedFunction.Size % sizeof(uint) != 0
+            || selectedFunction.Size / sizeof(uint) > Aarch64IndirectCallProofAnalyzer.MaximumProofInstructions)
+        {
+            return new HashSet<ulong>();
+        }
+
+        var selectedCount = checked((int)(selectedFunction.Size / sizeof(uint)));
+        var selectedByAddress = decodedInstructions
+            .Where(row => row.Address >= selectedFunction.Value
+                && row.Address - selectedFunction.Value < selectedFunction.Size)
+            .ToDictionary(row => row.Address, row => row.Instruction);
+        if (!selectedByAddress.Values.Any(instruction => instruction.IsIndirectCall))
+        {
+            return new HashSet<ulong>();
+        }
+
+        var selectedRows = new List<Aarch64FunctionInstruction>(selectedCount);
+        var bytes = file.Bytes.Span;
+        for (var index = 0; index < selectedCount; index++)
+        {
+            var address = checked(selectedFunction.Value + checked((ulong)index * sizeof(uint)));
+            if (!selectedByAddress.TryGetValue(address, out var instruction)
+                || !file.LoadMap.TryVirtualAddressToFileOffset(
+                    new VirtualAddress(address),
+                    sizeof(uint),
+                    out var fileOffset)
+                || fileOffset.Value > (ulong)bytes.Length
+                || sizeof(uint) > (ulong)bytes.Length - fileOffset.Value)
+            {
+                return new HashSet<ulong>();
+            }
+
+            var encoding = BinaryPrimitives.ReadUInt32LittleEndian(
+                bytes.Slice(checked((int)fileOffset.Value), sizeof(uint)));
+            selectedRows.Add(new Aarch64FunctionInstruction(
+                fileOffset.Value,
+                address,
+                encoding,
+                new Aarch64DecodeResult(Aarch64DecodeStatus.Decoded, instruction, string.Empty)));
+        }
+
+        return Aarch64IndirectCallProofAnalyzer.AnalyzeForClosedEntryCallEffects(
+                file,
+                selectedRows,
+                selectedFunction,
+                selectedFunction.Value,
+                checked(selectedFunction.Value + selectedFunction.Size),
+                provisionalProofContext,
+                functionOwnerEvidenceProvider,
+                relocationIndex.DynamicRelocations,
+                relocationIndex.SectionRelocations,
+                relocationIndex.DynamicNonPltCount,
+                relocationIndex.DynamicPltCount)
+            .ValidatedAapcsCallSites;
     }
 
     private static bool TryCreateGoFunctionOwnerInventory(

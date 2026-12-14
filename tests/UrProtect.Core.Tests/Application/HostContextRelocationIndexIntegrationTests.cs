@@ -1,4 +1,5 @@
 using UrProtect.Core.Application.Protection;
+using UrProtect.Core.ArtifactProtocol;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Tests.Application;
@@ -16,8 +17,6 @@ public sealed class HostContextRelocationIndexIntegrationTests
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var source = parsed.File!;
-        var selected = Assert.Single(source.FunctionSymbols, symbol =>
-            symbol.IsDynamic && symbol.Name == "urp_entry");
         var dynamicRelocations = new CountingReadOnlyList<RelaRelocation>(source.RelaRelocations);
         var sectionRelocations = new CountingReadOnlyList<ElfSectionRelocation>(source.SectionRelocations);
         var instrumented = new ElfFile(
@@ -38,15 +37,11 @@ public sealed class HostContextRelocationIndexIntegrationTests
             source.FunctionSymbols,
             source.TlsMetadata);
 
-        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
-            new UnwindFdeOwnerEvidenceProvider(instrumented));
-        Assert.True(ownerProvider.TryProveClosedFunctionEntry(
+        var proofContext = HostContextProofContextFactory.TryCreate(
             instrumented,
-            selected,
-            selected.Value,
-            checked(selected.Value + selected.Size),
-            out var closedEntry));
-        Assert.NotNull(closedEntry);
+            ProtectedImageProfile.HostContextEntry,
+            HostContextContract.EntrySymbol);
+        Assert.NotNull(proofContext?.ClosedEntryEvidence);
         Assert.Equal(1, dynamicRelocations.Enumerations);
         Assert.Equal(1, sectionRelocations.Enumerations);
     }

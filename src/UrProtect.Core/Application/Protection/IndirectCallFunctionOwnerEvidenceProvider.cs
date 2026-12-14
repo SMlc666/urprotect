@@ -199,7 +199,8 @@ internal sealed class IndirectCallFunctionOwnerEvidenceProvider : IAarch64Indire
                 selectedFunction,
                 indexedRelocations,
                 out _,
-                out var failureReason);
+                out var failureReason,
+                this);
             closedEntryEvidence[key] = generatedEvidence;
             closedEntryFailures[key] = generatedEvidence is null
                 ? CreateClosedEntryFailure(

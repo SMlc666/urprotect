@@ -34,7 +34,8 @@ internal static class HostContextLinkRegisterRouteInventory
         IReadOnlyList<(ulong Start, ulong End)>? entryRootForbiddenRanges = null,
         IReadOnlyList<(ulong Start, ulong End)>? linkRegisterGuardedTransferRanges = null,
         IReadOnlyList<(ulong Start, ulong End)>? linkRegisterIntraFunctionOwnerRanges = null,
-        IReadOnlySet<ulong>? validatedAapcsCallTargets = null)
+        IReadOnlySet<ulong>? validatedAapcsCallTargets = null,
+        IReadOnlySet<ulong>? validatedAapcsCallSites = null)
     {
         failureReason = null;
         if (instructions.Count == 0 || instructions.Count > MaximumInstructions)
@@ -212,6 +213,7 @@ internal static class HostContextLinkRegisterRouteInventory
             functionEntryRanges ?? Array.Empty<(ulong Start, ulong End)>(),
             relocations,
             validatedAapcsCallTargets ?? new HashSet<ulong>(),
+            validatedAapcsCallSites ?? new HashSet<ulong>(),
             linkValueSafety,
             stackSlotWork);
         var entryRoots = GetEntryRoots(
@@ -2370,6 +2372,7 @@ internal static class HostContextLinkRegisterRouteInventory
         private readonly IReadOnlyList<(ulong Start, ulong End)> functionEntryRanges;
         private readonly BoundedRelocationOffsetIndex relocations;
         private readonly IReadOnlySet<ulong> validatedAapcsCallTargets;
+        private readonly IReadOnlySet<ulong> validatedAapcsCallSites;
         private readonly LinkValueSafetyContext linkValueSafety;
         private readonly StackSlotWorkBudget stackSlotWork;
         private readonly Dictionary<ulong, CallTargetBody?> bodyByEntry = [];
@@ -2384,6 +2387,7 @@ internal static class HostContextLinkRegisterRouteInventory
             IReadOnlyList<(ulong Start, ulong End)> functionEntryRanges,
             BoundedRelocationOffsetIndex relocations,
             IReadOnlySet<ulong> validatedAapcsCallTargets,
+            IReadOnlySet<ulong> validatedAapcsCallSites,
             LinkValueSafetyContext linkValueSafety,
             StackSlotWorkBudget stackSlotWork)
         {
@@ -2394,6 +2398,7 @@ internal static class HostContextLinkRegisterRouteInventory
             this.functionEntryRanges = functionEntryRanges;
             this.relocations = relocations;
             this.validatedAapcsCallTargets = validatedAapcsCallTargets;
+            this.validatedAapcsCallSites = validatedAapcsCallSites;
             this.linkValueSafety = linkValueSafety;
             this.stackSlotWork = stackSlotWork;
         }
@@ -2405,13 +2410,15 @@ internal static class HostContextLinkRegisterRouteInventory
             out bool preservesAapcsCalleeSavedRegisters)
         {
             preservesAapcsCalleeSavedRegisters = false;
-            if (!TryGetCallTarget(call, callerState, out var target))
+            var hasTarget = TryGetCallTarget(call, callerState, out var target);
+            var validatedAapcsCallSite = validatedAapcsCallSites.Contains(callAddress);
+            if (!hasTarget && !validatedAapcsCallSite)
             {
                 return false;
             }
 
-            var validatedAapcsTarget = validatedAapcsCallTargets.Contains(target);
-            preservesAapcsCalleeSavedRegisters = validatedAapcsTarget;
+            var validatedAapcsTarget = hasTarget && validatedAapcsCallTargets.Contains(target);
+            preservesAapcsCalleeSavedRegisters = validatedAapcsTarget || validatedAapcsCallSite;
             if (callerState.StackBaseEscaped
                 || HasStackBaseCallArgument(callerState)
                 || HasStackBaseRegisterOrMemoryInput(call, callerState))
@@ -2419,7 +2426,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
 
-            if (validatedAapcsTarget)
+            if (validatedAapcsTarget || validatedAapcsCallSite)
             {
                 return CanPreserveCallerStackFactsAcrossAapcsCall(callerState);
             }
