@@ -1480,8 +1480,10 @@ internal static class HostContextLinkRegisterRouteInventory
                 relocation,
                 sectionOwner,
                 isDynamic: false,
-                out target) == HostContextClosedEntryInventory.RelocationTargetDisposition.Pointer)
+                out var sectionTarget) == HostContextClosedEntryInventory.RelocationTargetDisposition.Pointer
+            && raw == sectionTarget)
         {
+            target = sectionTarget;
             return true;
         }
 

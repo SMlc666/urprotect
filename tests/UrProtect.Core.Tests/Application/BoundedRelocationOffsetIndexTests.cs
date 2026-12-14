@@ -377,6 +377,15 @@ public sealed class BoundedRelocationOffsetIndexTests
         var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var patchedBytes = file.Bytes.ToArray();
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(slot),
+            sizeof(ulong),
+            out var slotOffset));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            patchedBytes.AsSpan(checked((int)slotOffset.Value)),
+            selectedEnd - 4);
+        file = WithBytes(file, patchedBytes);
         var relocation = new RelaRelocation(
             slot,
             (1UL << 32) | ElfConstants.RArm64Abs64,
@@ -405,6 +414,42 @@ public sealed class BoundedRelocationOffsetIndexTests
             slot,
             out var target));
         Assert.Equal(selectedEnd - 4, target);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void SectionAbsolute64PointerRouteRejectsUnappliedRawValueMismatch()
+    {
+        const ulong slot = 0x2D0;
+        const ulong selectedEnd = 0x1610;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var relocation = new RelaRelocation(
+            slot,
+            (1UL << 32) | ElfConstants.RArm64Abs64,
+            -4,
+            0x7000,
+            IsPlt: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            new[] { SectionRow(relocation, SectionSymbol("selected-end", selectedEnd, symbolIndex: 1)) },
+            out var index));
+        Assert.NotNull(index);
+
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(slot),
+            sizeof(ulong),
+            out var offset));
+        var raw = BinaryPrimitives.ReadUInt64LittleEndian(
+            file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(ulong)));
+        Assert.NotEqual(selectedEnd - 4, raw);
+
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            index!,
+            slot,
+            out _));
     }
 
     [Theory]
@@ -628,6 +673,24 @@ public sealed class BoundedRelocationOffsetIndexTests
         headers,
         file.SectionHeaders,
         LoadMap.Create(headers),
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        file.RelaRelocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        file.DynamicSymbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
+
+    private static ElfFile WithBytes(ElfFile file, byte[] bytes) => new(
+        bytes,
+        file.Header,
+        file.ProgramHeaders,
+        file.SectionHeaders,
+        file.LoadMap,
         file.Notes,
         file.DynamicMetadata,
         file.SymbolVersions,
