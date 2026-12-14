@@ -1018,6 +1018,17 @@ public sealed class StaticFunctionPointerOwnerWorkflowTests
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(firstHeaderOffset + 32, sizeof(ulong)), 0x1E0);
         BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(firstHeaderOffset + 40, sizeof(ulong)), 0x1E8);
 
+        // The positive fixture variant gives .text its own executable load.
+        // Turn its file-backed portion into a memory-only tail before adding
+        // the selected-function load below; otherwise the original code load
+        // would still map the callback bytes and the negative would be vacuous.
+        var codeLoad = Assert.Single(
+            file.ProgramHeaders.Select((header, index) => (header, index)),
+            item => item.header.Type == ElfConstants.PtLoad && item.header.IsExecutable);
+        var codeHeaderOffset = checked((int)file.Header.ProgramHeaderOffset
+            + (codeLoad.index * file.Header.ProgramHeaderEntrySize));
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(codeHeaderOffset + 32, sizeof(ulong)), 0);
+
         var replacement = Assert.Single(
             file.ProgramHeaders.Select((header, index) => (header, index)),
             item => item.header.Type == ElfConstants.PtGnuStack);

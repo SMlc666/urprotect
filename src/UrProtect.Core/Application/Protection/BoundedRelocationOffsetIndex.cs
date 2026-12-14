@@ -17,12 +17,14 @@ internal sealed class BoundedRelocationOffsetIndex
     private readonly Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset;
     private readonly HashSet<ulong> ambiguousOffsets;
     private readonly IReadOnlyList<RelaRelocation> dynamicRelocations;
+    private readonly IReadOnlyList<ElfSectionRelocation> sectionRelocations;
 
     private BoundedRelocationOffsetIndex(
         Dictionary<RelocationIdentity, IndexedRelocation> rowsByIdentity,
         Dictionary<ulong, RelocationIdentity> uniqueIdentityByOffset,
         HashSet<ulong> ambiguousOffsets,
         IReadOnlyList<RelaRelocation> dynamicRelocations,
+        IReadOnlyList<ElfSectionRelocation> sectionRelocations,
         int rowsExamined,
         ulong dynamicNonPltCount,
         ulong dynamicPltCount)
@@ -31,6 +33,7 @@ internal sealed class BoundedRelocationOffsetIndex
         this.uniqueIdentityByOffset = uniqueIdentityByOffset;
         this.ambiguousOffsets = ambiguousOffsets;
         this.dynamicRelocations = dynamicRelocations;
+        this.sectionRelocations = sectionRelocations;
         RowsExamined = rowsExamined;
         DynamicNonPltCount = dynamicNonPltCount;
         DynamicPltCount = dynamicPltCount;
@@ -50,6 +53,12 @@ internal sealed class BoundedRelocationOffsetIndex
     /// caller's relocation table for repeated ownership proofs.
     /// </summary>
     internal IReadOnlyList<RelaRelocation> DynamicRelocations => dynamicRelocations;
+
+    /// <summary>
+    /// Ordered section-linked RELA snapshot captured during the bounded index
+    /// pass for repeated source-site owner proofs.
+    /// </summary>
+    internal IReadOnlyList<ElfSectionRelocation> SectionRelocations => sectionRelocations;
 
     internal static bool TryCreate(
         IEnumerable<RelaRelocation> dynamicRelocations,
@@ -75,6 +84,7 @@ internal sealed class BoundedRelocationOffsetIndex
         var uniqueIdentityByOffset = new Dictionary<ulong, RelocationIdentity>();
         var ambiguousOffsets = new HashSet<ulong>();
         var dynamicRows = new List<RelaRelocation>();
+        var sectionRows = new List<ElfSectionRelocation>();
         var rowsExamined = 0;
         var dynamicNonPltCount = 0UL;
         var dynamicPltCount = 0UL;
@@ -98,6 +108,7 @@ internal sealed class BoundedRelocationOffsetIndex
 
         foreach (var sectionRow in sectionRelocations)
         {
+            sectionRows.Add(sectionRow);
             if (!Add(sectionRow.Relocation, sectionRow.Symbol, isDynamic: false))
             {
                 return false;
@@ -109,6 +120,7 @@ internal sealed class BoundedRelocationOffsetIndex
             uniqueIdentityByOffset,
             ambiguousOffsets,
             dynamicRows.ToArray(),
+            sectionRows.ToArray(),
             rowsExamined,
             dynamicNonPltCount,
             dynamicPltCount);
@@ -286,26 +298,21 @@ internal sealed class BoundedRelocationOffsetIndex
         }
 
         var relocation = row.Relocation;
-        if (relocation.Type != ElfConstants.RArm64Relative || relocation.Addend < 0)
+        if (!row.IsDynamic
+            || relocation.Type != ElfConstants.RArm64Relative
+            || relocation.SymbolIndex != 0
+            || relocation.Addend < 0)
         {
             return false;
         }
 
-        if (row.IsDynamic
-                ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
-                    file,
-                    relocation,
-                    sizeof(ulong),
-                    dynamicRelocations,
-                    DynamicNonPltCount,
-                    DynamicPltCount)
-                : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(
-                    file,
-                    slotAddress,
-                    sizeof(ulong),
-                    dynamicRelocations,
-                    DynamicNonPltCount,
-                    DynamicPltCount))
+        if (!TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+                file,
+                relocation,
+                sizeof(ulong),
+                dynamicRelocations,
+                DynamicNonPltCount,
+                DynamicPltCount))
         {
             return false;
         }

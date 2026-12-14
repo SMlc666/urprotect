@@ -58,9 +58,10 @@ internal sealed class FixtureClosedEntryInventoryEvidenceProvider : IAarch64Indi
             throw new InvalidOperationException("The static function-pointer fixture did not parse.");
         }
 
-        var selected = parsed.File.FunctionSymbols.Single(symbol =>
+        var file = parsed.File;
+        var selected = file.FunctionSymbols.Single(symbol =>
             symbol.IsDynamic && symbol.Name == "urp_entry");
-        if (!parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+        if (!file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(checked(selected.Value + sizeof(uint))),
                 sizeof(uint),
                 out var framePointerSetupOffset))
@@ -77,9 +78,9 @@ internal sealed class FixtureClosedEntryInventoryEvidenceProvider : IAarch64Indi
                 "The selected callback fixture no longer has the reviewed ADD X29, SP, #0 setup at entry + 4.");
         }
 
-        var observer = parsed.File.FunctionSymbols.Single(symbol =>
+        var observer = file.FunctionSymbols.Single(symbol =>
             symbol.IsDynamic && symbol.Name == "urp_observer");
-        if (!parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+        if (!file.LoadMap.TryVirtualAddressToFileOffset(
                 new VirtualAddress(observer.Value),
                 observer.Size,
                 out var observerOffset))
@@ -124,7 +125,119 @@ internal sealed class FixtureClosedEntryInventoryEvidenceProvider : IAarch64Indi
         BinaryPrimitives.WriteUInt32LittleEndian(
             bytes.AsSpan(checked((int)(observerOffset.Value + indirectCalls[0])), sizeof(uint)),
             0xD503201Fu);
+
+        // The checked-in synthetic ELF packs .gnu.hash and .text into one
+        // executable load. The production inventory correctly probes allocated
+        // non-code bytes in PF_X loads, so its positive variant separates the
+        // read-only metadata prefix from the code range at the program-header
+        // level while preserving every section, relocation offset, GNU_STACK,
+        // and GNU_RELRO program header.
+        var textSections = file.SectionHeaders
+            .Select((section, index) => (Section: section, Index: index))
+            .Where(row => TryReadSectionName(file, row.Section, out var name)
+                && string.Equals(name, ".text", StringComparison.Ordinal))
+            .ToArray();
+        var executableLoads = file.ProgramHeaders
+            .Select((header, index) => (Header: header, Index: index))
+            .Where(row => row.Header.Type == ElfConstants.PtLoad
+                && (row.Header.Flags & ElfConstants.PfX) != 0)
+            .ToArray();
+        var stackHeaders = file.ProgramHeaders
+            .Select((header, index) => (Header: header, Index: index))
+            .Where(row => row.Header.Type == ElfConstants.PtGnuStack)
+            .ToArray();
+        if (textSections.Length != 1
+            || executableLoads.Length != 1
+            || stackHeaders.Length != 1)
+        {
+            throw new InvalidOperationException("The static callback fixture no longer has its reviewed text/load layout.");
+        }
+
+        var text = textSections[0].Section;
+        var executableLoad = executableLoads[0];
+        if (!ContainsRange(
+                executableLoad.Header.VirtualAddress,
+                executableLoad.Header.FileSize,
+                text.Address,
+                text.Size)
+            || !ContainsRange(
+                executableLoad.Header.Offset,
+                executableLoad.Header.FileSize,
+                text.Offset,
+                text.Size)
+            || text.Address - executableLoad.Header.VirtualAddress
+                != text.Offset - executableLoad.Header.Offset)
+        {
+            throw new InvalidOperationException("The static callback text is not consistently mapped by its executable load.");
+        }
+
+        var programHeaderTableSize = checked((int)(file.Header.ProgramHeaderCount
+            * file.Header.ProgramHeaderEntrySize));
+        var programHeaderOffset = checked(((ulong)bytes.Length + sizeof(ulong) - 1)
+            & ~(ulong)(sizeof(ulong) - 1));
+        var expandedProgramHeaderCount = checked((ushort)(file.Header.ProgramHeaderCount + 1));
+        var expandedProgramHeaderEnd = checked(programHeaderOffset
+            + ((ulong)expandedProgramHeaderCount * file.Header.ProgramHeaderEntrySize));
+        Array.Resize(ref bytes, checked((int)expandedProgramHeaderEnd));
+        fixtureBytes.AsSpan(checked((int)file.Header.ProgramHeaderOffset), programHeaderTableSize)
+            .CopyTo(bytes.AsSpan(checked((int)programHeaderOffset), programHeaderTableSize));
+        BinaryPrimitives.WriteUInt64LittleEndian(
+            bytes.AsSpan(ElfHeaderOffsets.ProgramHeaderOffset),
+            programHeaderOffset);
+        BinaryPrimitives.WriteUInt16LittleEndian(
+            bytes.AsSpan(ElfHeaderOffsets.ProgramHeaderCount),
+            expandedProgramHeaderCount);
+
+        WriteProgramHeader(
+            bytes,
+            programHeaderOffset,
+            file,
+            executableLoad.Index,
+            ElfConstants.PtLoad,
+            executableLoad.Header.Flags & ~ElfConstants.PfX,
+            executableLoad.Header.Offset,
+            executableLoad.Header.VirtualAddress,
+            text.Offset - executableLoad.Header.Offset,
+            text.Address - executableLoad.Header.VirtualAddress,
+            executableLoad.Header.Alignment);
+        WriteProgramHeader(
+            bytes,
+            programHeaderOffset,
+            file,
+            file.Header.ProgramHeaderCount,
+            ElfConstants.PtLoad,
+            ElfConstants.PfR | ElfConstants.PfX,
+            text.Offset,
+            text.Address,
+            text.Size,
+            text.Size,
+            sizeof(uint));
         return bytes;
+    }
+
+    private static void WriteProgramHeader(
+        byte[] bytes,
+        ulong programHeaderOffset,
+        ElfFile file,
+        int index,
+        uint type,
+        uint flags,
+        ulong offset,
+        ulong address,
+        ulong fileSize,
+        ulong memorySize,
+        ulong alignment)
+    {
+        var start = checked((int)(programHeaderOffset
+            + ((ulong)index * file.Header.ProgramHeaderEntrySize)));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(start), type);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(start + 4), flags);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 8), offset);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 16), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 24), address);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 32), fileSize);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 40), memorySize);
+        BinaryPrimitives.WriteUInt64LittleEndian(bytes.AsSpan(start + 48), alignment);
     }
 
     public bool TryResolveFunctionOwner(

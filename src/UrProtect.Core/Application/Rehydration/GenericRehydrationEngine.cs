@@ -447,6 +447,8 @@ public static class GenericRehydrationEngine
                 source,
                 document,
                 decoded.Snapshot,
+                expectedProfile,
+                expectedEntrySymbol,
                 indirectCallFunctionOwnerEvidenceProvider,
                 diagnostics)
             || !HostContextCallbackOwnerValidator.ValidateSourceElf(
@@ -1730,6 +1732,8 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
+        ProtectedImageProfile expectedProfile,
+        string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
         DiagnosticBag diagnostics)
     {
@@ -1797,6 +1801,8 @@ public static class GenericRehydrationEngine
             selectedRanges,
             sourceInstructions,
             diagnostics,
+            expectedProfile,
+            expectedEntrySymbol,
             indirectCallFunctionOwnerEvidenceProvider);
     }
 
@@ -1806,6 +1812,8 @@ public static class GenericRehydrationEngine
         IReadOnlyList<SemanticSourceRange> selectedRanges,
         IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
         DiagnosticBag diagnostics,
+        ProtectedImageProfile expectedProfile,
+        string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
     {
         var functionEntries = snapshot.AddressMap.Functions
@@ -1874,15 +1882,29 @@ public static class GenericRehydrationEngine
             }
 
             var functionEnd = functionStart + functionSize;
+            var hostContextEntrySymbol = expectedEntrySymbol ?? HostContextContract.EntrySymbol;
+            var isExactHostContextEntry = expectedProfile == ProtectedImageProfile.HostContextEntry
+                && sourceSymbols.Any(symbol => symbol.IsDynamic
+                    && string.Equals(symbol.Name, hostContextEntrySymbol, StringComparison.Ordinal));
+            var hostContextEntryEvidence = isExactHostContextEntry
+                ? HostContextProofContextFactory.TryCreate(
+                    source,
+                    expectedProfile,
+                    hostContextEntrySymbol)?.ClosedEntryEvidence
+                : null;
             var evidenceRows = new List<Aarch64IndirectCallClosedEntryEvidence>();
             foreach (var sourceSymbol in sourceSymbols)
             {
-                if (!indirectCallFunctionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
+                Aarch64IndirectCallClosedEntryEvidence? evidence;
+                var hasEvidence = isExactHostContextEntry
+                    ? (evidence = hostContextEntryEvidence) is not null
+                    : indirectCallFunctionOwnerEvidenceProvider.TryProveClosedFunctionEntry(
                         source,
                         sourceSymbol,
                         functionStart,
                         functionEnd,
-                        out var evidence)
+                        out evidence);
+                if (!hasEvidence
                     || evidence is null
                     || evidence.FunctionStart != functionStart
                     || evidence.FunctionEnd != functionEnd

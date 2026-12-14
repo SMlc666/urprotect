@@ -494,9 +494,9 @@ class RealSampleProtectionOutcomeTests(unittest.TestCase):
             "size": 176,
         }
         producer_message = (
-            "BLR target provenance requires a source-digest-bound closed-entry inventory covering "
-            "incoming direct-control-flow and exception/unwind landing-pad transfers for the selected "
-            "extent; current symbol/FDE and relocation evidence does not establish that inventory."
+            "BLR target provenance requires a source-digest-bound closed-entry inventory. "
+            f"Producer disposition for source SHA-256 {'A' * 64}: "
+            "function-owner-unmodeled-unwind-section:.gcc_except_table."
         )
         function = {
             "table": identity["table"],

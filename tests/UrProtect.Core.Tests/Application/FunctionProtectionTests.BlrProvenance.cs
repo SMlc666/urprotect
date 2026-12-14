@@ -213,6 +213,12 @@ public sealed partial class FunctionProtectionTests
             throw new InvalidOperationException("The test function has no bounded end.");
         }
 
+        proofContext = AttachSyntheticClosedEntryEvidenceForAnalysisTest(
+            file,
+            selectedFunction,
+            functionEnd,
+            proofContext);
+
         var unwindProvider = new UnwindFdeOwnerEvidenceProvider(file);
         var ownerProvider = CreateTestClosedEntryEvidenceProvider(
             file,
@@ -222,6 +228,48 @@ public sealed partial class FunctionProtectionTests
             new IndirectCallFunctionOwnerEvidenceProvider(unwindProvider));
         return new Aarch64FunctionAnalyzer(decoder ?? new AsmStoneAdapter(), unwindProvider, ownerProvider)
             .Analyze(file, selectedFunction, proofContext);
+    }
+
+    private static Aarch64HostContextProofContext? AttachSyntheticClosedEntryEvidenceForAnalysisTest(
+        ElfFile file,
+        ElfFunctionSymbol selectedFunction,
+        ulong functionEnd,
+        Aarch64HostContextProofContext? proofContext)
+    {
+        if (proofContext is null
+            || proofContext.ClosedEntryEvidence is not null
+            || !proofContext.MatchesSource(file)
+            || !proofContext.MatchesEntry(selectedFunction)
+            || selectedFunction.Value > ulong.MaxValue - selectedFunction.Size
+            || functionEnd != selectedFunction.Value + selectedFunction.Size)
+        {
+            return proofContext;
+        }
+
+        // These tests isolate selected-function provenance behavior. The real
+        // source inventory is tested separately; make the test-only closure
+        // assumption explicit so an absent production inventory cannot mask
+        // the analyzer behavior under test.
+        var evidence = new Aarch64IndirectCallClosedEntryEvidence(
+            selectedFunction.Value,
+            functionEnd,
+            proofContext.SourceSha256,
+            "test-fixture:synthetic-closed-entry-inventory");
+        return new Aarch64HostContextProofContext(
+            proofContext.EntryFunction,
+            proofContext.SourceSha256,
+            proofContext.AbiVersion,
+            proofContext.MinimumContextSize,
+            proofContext.ThreadLifetimeContextSize,
+            proofContext.StructSizeOffset,
+            proofContext.CapabilitiesOffset,
+            proofContext.UserDataOffset,
+            proofContext.EmitDiagnosticCallbackOffset,
+            proofContext.CreateImageThreadCallbackOffset,
+            proofContext.JoinImageThreadCallbackOffset,
+            proofContext.ThreadLifetimeCapabilityMask,
+            evidence,
+            proofContext.ClosedEntryFailureDiagnostic);
     }
 
     private sealed class TestClosedEntryFunctionOwnerEvidenceProvider(

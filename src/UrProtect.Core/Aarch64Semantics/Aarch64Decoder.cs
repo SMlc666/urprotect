@@ -544,16 +544,14 @@ public sealed class AsmStoneAdapter : IAarch64Decoder
             return false;
         }
 
-        if (!isStore
-            && (SameArchitecturalRegister(registers[0], registers[1])
-                || reference.WritesBack
-                    && registers.Any(register => SameArchitecturalRegister(register, reference.Base))))
+        if ((!isStore && SameArchitecturalRegister(registers[0], registers[1]))
+            || (reference.WritesBack
+                && registers.Any(register => SameArchitecturalRegister(register, reference.Base))))
         {
-            // Pair-load destinations must be distinct from one another and
-            // from a writeback base. A constrained-unpredictable duplicate
-            // destination cannot carry trusted per-lane register provenance.
-            // Compare architectural register identity, not W/X operand views:
-            // Wn and Xn name the same register even though their widths differ.
+            // Pair-load destinations must be distinct. For either a load or
+            // store, a writeback base must not alias a data lane: that
+            // constrained-unpredictable shape cannot carry trusted per-lane
+            // stack provenance. Compare architectural identity, not W/X views.
             return false;
         }
 

@@ -85,6 +85,11 @@ BLR_CLOSED_ENTRY_INVENTORY_MESSAGE = (
     "direct-control-flow and exception/unwind landing-pad transfers for the selected extent; current "
     "symbol/FDE and relocation evidence does not establish that inventory."
 )
+BLR_CLOSED_ENTRY_INVENTORY_FAILURE = re.compile(
+    r"^BLR target provenance requires a source-digest-bound closed-entry inventory\. "
+    r"Producer disposition for source SHA-256 (?P<sha256>[A-F0-9]{64}): "
+    r"(?P<disposition>function-owner-[A-Za-z0-9-]+(?::[A-Za-z0-9._-]+){0,3})\.$"
+)
 BLR_CLOSED_ENTRY_INVENTORY_SUMMARY = (
     "BLR target provenance requires a source-bound closed-entry inventory for direct-control-flow, "
     "exception, and unwind transfers."
@@ -1052,29 +1057,31 @@ def _normalized_producer_outcome(
     message = diagnostic.get("message")
     if not isinstance(code, str) or not DIAGNOSTIC_CODE.fullmatch(code) or not isinstance(message, str):
         return UNKNOWN_PRODUCER_OUTCOME.copy()
-    if SAFE_MESSAGE.fullmatch(message):
+    if code == "IndirectTargetUnresolved" and (
+        message == BLR_CLOSED_ENTRY_INVENTORY_MESSAGE
+        or BLR_CLOSED_ENTRY_INVENTORY_FAILURE.fullmatch(message) is not None
+    ):
+        if (
+            classification != "CandidateNeedsValidation"
+            or "offset" not in diagnostic
+            or not _closed_entry_failure_is_bound_to_producer_report(
+                function,
+                diagnostic,
+                producer_report,
+            )
+        ):
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
+        sanitized_message = BLR_CLOSED_ENTRY_INVENTORY_SUMMARY
+    elif SAFE_MESSAGE.fullmatch(message):
         sanitized_message = message
     elif code == "IndirectTargetUnresolved":
-        if message == BLR_CLOSED_ENTRY_INVENTORY_MESSAGE:
-            if (
-                classification != "CandidateNeedsValidation"
-                or "offset" not in diagnostic
-                or not _closed_entry_failure_is_bound_to_producer_report(
-                    function,
-                    diagnostic,
-                    producer_report,
-                )
-            ):
-                return UNKNOWN_PRODUCER_OUTCOME.copy()
-            sanitized_message = BLR_CLOSED_ENTRY_INVENTORY_SUMMARY
-        else:
-            match = BLR_TARGET_PROVENANCE.fullmatch(message)
-            if match is None:
-                return UNKNOWN_PRODUCER_OUTCOME.copy()
-            registers = [int(value) for value in re.findall(r"(?:^|,)x([0-9]{1,2})=", match.group("registers"))]
-            if not registers or registers != sorted(set(registers)):
-                return UNKNOWN_PRODUCER_OUTCOME.copy()
-            sanitized_message = match.group("summary")
+        match = BLR_TARGET_PROVENANCE.fullmatch(message)
+        if match is None:
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
+        registers = [int(value) for value in re.findall(r"(?:^|,)x([0-9]{1,2})=", match.group("registers"))]
+        if not registers or registers != sorted(set(registers)):
+            return UNKNOWN_PRODUCER_OUTCOME.copy()
+        sanitized_message = match.group("summary")
     else:
         return UNKNOWN_PRODUCER_OUTCOME.copy()
     normalized_diagnostic: dict[str, Any] = {"code": code, "message": sanitized_message}

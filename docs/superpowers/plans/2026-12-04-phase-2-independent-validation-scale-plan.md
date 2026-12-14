@@ -886,7 +886,7 @@ The confirmation re-review 4 fixes close three additional soundness/work gaps. `
 | Fallthrough from the preceding executable instruction into selected entry | Closed by scan. | The preceding word is checked across the full executable load, including section-boundary cases; a possible fallthrough rejects. |
 | `BR`, indirect calls (including BLRAA/BLRAB/BLRAAZ/BLRABZ), `RET Xn`, and return gadgets | Closed by fail-closed/source proof. | Every decoded indirect call is inventoried at analysis and publication. Only canonical BLR can use a recognized source-rederived owner contract; authenticated call forms reject. Unselected computed transfers and selected non-call computed transfers reject. Self-target BLR rejects. Non-X30 `RET` rejects. X30 address/continuation state is followed across decoded direct flow and modeled calls; returns with unknown or selected-interior X30 reject, and an external exit is accepted only when X30 is proven external to the selected extent. |
 | Returns through saved X30 in a local stack frame | Closed for modeled stack transfers; unknown cases fail closed at the eventual return. | Decoder memory-effect classifications drive stack-slot updates, including CAS/SWP conditional writes and LDADD-style read/modify/write instructions. A call with an escaped stack-derived pointer invalidates saved-slot facts because the callee memory effect is unknown. Only an exact full-width 64-bit X30 reload restores saved provenance; W30 loads/pair loads make it unknown. |
-| `DT_INIT`, `DT_FINI`, `DT_PREINIT_ARRAY`, `DT_INIT_ARRAY`, `DT_FINI_ARRAY`, section-backed constructor/destructor arrays, and RELATIVE relocations into arrays | Closed by loader metadata inspection and route roots. | Array extents and slots must be bounded/file-backed and loader-stable; writable arrays require exact PT_GNU_RELRO coverage. Dynamic and section relocation rows are indexed once under a 262,144 examined-row cap; slot lookups do not rescan the tables. RELATIVE destinations are resolved. A selected target, unsupported relocation, duplicate/incomplete tag pair, or unbounded array rejects. Other in-image lifecycle functions become route-analysis roots. |
+| `DT_INIT`, `DT_FINI`, `DT_PREINIT_ARRAY`, `DT_INIT_ARRAY`, `DT_FINI_ARRAY`, section-backed constructor/destructor arrays, and RELATIVE relocations into arrays | Closed by loader metadata inspection and route roots. | Array extents and slots must be bounded/file-backed and loader-stable; writable arrays require exact PT_GNU_RELRO coverage plus a runtime-loader profile (one PT_INTERP, or an ET_DYN shared object loaded by another image's linker). Static PIE writable RELRO is not stable. Dynamic and section relocation rows are indexed once under a 262,144 examined-row cap; slot lookups do not rescan the tables. RELATIVE destinations are resolved. A selected target, unsupported relocation, duplicate/incomplete tag pair, or unbounded array rejects. Other in-image lifecycle functions become route-analysis roots. |
 | IRELATIVE and GNU IFUNC resolver-return pointers | Fail closed. | All image-local IRELATIVE relocations and defined GNU IFUNC symbols invalidate this inventory until the dynamic resolver's returned function pointer is modeled. |
 | Relocation-backed data pointers, RELR slots, raw aligned data words, and vtable/function-pointer entries | Closed for image-local consumers; fail closed for selected-range references where resolved. | Relocation targets into the selected extent and raw aligned non-executable-load pointers into its interior reject. A bare exact-entry pointer is not itself execution; any in-image unbounded indirect consumer rejects, while selected BLR consumers require the rederived exact-owner proof. External consumers are outside scope. |
 | Personality routines, LSDA landing pads, ARM exidx/extab, exception-return instructions | Fail closed. | CIE augmentation is limited to empty or `zR`, FDE augmentation payload and landing-pad sections reject, and in-image `SVC`, `ERET`, `DRPS`, `HVC`, `SMC`, `BRK`, and `HLT` transfers reject. Exactly one FDE must cover the selected extent. |
@@ -1619,7 +1619,7 @@ mismatched dynamic-table count remains unresolved by full resolution.
 | tig `dynsym:197` | `d36b018e87b56f3eb8b0012a101340b36e9550b3f58453c852c1a07318fb6530` / `3eb43ddbeff2694ecfde5bb2f4aaeff3c691639097e921574779971d9aa53321` | passed; `bd483c01de8a54d80cb5bd89c5fbb59242aa3662ad52c41198bb4fc655e3a7` | passed; `93eacb5bb80eb3cf264f2413c8b37ee5bf105251808c2e67a8681766178ff4b2` | passed; Native Image matches candidate |
 | lua `dynsym:107` | `fbcf06f6b3b6c61f7dad18ddbbd1e4c01f96a676554165fd6a96d77683e8381b` / `d87e5457eff445c700882d6c37d5fcd151ed722e4f518523310f2680c28a158f` | passed; `bd4e3e2a06e2417be87038cd72847457525284fb8ad1ea5cdb2946f8cc6ea696` | passed; `845aa8d11cd2ec39c96a38d1ee846d535771edd0c37981cf346ed98a5f069049` | passed; Native Image matches candidate |
 
-At the final documentation checkpoint, the latest hosted observation is run
+At the prior PR #62 documentation checkpoint, the latest hosted observation was run
 [#49029356127](https://github.com/SMlc666/urprotect/actions/runs/49029356127),
 PR #62 `pull_request`, branch `feat/bl-no-fallthrough`, full head
 `3d58203fab9b3b14e0516f52d83e674e2150aa8a`, conclusion `success`: 18
@@ -1630,3 +1630,863 @@ HostContext tuples; and the real-sample gate checked 100 projects and all
 layers. This run predates round-8 local edits. Run #49024295557 remains
 historical and records the previous enumeration and architecture failures.
 The code checkpoint is `5f5dc8f`; the docs/evidence checkpoint follows it.
+
+## Elimination slice 10 — bounded closed-entry inventory producer for six BLR rows
+
+**Scope.** Establish source-digest-bound closed-entry evidence for the exact
+locked rows below, using bounded production evidence. Keep the existing
+selected-call owner contracts and publication-time source rederivation. This
+slice does not enumerate every BLR owner in an image, broaden selectors, close
+`child.general-ownership`, or claim impossibility for an unresolved callback.
+
+**Locked source and call facts before changes:**
+
+| Row | Source SHA-256 | Selected extent | Selected BLR fact | Existing disposition |
+|---|---|---|---|---|
+| aria2 `dynsym:27` | `208b455e3d64bb505877a6baed3a3778be51dcbdc6520e03c23a26fe8b9d06f2` | `0x1200+0xb0` | X3 at file offset 4,740; X0 object → vtable → slot `+32` | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; object class and virtual-slot target set are unbounded by retained source evidence. |
+| cpio `dynsym:141` | `e5762e8c23a05bdb78a7e3c1cbf2308c31d30d7801e513905ca1ddfdb93620b3` | `0x166e0+0xd70` | X3 at 92,644; X28 parser state → callback loaded from malloc-backed descriptor state | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; descriptor callback set is not source-bound. |
+| gnu-tar `dynsym:240` | `fa2df5eddc2295398bf869b103818b45184cfaa99ec66ae1af7ed3bdf4c94423` | `0x3fd90+0xd68` | X3 at 262,292; its own parser-state callback load from X28 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; descriptor callback set is not source-bound. |
+| git `dynsym:262` | `54af380ba6ca1b36305358e99427a31ae4b0af5dc5cb6d0198c6f2f16e97651d` | `0x27aa60+0xbc` | X2 at 2,599,656; RELATIVE slot `0x3a13f0` contains `0x27a360`, an exact executable FDE start | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; the slot is outside `PT_GNU_RELRO` and cannot be treated as immutable. |
+| caddy `dynsym:140` | `3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6` | `0x4714f0+0x20` | X2 at `0x4714f8`; exact Go pclntab owner `runtime.rt0_go` at `0x46e090` | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; exact owner exists, but production closed-entry evidence is absent. |
+| git-lfs `dynsym:83` | `6a21bba71cee1c3cfab6ab0bc3c94e4d72d9d82d5440e3c1d68f8faf6d7ddd1c` | `0x4684a0+0x20` | X2 at `0x4684a8`; exact Go pclntab owner `runtime.rt0_go` at `0x465050` | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; exact owner exists, but production closed-entry evidence is absent. |
+
+All six exact archive hashes and extracted-member hashes were rechecked before
+this slice's investigation. Fresh Release `protect` replays exited 4 for all
+six with the existing closed-entry `IndirectTargetUnresolved` diagnostic and
+published no candidate. These are static x86-64-host observations, not target
+runtime evidence.
+
+The generic producer now limits source files to 16 MiB, allocated executable
+section bytes to 4 MiB total, route facts to 1,000,000, route-identity material
+to 8 MiB, and the X30 route graph to 1,048,576 instructions. Its executable-
+data probe is capped at 4 MiB. The Go path limits sources to 64 MiB, executable
+sections to 32 MiB, pclntab to 64 MiB, functions to 2,000,000, route facts to
+1,000,000, route material to 32 MiB, LR-route instructions to 1,048,576, and
+its executable-data probe to 32 MiB. Both paths bound raw pointer scans by the
+source-size cap. The generic path decodes every word only in bounded allocated
+executable sections mapped by a unique `PF_X PT_LOAD`. Each executable load
+must be file-backed without a memory tail, aligned, non-overlapping, and
+contain a mapped allocated executable section; a data-only load leaves
+inventory unavailable. Allocated non-`SHF_EXEC` sections in `PF_X` loads are
+bounded-probed for control-transfer and exception encodings. Raw aligned
+pointer checks cover non-code bytes and gaps in `PF_X` loads as well as
+non-executable loads. Non-allocated metadata is skipped because it is not
+runtime-mapped. These probes do not decode data sections as functions or build
+a general BLR owner set. `PT_LOAD` flags remain the memory-permission
+authority. Uncovered roots, direct targets, fallthroughs, required routes into
+section gaps, ambiguous mappings, probe-budget exhaustion, and unsupported
+unwind sections leave the inventory unavailable.
+The locked Git image has 3,756,992 source bytes and 3,612,792
+executable bytes; Git LFS has 10,502,464 source bytes and 10,074,448 executable
+bytes; Caddy has 35,359,864 source bytes and 34,711,428 executable bytes, so
+the Go-specific path is needed for the latter two. GNU tar's 507,088 executable
+bytes fit the new instruction cap. These bounds do not establish absence of
+computed routes. The raw executable-byte probe also found direct calls from
+outside cpio, GNU tar, and Git into the exact selected entry; entry-start calls
+are distinct from interior bypasses.
+
+**Whole sibling surface enumerated before patching; current dispositions after review fixes:**
+
+The full route, lifecycle, and memory-effect surface was enumerated before the
+producer changes. The table below retains that coverage and records the
+fail-closed dispositions after review-fix checkpoints `1270131`, `eb16965`,
+`fad9575`, `7a2ffa6`, `adab292`, `01aac5b`, `3938c14`, `2bab8eb`, `578e792`,
+`44ab92d`, `e648618`, `51db36e`, `d90dd1c`, `5996ae3`, `a10a27d`,
+`bd80f01`, `e738763`, `06ebdec`, `f6e2e6a`, `5f7ad7f`, `b09dbce`,
+`7ca5ab7`, `f054b1e`, `40e9745`, `4516620`, `d17f7ec`, `c8557a5`,
+`50ca779`, `0ae6f5d`, `a67cc38`, and `63a1c7b`.
+
+| Shared entry/transfer surface | Disposition |
+|---|---|
+| ELF `e_entry`; dynamic/static symbols and aliases | `e_entry` is a root for executable ELF kinds; a `SharedObject`'s header entry is not a dynamic-loader transfer. Every defined non-local dynamic symbol is an entry root regardless of type or size when it maps executable code; non-executable data values are not treated as code roots, and uncovered executable roots fail closed. Defined function and lifecycle roots remain bounded. Every `GetEntryRoots.AddRoot` source, including symbols, FDEs, lifecycle arrays, IRELATIVE, and IFUNC, rejects an address in a PLT code range. A selected-range interior alias rejects. An exact entry alias is accepted only when identity and root seeding remain unambiguous; the selected dynamic row remains the sole HostContext ABI seed. Go protected-range ingress also checks every defined non-local dynsym root, including NOTYPE and zero-size rows. |
+| Executable `PT_LOAD` bytes outside a mapped allocated executable section | Treat `PT_LOAD` flags as runtime memory-permission authority. Every executable load must be file-backed without a memory tail, aligned, non-overlapping, and contain a mapped allocated executable section; isolated data-only loads fail closed. Require every executable section to map exactly once to a load, every word to decode, and `e_entry`, defined-function/lifecycle/FDE roots, direct targets, and fallthroughs into executable memory to resolve to an exact decoded instruction. Aligned direct or validated-table targets in data, executable gaps, or unmapped space fail closed. Allocated non-`SHF_EXEC` sections sharing `PF_X` loads are bounded-probed for control-transfer/exception encodings. Raw aligned data-pointer checks include non-code regions and gaps in `PF_X` loads; non-allocated metadata is skipped because it is not runtime mapped. These bounded scans do not treat data as functions or create a general BLR-owner set. |
+| Direct `B`, conditional `B`, `BL`, compare/test branches, and direct tail transfers | Enumerate source targets across bounded executable loads. Every direct or validated-table target must be aligned, lie in an executable `PT_LOAD`, and name an exact decoded instruction; data, gaps, and unmapped targets leave the inventory unavailable, including a selected `BL` destination. A source-derived edge into a selected interior rejects; an edge to the exact function start is a modeled entry root with its LR/call disposition retained. Selected-local edges remain in the selected CFG. A direct PLT call retains its separate exact validated-stub-entry contract. |
+| Fallthrough from the preceding executable word | Keep the word-boundary check across section boundaries. A fallthrough to the exact selected start is represented as an entry route only when the producer can model it; otherwise the inventory stays unavailable. A route into the interior rejects. Fallthrough from outside a PLT code range into it rejects; internal PLT fallthrough remains modeled. |
+| `BR`, `BLR`, authenticated `BLRAA/BLRAB/BLRAAZ/BLRABZ`, and other computed transfers | The selected BLR uses its exact source owner proof. Authenticated forms have no owner contract and fail closed. Nonselected computed transfers fail closed except exact executable PLT `BR X17` stubs, the strict undefined weak-function `GLOB_DAT` `ADRP/LDR/CBZ/MOV/BR X16` hook, and Go's validated bounded read-only indexed `BR X27` table routes. An admitted direct call may target PLT code only at a validated exact stub entry; roots and outside fallthrough into PLT code reject. Go indexed-table destinations exclude every PLT code address, including exact stub starts, across direct, constant-index, CFG-guarded, and validated relocation-backed table paths. Weak-hook routes require exact hook entry, no mid-sequence ingress, the expected mnemonic/register and complete sequence, and exclusive RELA/RELR writer proof; weak-GOT additionally requires one `PT_INTERP`, an exact writable file-backed slot covered by one `PT_GNU_RELRO` with matching file offset, and no same-name loader-visible definition in dynamic symbols or the at-most-2,000,000 bounded `SHT_SYMTAB` rows, including non-function symbols; malformed or over-budget tables fail closed. Go table routes require the exact guard/base/load chain, immutable table bytes, and validated destinations. The bounded Go CFG follows intra-owner BL targets and validated sibling B.HI/constant-index `BR X27` edges; a reachable unmodeled sibling indirect branch or out-of-range index fails closed. An FDE bounds the call site's source only, never its BLR destination. Git's observed sibling BLR at `0x207c4` (`LDR X3,[X19,#8]; BLR X3`) reads from 141 RELATIVE pointer slots in writable `.data` outside RELRO; initial values do not prove runtime immutability. Do not collect a general image-wide BLR owner set. |
+| Go `runtime.asyncPreempt` saved-PC restore, runtime callbacks, and indexed `BR X27` transfers | PCLN/FDE membership does not bound a saved PC or callback destination. Runtime `BLR`, authenticated branches, `SVC`, resume/callback branches, and other computed transfers fail closed unless they match an exact supported route; the former startup-main/no-return waiver is removed. A bounded read-only indexed X27 table is accepted only after exact compare/guard, ADRP/ADD base, indexed-load, immutability, and destination checks. The owner-bounded CFG includes reachable intra-function BL targets and validated sibling B.HI/constant-index X27 table edges; reachable unmodeled sibling indirect branches reject. Observed Caddy/Git-LFS tables have 13 entries at `0x405624`/`0x4046e4` and 10 at `0x406afc`/`0x405bbc`; these addresses describe the prior locked-image evidence, not a generalized table-owner claim. |
+| `RET X30`, non-default `RET Xn`, X30 values, saved-link slots, and call continuations | Model ordinary X30 returns only. Run LR route closure over generic decoded roots and across sibling Go functions plus modeled call targets. Propagate state only over modeled roots/reachable edges; every decoded word is still checked for unsupported computed transfers and structural direct/fallthrough routes. Joins preserve a known X30 address unless each incoming address is independently safe; undecoded `PF_X` addresses cannot merge to `SafeExit`, except an authentic BL/BLR continuation at the exact start of a source-validated Go terminal-undefined suffix. Returns and external exits reject other X30 destinations in undecoded executable memory, PLT/weak-hook entries or interiors, and guarded Go-transfer interiors. Unknown, selected-interior, unmapped-executable, and unmodeled call-continuation values reject. Restore only exact full-width X30 provenance from the exact slot/lane; W30, duplicate destinations, pair/writeback ambiguity, or uncertain memory effects make provenance unknown. X30 pointer loads additionally require a unique file-backed loader-stable slot: read-only slots, or writable exact-RELRO slots when a runtime linker applies relocations and seals them (one `PT_INTERP`, or an `ET_DYN` shared object loaded by another image's linker). Static PIE writable RELRO is not stable. Dynamic RELATIVE slots require symbol index zero, nonnegative addend, and exclusive writer ownership; section-backed pointers require ABS64, a valid ordinary in-range section index or `SHN_ABS`, and checked signed `S+A`; reserved indices fail closed. Plain 64-bit LDR offset/pre-index uses base plus offset, post-index uses the pre-update base, and unsupported addressing modes fail closed. |
+| `DT_INIT`, `DT_FINI`, dynamic preinit/init/fini arrays, and section-backed `.preinit_array`, `.init_array`, `.fini_array`, `.ctors`, and `.dtors` | Require unique bounded tags, file-backed aligned slots, exact loader-stable ownership, and exact relocation resolution under the existing aggregate byte/slot budget. Writable arrays require exact RELRO plus a runtime-loader profile: one `PT_INTERP`, or an `ET_DYN` shared object loaded by another image's linker. Static PIE writable RELRO is not stable. Every resolved in-image target is a root; a selected target or unsupported slot rejects. |
+| Dynamic and section relocations, RELR/Android RELR, data pointers, raw aligned words, vtables, and function-pointer entries | Reuse the shared bounded relocation index and full write-range checks, including RELR writers. Classify relocation targets by type: only supported absolute pointer kinds resolve as pointer values; defined symbols must use `SHN_ABS` or a valid ordinary in-range section index; reserved indices including `SHN_COMMON` and unresolved `SHN_XINDEX` fail closed. Unresolved imports keep only the narrow `GLOB_DAT`/`JUMP_SLOT` disposition. Known PC-relative/instruction/TLS kinds do not use a generic `S + A` rule, and unknown or unsupported write kinds fail closed. Lifecycle arrays keep their own bounded reader and root checks; weak-GOT slots keep exact RELRO and writer proofs; Go tables keep read-only program-range validation. A pointer alone is not execution; unknown computed consumers remain unresolved. No table-owner enumeration is inferred. |
+| IRELATIVE and defined GNU IFUNC resolver results | Reject until the loader's returned target is modeled. Do not infer a target from resolver body bytes or an FDE. |
+| PLT/PLT0 lazy binding and `JUMP_SLOT` transfers | Keep exact PLTGOT header, whole-stub-entry, ingress, instruction, RELA/RELR writer, and relocation ownership checks. Entry roots and outside fallthrough into PLT code reject; a source-validated transfer may enter only a canonical exact stub start, while PLT-internal flow is retained. An unresolved in-image computed transfer remains a closed failure; the dynamic loader itself is outside the source-image inventory. |
+| `.eh_frame`, FDEs, CIE augmentation, personality/LSDA, `.gcc_except_table`, ARM exidx/extab, `SVC`, `ERET`, `DRPS`, `HVC`, `SMC`, `BRK`, and `HLT` | Require exactly one source-derived selected FDE when unwind metadata is present and no unmodeled landing-pad/exception route. Go `SVC` and exception returns have no blanket function-name waiver. Malformed or unsupported metadata retains its precise diagnostic; otherwise the inventory is unavailable. |
+| `setjmp` buffers, `longjmp`, `setcontext`, kernel signal delivery, vDSO return, external handlers, and external DSO/host callback re-entry | In-image computed/exception routes remain fail-closed. External implementations and process-wide callers remain outside the declared image-local claim; no process-wide closure is claimed. |
+
+**Memory effects shared by the entry-route proof:**
+
+| Effect family | Required handling |
+|---|---|
+| Scalar stores and GPR `STP`/`STNP` offset, pre-index, and post-index forms | Invalidate every overlapping saved-X30 and stack-base spill slot using the complete byte footprint and ordered lanes. Preserve zero-register placeholders. |
+| Conditional and read/modify/write memory effects, including CAS/CASP, SWP, LDADD, and STXP families | Treat each conditional or atomic effect as a write for overlap invalidation. Unknown width, alias, or multi-lane footprint clears affected facts. |
+| Scalar loads and GPR `LDP`/`LDNP` forms | Restore only exact full-width X30 provenance from the exact slot/lane. Stack-base alias checks use the complete two-lane read footprint for LDP/LDNP/LDPSW and supported exclusive pair forms, including separately projected register lanes; unknown lane counts fail closed. W30, duplicate destinations, unmodeled second outputs, lane ambiguity, malformed pair shape, or writeback/data alias makes provenance unknown. |
+| SP updates, W/X register aliases, stack-derived address copies, and writeback bases | Track checked 64-bit ADD/SUB-immediate operations from a tracked SP-derived base, including its displacement, and pure 64-bit MOV aliases. Unsupported SP writes, including masks and unmodeled arithmetic, clear the SP offset. Track `SUB`-from-SP escapes, MOVZ halfword shifts using unsigned wide values before bounded-index checks, and architectural register identity. Apply writeback invalidation after data outputs so same-instruction outputs cannot restore stale state. Every W-register write clears address provenance instead of retaining a truncated X-register fact. `ABS64` addend magnitude handles `long.MinValue` without throwing and returns `Unsupported` for an unrepresentable target. |
+| Calls and escaped stack pointers | Set X30 to the call continuation. Bounded exact-local summaries join all returning paths and retain old caller-slot facts only when unchanged on each path. New stack-base spills propagate only when identical across every return; X0-X29 stack-base facts are conservatively merged, with disagreement represented as unknown and returned to the caller. Consistent new spills remain tracked at every caller-relative offset, including below callee-entry SP. A divergent spill, escaped alias, missing return, or over-budget summary fails closed. Unresolved BLR and unknown-ABI calls invalidate caller slots. A source-proved canonical BLR owner callsite or exact validated AAPCS stub retains caller facts only with known SP, no stack-base spills or X0-X29 aliases, and no saved-X30 or address spill below SP. Preserve X19-X29 provenance only across those exact AAPCS routes; Go and unknown-ABI calls clear it. The indirect-call owner prepass lacks a bounded callee memory-write summary, so every direct or indirect call clears stack-stored owner facts. Only selected exact-owner canonical BLR proofs create validated AAPCS callsites; authenticated calls remain inventoried but fail the owner gate, and the shared LR consumer independently checks canonical BLR. Decoder outputs and condition-flag effects include extended arithmetic and conditional compare forms. |
+| Unknown memory effects, non-GPR destinations, opaque side effects, and unclassified decoder families | Fail closed or invalidate all facts they can affect; never retain a saved return because a decoder omitted an output. |
+
+Review 6 adds three shared producer guards. The LR route analyzer used by both
+Generic and Go inventories snapshots every GPR output's address and stack-base
+facts from the pre-instruction state before the memory-effect transfer. Every
+LDP/LDNP lane therefore uses the same pre-state, even when SP or a destination
+register aliases the memory base; writeback and lane ordering cannot shift a
+subsequent slot lookup. Its sibling paths include scalar loads, pair loads,
+X30 slot restoration, pair stores, stack-base spills, output invalidation, and
+writeback-base invalidation.
+
+The Go indexed-X27 CFG clears X30 range facts on the intra-function callee
+edge, and clears X0–X30 range facts on the post-call continuation edge. XZR
+(register 31) remains untracked. Guard evaluation, all indexed-load sources,
+validated sibling table edges, and the independent selected-function LR walk
+retain their existing fail-closed boundaries. Lifecycle stability,
+HostContext relocated-pointer and weak-GOT routes, and relative-owner paths
+now require exactly one `PT_GNU_RELRO` header in the whole image when they
+rely on writable RELRO; a read-only
+file-backed range does not use this rule. A shared helper enforces the total
+header count for all three consumers.
+
+Relocation source provenance is explicit at both resolution layers:
+`BoundedRelocationOffsetIndex.TryResolve` and `TryGetRelocationTarget`. Only a
+dynamic `R_AARCH64_RELATIVE` row with symbol index zero and nonnegative addend
+resolves. A section-only RELATIVE row is unsupported. Dynamic symbols are read
+from `.dynsym`; section-only rows use their linked symbol table; a section
+symbol with `SHN_UNDEF` is unsupported and never falls back to a dynamic row.
+Exclusive dynamic writer checks and reserved-section-index checks remain in
+force.
+
+**Sibling proof/publication routes in scope:**
+
+- CLI/service planning reaches `Aarch64IndirectCallProofAnalyzer` through
+  `IndirectCallFunctionOwnerEvidenceProvider`; generic function owners,
+  Go-pclntab owners, RELATIVE slots, and the closed-entry evidence all remain
+  separate facts.
+- `HostContextProofContextFactory` remains exact-entry and HostContext-X0
+  specific. Planning and publication require that exact source-bound closed-
+  entry evidence; generic function-owner evidence cannot substitute for a
+  missing HostContext inventory or create a HostContext callback claim.
+- `GenericRehydrationEngine.ValidateClosedEntryForSelectedIndirectCalls`
+  independently rederives each retained selected BLR inventory from the source
+  before Native Image publication. Static-pointer, dynamic-import, RELATIVE,
+  HostContext callback, and exact TLSDESC validators keep their own contracts;
+  TLSDESC is not a generic-BLR bypass.
+- The bounded relocation index, lifecycle pointer reader, X30 route analyzer,
+  decoder memory-effect classifications, selected-function CFG, and publication
+  revalidation share the same source digest and must keep their existing row and
+  work budgets explicit.
+
+**Last verified six-row replay before review-follow-up fixes.** A fresh Release
+CLI build succeeded with zero warnings/errors. The six exact locked ELF inputs
+were replayed with `dynsym:<index>` selectors; each exited 4 at
+`firstFailureStage=SemanticPlan` with `output.published=false`. The reported
+producer reason is digest-bound diagnostic context only; it does not validate
+the inventory or authorize a BLR target. These outcomes predate review-fix
+checkpoints `1270131` and `eb16965`. The sanitized evidence no longer retains
+the raw locked members and
+the repository's acquisition/execution path is CI-only, so there is no fresh
+six-row replay claim for the review-follow-up code.
+
+| Row | Source SHA-256 | Selected BLR offset | Last local disposition before review-follow-up | First closed-entry disposition |
+|---|---|---:|---|---|
+| aria2 `dynsym:27` | `208b455e3d64bb505877a6baed3a3778be51dcbdc6520e03c23a26fe8b9d06f2` | 4,740 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unmodeled-unwind-section:.gcc_except_table` |
+| cpio `dynsym:141` | `e5762e8c23a05bdb78a7e3c1cbf2308c31d30d7801e513905ca1ddfdb93620b3` | 92,644 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:43C0:blr` |
+| gnu-tar `dynsym:240` | `fa2df5eddc2295398bf869b103818b45184cfaa99ec66ae1af7ed3bdf4c94423` | 262,292 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:B560:blr` |
+| git `dynsym:262` | `54af380ba6ca1b36305358e99427a31ae4b0af5dc5cb6d0198c6f2f16e97651d` | 2,599,656 | `CandidateNeedsValidation` / `IndirectTargetUnresolved`; no candidate | `function-owner-unbounded-computed-transfer:207C4:blr` (`LDR X3,[X19,#8]; BLR X3`) through a 141-slot RELATIVE pointer table at `0x3907f8..0x391530`; writable `.data` outside RELRO leaves runtime target mutability unproven. Selected RELATIVE slot `0x3a13f0` points to `0x27a360` but is outside `PT_GNU_RELRO`, and inventory stops before that separate slot check |
+| caddy `dynsym:140` | `3c8a48498afc65f8d7599a0bce6822d59f95b6bb5503438d4d0f883de565bbe6` | `0x4714f8` | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at 4,658,444; no candidate | Closed-entry inventory and exact `runtime.rt0_go` owner passed before later function-analysis rejection |
+| git-lfs `dynsym:83` | `6a21bba71cee1c3cfab6ab0bc3c94e4d72d9d82d5440e3c1d68f8faf6d7ddd1c` | `0x4684a8` | `CandidateNeedsValidation` / `FunctionAnalysisIncomplete` at 4,621,500; no candidate | Closed-entry inventory and exact `runtime.rt0_go` owner passed before later function-analysis rejection |
+
+These are source-image observations from the pinned members, not target-runtime
+results. The cpio, GNU tar, and Git computed-transfer dispositions identify
+observed unknown BLRs; they do not prove that their runtime target sets are
+impossible. For Git, X3 is loaded from one of 141 pointer fields in a bounded
+table at `0x3907f8..0x391530`; each has an exact RELATIVE relocation, but the
+table sits in writable `.data` outside `PT_GNU_RELRO`, so those initial values
+do not establish runtime immutability. Its exact selected RELATIVE slot also
+fails RELRO, though inventory stops before that separate check. The selected
+cpio/tar parser callbacks and aria2 virtual-call target remain unbounded by
+this evidence.
+
+**Hosted managed-test failure review.** Run
+[#49123234798](https://github.com/SMlc666/urprotect/actions/runs/49123234798)
+at head `314eeda` failed 3 of 1,362 managed tests. The CLI test expected the
+pre-producer diagnostic text and was a stale assertion; it now checks the
+source-digest-bound producer disposition. The two rehydration failures were a
+real regression: the shared fixture adds an allocated non-`SHF_EXEC` section
+in a standalone file-backed `PF_X PT_LOAD` with no executable code section, and
+the producer had accepted that load. The producer now rejects that structural
+gap as `function-owner-executable-load-without-code-section:<index>`; it does
+not decode `.eh_frame` or `.rodata` as code. The three failing methods pass in
+the focused local run. The failure is assertion-driven, not the known FIFO
+flake. The independent-evaluator failure was downstream: its merge step could
+not find strict shard 2 after the validation job failed.
+
+**AGY formal review follow-up — root fixes checkpointed in `1270131` and
+`eb16965`.** The
+review was read in full at
+`/home/hatch/workspace/codex-phases234/elim10-agy-review.txt`. Findings and
+root dispositions:
+
+| Review finding | Root disposition |
+|---|---|
+| Critical 1: HostContext exact-entry guard bypassed by generic owner-provider fallback during planning and publication | Planning and publication now require the exact source-validated HostContext closed-entry context. Generic function-owner evidence cannot supply a missing HostContext context or authorize HostContext X0 callback claims. |
+| Critical 2: Go FDE/pclntab membership accepted arbitrary nonselected BLR/BLRAA destinations and Go LR checking was selected-function-only | Nonselected BLR/authenticated transfers are unresolved unless a narrow exact route applies. The LR inventory includes sibling Go code and modeled direct-call targets, with unknown, interior, and unmapped executable returns rejected. |
+| High 3: generic raw-pointer scan skipped PF_X loads | Raw aligned pointer checks cover non-code bytes and gaps within PF_X loads as well as non-executable loads. Allocated non-code sections in PF_X are bounded-probed; non-allocated metadata is skipped as non-runtime-mapped. |
+| High 4: non-SHF_EXEC executable bytes, gaps, Go load tails/overlaps, and return targets were not closed | Both generic and Go paths require bounded non-overlapping executable loads without memory tails. Roots, direct routes, fallthroughs, and LR destinations must resolve to decoded executable sections; transfer encodings in allocated non-code PF_X sections reject. |
+| High 5: PLT/weak-GOT mid-entry, SP/XZR aliases, authenticated branches, missing RELR writers, and same-name definitions | Accepted routes require exact stub entry and branch instruction/register, reject ingress into the middle of a sequence, reject architectural register 31 aliases, check complete RELA and RELR writers, and reject same-name loader-visible definitions from dynamic symbols or bounded `SHT_SYMTAB` rows (including `STT_OBJECT`) for weak imports. The static-symbol-table regression was added and fixed at `eb16965`. |
+| High 6: Go SVC and runtime BR/X27 callback waivers overclaimed closure | Removed blanket SVC, startup-main, async-preemption, reflectcall, systemstack, gogo, and cgo callback waivers. Only the exact bounded immutable indexed-X27 table route remains; all other unbounded Go computed routes fail closed. |
+| High 7: Go CFG MOVZ/SP/call-clobber/store/flags/destination decoding gaps | Transfer state now models MOVZ shifts, checked SP arithmetic/aliases and escapes, Go/unknown-ABI caller clobbers, complete atomic/pair write footprints, condition flags, and all relevant destination registers. Exact full-width X30 slot restoration remains required. Review 5 narrows SP facts to checked 64-bit ADD/SUB-immediate from tracked bases and pure 64-bit MOV copies; other SP writes clear the offset. |
+| Medium 8: relocation type used a generic `S + A` pointer formula | Pointer targets are resolved only for supported absolute pointer relocation kinds. Known PC-relative/instruction/TLS kinds are not treated as absolute pointers; unknown or unsupported writes fail closed. |
+
+Focused verification at `1270131` passed: DirectInvoker review
+filters 290/290; `FunctionProtectionTests` 90/90; closed-entry inventory and
+generic rehydration 7/7; write/provenance filters 10/10; Go computed-transfer
+filters 21/21; and terminal-range positive/negative cases 7/7. These suites
+cover targeted regressions and do not establish a new locked-row replay or a
+hosted result. The additional weak-GOT symbol/route regression filter passed
+15/15 after `eb16965`. On the current checkout, the test assembly compiled;
+the filtered VSTest attempt then aborted before executing cases because the
+testhost did not connect within 90 seconds. A temporary direct-invocation
+harness ran 17 weak-GOT cases successfully, including the static `STT_OBJECT`
+collision, dynamic collision, RELA/RELR writer, RELRO, alias, and ingress
+negatives. This is focused local evidence, not a VSTest-suite or hosted result.
+
+**Earlier hosted evidence before the review follow-up.** Run
+[#49129630165](https://github.com/SMlc666/urprotect/actions/runs/49129630165)
+was green at full code/evidence head
+`e70956d5e1476ecd9e348bde75f88f27058d3246`; its artifact verifies 18 existing
+positives and no new positives. This run predates `1270131` and `eb16965`, so
+it does not verify the review fixes or this docs update. No fresh six-row local
+replay is claimed for either checkpoint because the raw locked members were
+removed from sanitized evidence and the repository confines acquisition and
+execution to CI.
+
+**Implementation checkpoints:**
+
+1. **Verified:** Add regressions for FDE-backed unknown BLR destinations,
+   missing/partial RELRO, and missing interpreter evidence. The FDE negative
+   was red before its acceptance path was removed; a mutation removing the
+   RELRO predicate made all three new generic negatives fail (0/3), then the
+   restored producer passed the owner-evidence suite (88/88).
+2. **Verified:** Implement the bounded allocated-executable-section producer,
+   exact PLT and weak-GOT hook routes, root/target checks, route/fact budgets,
+   digest-bound inventory identity, and source-digest-bound failure records.
+   Unknown computed transfers and unsupported unwind sections remain closed.
+3. **Verified for the pre-review producer evidence:** Preserve distinct source-bound first
+   dispositions for aria2, cpio, GNU tar, and Git; caddy/Git LFS pass the exact
+   Go `runtime.rt0_go` owner and inventory checks. No target-set impossibility
+   claim is made.
+4. **Verified at the earlier producer checkpoint only:** The six exact locked
+   Release CLI row replays are listed above. Git's selected RELATIVE slot was
+   outside RELRO, and caddy/Git LFS next stopped at `FunctionAnalysisIncomplete`
+   at that checkpoint. These outcomes are not fresh replays of review-fix
+   checkpoints `1270131` and `eb16965`; sanitized evidence removed the raw
+   inputs and the repository's acquisition/execution path is CI-only.
+5. **Verified before the formal review follow-up:** The owner/inventory/review
+   suites passed 175/175; the three hosted failure methods passed 3/3 after the
+   fix; the non-`SHF_EXEC` direct-ingress matrix passed 5/5; architecture checks
+   passed; the source-diagnostic normalizer and sanitized evidence checker
+   passed targeted tests; and the Release CLI build completed with zero
+   warnings/errors. Review checkpoint `1270131` then passed the focused local
+   filters enumerated above; the weak-GOT symbol/route filter passed 15/15 after
+   `eb16965`. On the current checkout, a filtered VSTest attempt did not reach
+   test execution because its testhost failed to connect; direct invocation
+   passed 17/17 weak-GOT cases. No hosted success or fresh locked-row replay is
+   claimed for either code checkpoint.
+6. **Checkpointed locally:** Producer and review-fix code is in `1270131`, with
+   the static-symbol weak-GOT closure in `eb16965`. Hosted run `49129630165` is
+   green at `e70956d` and its artifact
+   verifies 18 existing positives with no new positives, but it predates
+   both checkpoints. The docs record this evidence boundary. PR #63 is already open;
+   never push, and leave publication of the follow-up to the director.
+
+**Acceptance remains open until:** a source-digest-bound production inventory
+is emitted and independently rederived for each row that reaches an exact
+owner; the three unbounded target rows retain distinct source-bound unresolved
+reasons; all nearest route/memory-effect negatives reject; all six locked CLI
+replays are repeated or otherwise verified against the final code and match
+their documented dispositions; hosted CI validates the review-follow-up head;
+and user-facing docs match the evidence. `child.general-ownership` remains open.
+
+**Later hosted managed-test failure and local root fix.** Run
+[#49157854152](https://github.com/SMlc666/urprotect/actions/runs/49157854152)
+at head `4bdf01971eff68bc0058c818e50e803e0772695b` failed 38/1,387 managed
+tests. The log contains assertion failures at producer creation, not FIFO
+timeouts or queue symptoms. The common planning guard was the exact
+HostContext closed-entry inventory; generic fixture evidence was correctly
+refused as a fallback. Two fixture assumptions made otherwise valid positive
+cases unavailable:
+
+1. The dynamic-import DSO has `e_entry == 0`, which lies in a `PF_X` load that
+   starts at file offset zero, but a shared object's `e_entry` is not a loader
+   entry route. `GetEntryRoots` now seeds it only for executable ELF kinds;
+   defined functions, lifecycle arrays, relocation resolvers, direct edges,
+   computed-transfer checks, and X30 memory effects are unchanged. An ET_EXEC
+   with zero `e_entry` still rejects when address zero has no decoded
+   instruction.
+2. The static-pointer positive test variant had `.gnu.hash` metadata and
+   `.text` in one `PF_X` load; the byte at `0x178` decodes as a branch and the
+   production executable-data probe correctly rejected it. The test-only
+   variant now puts the metadata prefix in an R-only load and `.text` in a
+   separate executable load. It extends the fixture program-header table so
+   `PT_GNU_STACK` and `PT_GNU_RELRO` stay present. The memory-only callback
+   negative now removes the code load's file-backed range as well, keeping its
+   unmapped-target assertion meaningful.
+
+The two generic rehydration tests were also aligned to the review-fixed
+contract: planning rejects an unavailable exact HostContext inventory before
+artifact creation, while the publication validator is separately exercised
+with a retained callback claim and a source whose inventory cannot be
+rederived. The dynamic-import workflow now tests default rehydration success
+for the valid production inventory and still rejects a checksum-refreshed
+artifact after its dynamic owner claim is removed. A same-name undefined
+import is rejected earlier by the exact loader-mutation inventory with
+`function-owner-data-pointer-or-loader-mutation`; the dedicated source-owner
+revalidation test still checks its `same-name` diagnostic.
+
+The Release test-project build completed with zero warnings/errors. A direct
+invocation of 90 relevant xUnit test methods/theory cases passed across dynamic
+imports, static function pointers, fixture inventories, HostContext, and
+generic rehydration. The normal focused `dotnet test` attempt aborted before
+test execution because VSTest did not connect to testhost within 90 seconds;
+this is a local runner limitation, not the hosted failure cause. Run
+#49129630165 at `e70956d` was the baseline recorded at that checkpoint, with
+18 existing positives and no new positives. It was superseded by run
+#49166608113 at `a25a9a9`, which was green and verified those 18 positives
+with no new positives, confirming the earlier root correction. That run
+predates the current local re-review fixes; no hosted result for this round,
+fresh locked-row replay claim, or support-promotion change is available.
+`child.general-ownership` remains open.
+
+**Formal re-review 2 findings and local fixes.** The full re-review at
+`elim10-agy-review2.txt` identified PLT entry-root ingress, missed Go CFG
+successors, an X30 external-exit gap, and stale fixture currency. Before
+patching, the shared inventory routes were enumerated: function symbols,
+`e_entry`, `DT_INIT`/`DT_FINI`, dynamic and section lifecycle arrays,
+IRELATIVE, IFUNC, and FDE entries all reach `GetEntryRoots.AddRoot`; direct
+branches/calls use their separate target validation; outside fallthrough is
+handled in route construction; X30 returns use `IsUnsafeReturn`; and all
+unknown indirect exits, external direct targets, known indirect targets
+outside the decoded slice, and external fallthroughs share `IsUnsafeExit`.
+
+1. **Checkpoint `fad9575` — PLT roots and fallthrough.** PLT code ranges now
+   reject every ELF/static/lifecycle/FDE/resolver root. Fallthrough from
+   outside a PLT range into it rejects, while internal PLT flow remains
+   modeled. Direct targets continue to allow only the separately validated
+   exact PLT stub route. Four root variants and an outside-fallthrough
+   regression were red before the fix; the exact-stub baseline remains a
+   positive.
+2. **Checkpoint `7a2ffa6` — Go CFG successor closure.** The bounded
+   intra-owner CFG now enqueues reachable BL targets with X30/flags cleared
+   and keeps the existing call-return successor with caller clobbers. Every
+   reachable sibling `BR X27` is either connected through a separately
+   validated B.HI or constant-index read-only table, or fails closed as an
+   unmodeled sibling branch. Out-of-range target indexes retain a precise
+   source-bound reason. The intra-function BL mutation, sibling constant-table
+   back-edge, and diagnostic assertions were red before the change. This is
+   bounded to the pclntab owner; it is not a full-code owner scan.
+3. **Checkpoint `adab292` — X30 external exits.** Return and external-exit
+   checks now share the predicate that rejects X30 addresses inside PF_X loads
+   when the address is absent from the decoded route inventory. The regression
+   drove a root LR into an executable load gap before a BR X16 external tail;
+   it was red before the guard and green after it. The separate RET path stays
+   covered by the same predicate.
+
+After the fixes, the Release direct-invocation harness passed 30 focused
+cases: PLT root/fallthrough negatives; exact guarded-table positives; Go CFG,
+out-of-range, and transfer negatives; Go reflectcall unresolved cases; and
+the executable-gap exit negative. The sibling-table failure reports
+`go-intra-function-cfg:cfg-index-out-of-range:122C:x2`. `git diff --check`
+passed. The focused VSTest runner remains unable to connect to testhost within
+90 seconds; no VSTest suite pass is claimed.
+
+At the re-review 2 checkpoint, the latest hosted baseline was run
+[#49166608113](https://github.com/SMlc666/urprotect/actions/runs/49166608113)
+at code head `a25a9a99ae975cfde75c5cfed83bfeebc8a46964`: CI was green and its
+artifact verifies the 18 existing positives with no new positives. It
+predated `fad9575`, `7a2ffa6`, and `adab292`; it did not verify that local
+review round.
+
+## PR #63 formal re-review 3 — X30 joins, bounded arithmetic, and Go ingress
+
+The full read-only review `elim10-agy-review3.txt` found five findings and a documentation currency gap. Before editing, the sibling surfaces sharing these guards were enumerated:
+
+| Surface | Enumerated routes and disposition |
+|---|---|
+| Entry roots | Executable-kind `e_entry`; defined function symbols; every defined non-local dynamic symbol regardless of type/size; `DT_INIT`/`DT_FINI`; dynamic-tag and section-backed preinit/init/fini arrays; FDE starts; IRELATIVE and IFUNC resolvers. All flow through root validation; PLT roots and roots inside protected Go sequences reject. Dynamic symbols resolving to non-executable data are not code roots; uncovered executable roots fail closed. |
+| Direct transfers and fallthrough | Direct B/conditional B/BL targets retain their own target checks; outside fallthrough into PLT remains rejected and internal PLT flow remains modeled. Go protected-range ingress separately checks direct branches, checked X27 table edges, and decoded entry roots. |
+| Computed transfers | Generic exact PLT `BR X17` and weak-GOT `BR X16` contracts remain narrow. Go `BR X27` target validation is shared by straight-line B.HI tables, constant-index tables, the intra-owner CFG's guarded and constant-index siblings, and relocation-backed table reads. Every Go table target in PLT code rejects, including exact stub starts; direct calls to an exact validated PLT stub remain their separate permitted route. Reachable unmodeled computed siblings still reject. |
+| X30 returns and exits | Direct ADR/ADRP values, BL/BLR continuations, saved stack slots and reloads, register joins, and stack-slot joins all use the shared unsafe-destination rule. Both `RET` and external exits reject undecoded executable addresses and PLT/weak-hook/Go guarded-sequence destinations. A merge to `SafeExit` is permitted only after both address facts independently pass that rule. Authentic modeled call continuations inside a Go owner retain their specific provenance. |
+| Lifecycle and loader roots | Both dynamic-tag and section-backed lifecycle-array readers remain bounded and converge on `GetEntryRoots.AddRoot`; slot bounds, file backing, relocation ownership, RELRO stability, and selected-range target checks are unchanged. IRELATIVE/IFUNC remain unavailable until resolver-return targets are modeled. |
+| Memory effects and arithmetic | Scalar/pair/atomic stores, stack aliases, escaped pointers across calls, and exact X30 reloads continue through the decoder memory-effect classifier and bounded stack-slot work budget. Go MOVZ index values now use unsigned-wide arithmetic before the limit check. ABS64 negative-addend magnitude handles `long.MinValue` without negation overflow and reports `Unsupported` if the target cannot be represented. |
+| Publication | Planning and rehydration still rederive the source-digest-bound inventory; no producer-side evidence substitutes for the publication check. These fixes do not create an image-wide BLR-owner set or alter selectors. |
+
+1. **Checkpoint `01aac5b` — preserve unsafe X30 addresses across joins.** The common link-value safety context now checks undecoded `PF_X`, PLT/weak-hook forbidden ranges, no-interior-entry ranges, and Go guarded/intra-owner ranges at returns, external exits, and before `SafeExit` merging. The direct branch-around-gap join, weak-GOT mid-sequence return, and Go guarded-midsequence return regressions were red before the fix. The focused post-fix direct harness passed 12 cases, including the preserved exact-call-continuation paths.
+2. **Checkpoint `3938c14` — make bounded arithmetic fail closed.** Go MOVZ values are unsigned before shift and index-limit validation. ABS64 target derivation no longer negates `long.MinValue`; unrepresentable targets return `Unsupported`. The MOVZ LSL #48 and long-min addend regressions reproduced the overflow before the fix; 9 focused direct cases passed after it.
+3. **Checkpoint `2bab8eb` — include all defined dynamic symbols as roots.** Root enumeration now includes every defined non-local dynsym row, including STT_NOTYPE and zero-size STT_FUNC, while ignoring non-executable data as code. Both symbol-form regressions were red before the change; 7 focused cases passed after it.
+4. **Checkpoint `578e792` — close Go table-to-PLT and protected-root ingress.** The shared Go table-target validator rejects all PLT code ranges in every sibling table path. `HasGoProtectedRangeIngress` now checks FDE starts and defined non-local dynsym starts against guarded ranges. The exact-stub-start table, FDE ingress, and dynamic-symbol ingress negatives reproduced acceptance before the fix; after it, 8 focused cases passed, including five nearby guarded-table positives.
+
+The Release test assembly built successfully. The normal focused VSTest invocation could not connect to testhost within 90 seconds, so no VSTest pass is claimed; direct focused invocations above are the local regression evidence. `git diff --check` passed after code checkpoints. No fresh replay of the six locked rows is claimed because the sanitized local evidence did not retain their raw members and acquisition/replay is CI-only. Their earlier source-bounded dispositions remain observations, not impossibility findings. No selector was broadened, no new positive or support promotion is claimed, and `child.general-ownership` remains open.
+
+At the review-3 checkpoint, the last fully green hosted observation was run
+[#49179042360](https://github.com/SMlc666/urprotect/actions/runs/49179042360)
+at code head `727bace5fe6c4bbb98614ac45a4b2e4edc9f6134`; the pull-request run
+completed successfully with green CI. Its artifact verifies the 18 existing
+positives and records no new positives. It predates local checkpoints
+`01aac5b`, `3938c14`, `2bab8eb`, and `578e792`, so it does not verify those
+changes.
+
+## PR #63 managed-test regression — exact Go terminal call continuation
+
+Read-only inspection of hosted run
+[#49191836168](https://github.com/SMlc666/urprotect/actions/runs/49191836168)
+shows PR head `5c7c7db` tested in the merge checkout `1ceecf1`. The Release
+build succeeded with zero warnings and errors. `managed-tests` passed 1,407 of
+1,409 tests; `ci-quality-gate` failed because that required job failed. All
+other validation jobs, including `real-sample-matrix`, succeeded.
+
+The first failure was a genuine regression in
+`GoFunctionOwnerClosedEntryInventoryAcceptsExactMorestackUndefinedReturnGuard`:
+`go-image-link-register-route-closure:unsafe-return`. The producer validates a
+`runtime.morestack` BL immediately before a known terminal-undefined suffix.
+Its authentic BL continuation is exactly the suffix start, which is omitted
+from the decoded instruction map. The re-review 3 X30 join guard therefore
+treated that exact call continuation like an arbitrary X30 address into
+undecoded `PF_X` and failed closed. This is a valid source-proved terminal
+continuation, so the positive fixture must remain accepted.
+
+Before changing the guard, the sibling paths sharing terminal-range treatment
+were enumerated:
+
+| Sibling path | Disposition |
+|---|---|
+| Go terminal-range producers | The bounded validators recognize only the exact `runtime.systemstack_switch`, `runtime.morestack`, and `runtime.abort` suffix forms; their starts and extents are source-derived. The Morestack form additionally requires the immediately preceding same-owner `BL`. |
+| ELF, function, dynsym, FDE, and lifecycle roots | These flow through Go protected-range ingress checks; terminal suffix roots reject. Dynamic and section-backed lifecycle readers remain bounded and feed the same entry-root checks. |
+| Direct B/conditional B/BL and validated X27 table edges | All target paths are checked against strict protected terminal ranges; an edge into the suffix rejects. |
+| ADR/ADRP offset targets, relocations, and raw data pointers | Source-derived address targets and data-pointer scans are checked against protected terminal ranges; they do not inherit call-continuation authority. |
+| Fallthrough | Only a fallthrough whose next address is the exact start of a recognized terminal suffix is modeled as the existing terminal sink. Other missing or interior destinations remain unresolved or rejected. |
+| X30 register and stack-slot flow | BL/BLR alone creates `IsCallContinuation`; saves/restores retain that value. `SafeExit` joins, `RET`, and external-exit checks share the safety predicate. The narrow exception applies only to an authentic call continuation at an exact recognized suffix start; arbitrary ADR values, roots, and suffix interiors remain unsafe. |
+
+Checkpoint `44ab92d` adds the recognized terminal starts to the bounded X30
+safety context and preserves the call-continuation bit through merge decisions.
+The existing exact-Morestack positive was red before the code fix. The
+Morestack near-miss set now also includes ADR X30 into the terminal suffix;
+existing direct-branch suffix ingress remains covered. The Release direct
+harness passed 14 route checks after the fix, including Morestack/Systemstack/
+abort terminal positives, X30 undecoded and weak-GOT negatives, the PLT/FDE/
+dynsym Go-table negatives, and nearby guarded X27 positives. It also passed
+the FIFO test in an isolated local invocation. `git diff --check` passed.
+
+The other hosted failure was
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter`: its
+two-second wait assertion expired at exactly the bound. This is the known
+intermittent FIFO promptness flake, previously observed and isolated in
+[`2026-10-26-runtime-evidence-followup-pr.md`](2026-10-26-runtime-evidence-followup-pr.md);
+the FIFO implementation and test were not changed. The isolated case passed
+after the route checks.
+
+Run `49191836168` predates `44ab92d`; it does not verify the local fix. At the
+review-3 checkpoint, the last green hosted run was `49179042360` at `727bace`,
+whose artifact verifies 18 existing positives and no new positives. It is
+superseded as the latest hosted observation by the run below. No new positive,
+fresh six-row replay, selector broadening, or support promotion is claimed, and
+`child.general-ownership` remains open.
+
+## PR #63 formal re-review 4 — bounded X30 pointer provenance and direct targets
+
+The full review `elim10-agy-review4.txt` identified two code findings and a
+documentation currency/contract finding. Before patching, the sibling
+surfaces sharing these assumptions were enumerated:
+
+| Sibling surface | Enumerated routes and disposition |
+|---|---|
+| X30 pointer sources | Generic and Go link-register route analysis share `TryReadRelocatedPointer` and accept only plain 64-bit LDR sources. Raw file bytes, dynamic RELA, section RELA, offset/pre-index/post-index addressing, and W/X register writes were covered. Reads require a unique file-backed loader-stable slot; writable exact-RELRO slots additionally require a runtime-loader profile. Dynamic RELATIVE requires symbol zero, nonnegative addend, and exclusive writer ownership. Section-backed reads require ABS64, a valid ordinary in-range section index or `SHN_ABS`, and checked signed `S+A`; unsupported forms fail closed. Post-index reads use the pre-update base, and every W-register write clears the address fact. |
+| Other pointer consumers | Lifecycle arrays retain their bounded metadata/slot/RELRO/root checks. Weak-GOT retains its exact RELRO and relocation-writer proof. Go indexed tables retain read-only program-range validation. Raw pointer probes remain bounded discovery/rejection checks and do not grant function ownership. No sibling consumer inherits the X30 reader's authority. |
+| Direct transfers and selected CFG | Generic and Go direct B/B.cond/BL scans, selected-function CFG edges, and the shared LR graph all converge on exact target validation. Direct and validated-table destinations must be aligned exact decoded instructions in executable `PT_LOAD` memory. Data, executable gaps, missing mappings, and unmapped destinations fail closed, including a selected BL. Exact validated PLT stub calls remain their bounded exception. |
+| Other route sinks | Unknown indirect exits without a statically validated destination remain distinct from malformed direct targets. The source-validated Go terminal-undefined fallthrough sink remains narrow. Neither sink converts data/unmapped addresses into accepted direct targets. |
+| Entry/lifecycle/publication | ELF symbols, FDEs, lifecycle arrays, IRELATIVE/IFUNC, PLT/weak-GOT ingress, Go tables, and source-digest rehydration keep their existing independent guards. No full-code owner scan, selector widening, or general-ownership claim was added; `child.general-ownership` remains open. |
+
+Checkpoint `e648618` bounds X30 pointer facts to loader-stable slots, validates
+relocation kind/addend/writer details, models plain LDR addressing modes, and
+clears address facts after every W-register write. The mutable-slot, signed
+ABS64, unsupported relocation, post-index, and W-register regressions were red
+before the fix; the focused Release pointer runner passed 7/7 cases.
+Checkpoint `51db36e` rejects every direct or validated-table destination that
+does not name an aligned exact decoded executable instruction. Data and
+unmapped target regressions cover low-level B/B.cond/BL paths and both generic
+and Go producers, including selected BL. The focused Release direct-target
+runner passed 26 cases, retaining exact validated PLT, Go table, and terminal
+sink controls. These are local focused checks; no VSTest suite or six-row
+replay is claimed for these checkpoints. The final combined Release
+direct-invocation probe then passed 28/28 cases across the pointer, transfer,
+terminal-continuation, and accepted-control regressions.
+
+At the review-4 checkpoint, the latest fully green hosted observation was run
+[#49197408262](https://github.com/SMlc666/urprotect/actions/runs/49197408262)
+at head `d87812704df1b728efae66cb22e0e48e6908017e`; all required CI jobs were
+green and its artifact verifies the 18 existing positives with no new
+positives. It predates local checkpoints `e648618` and `51db36e` and does not
+verify the review-4 fixes. The later review-5 hosted and local evidence is
+recorded below.
+
+## PR #63 formal re-review 5 — SP aliases, loader RELRO, and ELF section indices
+
+The full review `elim10-agy-review5.txt` identified two high-severity proof
+gaps and one low-severity relocation edge case plus contract/documentation
+drift. The shared paths were enumerated before each implementation change:
+
+| Finding | Sibling paths and disposition |
+|---|---|
+| SP derived from a tracked GPR | `TransferStackPointer` feeds the shared LR route analyzer used by both Generic and Go closed-entry producers. Its stack offset keys X30 spills/reloads and memory writeback slots, so an incorrect SP fact can make a later X30 load appear to restore `SafeExit`. `ADD`/`SUB` immediate transfers from any tracked SP-derived GPR now use the full base-plus-displacement expression; pure 64-bit `MOV` aliases remain modeled. Unsupported SP writes clear the SP offset. Go's separate stack-pointer escape handling, pair/writeback handlers, and writeback-base invalidation remain independent and fail closed. |
+| Writable RELRO | `IsLoaderStableFileBackedRange` is shared by dynamic metadata/lifecycle-array checks and raw/relocated X30 pointer slots for Generic and Go owners. Writable exact-RELRO bytes are stable only with a runtime-loader profile: exactly one `PT_INTERP`, or an `ET_DYN` `SharedObject` loaded by another image's linker. `StaticPieExecutable` and static executables without an interpreter are rejected. Weak-GOT retains its separate exact-one-`PT_INTERP` guard; read-only file-backed ranges remain eligible. |
+| Relocation symbol section indices | `TryGetRelocationTarget` feeds lifecycle relocation checks and X30 pointer reads and has separate section-symbol and dynamic-symbol branches. Defined symbols now require `SHN_ABS` or an ordinary nonzero section index below `SHN_LORESERVE` and below the parsed section-table count. `SHN_COMMON`, `SHN_XINDEX` (not resolved by these parsers), other reserved values, and out-of-range indices are unsupported. Undefined dynamic imports retain only the existing bounded `GLOB_DAT`/`JUMP_SLOT` non-pointer case; parser preservation of the raw u16 field is unchanged. Other nonzero `SectionIndex` predicates are root/completeness guards or conservative collision checks and were not broadened. |
+| Documentation and scope | README, fixture README, quality guidelines, and this plan now state the exact SP facts, runtime-loader requirement for writable RELRO, reserved-index rule, and current hosted baseline. The weak-GOT rule and `child.general-ownership` boundary remain separate. No selector or owner set was broadened. |
+
+The regressions were red against the pre-fix code: both tracked-register SP
+ADD/SUB cases accepted the selected-interior return; lifecycle and X30 tests
+treated writable static-PIE RELRO as stable; and section/dynamic relocation
+tests resolved reserved and out-of-range indices as pointers. Checkpoints:
+
+1. **`d90dd1c` — tracked SP aliases.** Only checked 64-bit ADD/SUB immediate
+   transfers from tracked bases and pure 64-bit MOV aliases retain SP facts;
+   unsupported writes clear the offset. The direct Release SP probe passed
+   four cases, including exact pair reload and call invalidation controls.
+2. **`5996ae3` — runtime-loader RELRO gate.** Static PIE no longer treats
+   writable RELRO as relocated or sealed. The static-PIE lifecycle-array and
+   X30 pointer regressions passed; exact RELRO and read-only pointer controls
+   also passed.
+3. **`a10a27d` — symbol section-index validation.** The resolver accepts
+   ordinary in-range indices and `SHN_ABS`, rejects reserved and out-of-range
+   values in both symbol-source paths, and preserves the unresolved-import
+   disposition. Both section-index regression methods passed, including
+   ordinary/absolute controls.
+4. **`bd80f01` — shared-object RELRO control.** A no-interpreter ET_DYN shared
+   object remains eligible for exact RELRO when its runtime loader owns
+   relocation and sealing. The focused static-PIE/shared-object test passed.
+
+The final focused Release direct-invocation groups passed: SP alias cases 4/4,
+X30 pointer/control cases 7/7, static-PIE lifecycle/pointer cases 2/2, and
+section-index cases 2/2. A local VSTest attempt did not connect to the test host
+within 90 seconds, so no full VSTest-suite pass is claimed. No fresh six-row
+CLI replay or impossibility finding is claimed for the six locked rows.
+
+The preceding green hosted observation is run
+[#49212101732](https://github.com/SMlc666/urprotect/actions/runs/49212101732)
+at code head `28ee228ed168eef018e7b85ca002dca77d4d369f`; `gh` reports completed
+success and all required CI jobs green. The real-samples artifact verifies 18
+existing positives and no new positives. It predates local checkpoints
+`d90dd1c`, `5996ae3`, `a10a27d`, and `bd80f01`, so it does not verify these
+review-5 fixes. No new positive, selector broadening, or support promotion is
+claimed; `child.general-ownership` remains open.
+
+## PR #63 formal re-review 6 — pair-load provenance, Go call clobbers, RELRO, and relocations
+
+The full re-review identified two high-severity route-proof gaps and several
+low-severity RELRO/relocation edge cases. Sibling surfaces were enumerated
+before implementation:
+
+| Finding | Shared siblings and root fix |
+|---|---|
+| Pair-load state ordering | `HostContextLinkRegisterRouteInventory.Transfer` serves Generic and Go producers. Its sibling effects include scalar and pair loads, pair stores, X30 save/restore slots, stack-base spills, output facts, and writeback-base invalidation. Transfer now snapshots every GPR output's address and stack-base facts from the pre-instruction state before the memory handler mutates SP or a base register. All pair lanes use that same state. |
+| Go `AfterCall` X30 clobber | `TryProveGoIntraFunctionCfgIndexedX27Bound` has separate intra-function callee and post-call continuation successors. Both now invalidate X30 range facts; the continuation clears X0–X30, while register 31 remains untracked. Guard evaluation, indexed table loads, selected-function LR analysis, and sibling table destinations retain their own checks. |
+| Multiple `PT_GNU_RELRO` headers | Lifecycle and writable loader-stable ranges, HostContext relocated-pointer reads and weak-GOT routes, and the relative-function-owner provider all consume RELRO evidence. The shared cardinality helper requires exactly one header in the whole image before any writable RELRO proof; read-only file-backed ranges remain independent of RELRO. |
+| RELATIVE and linked-symbol provenance | `BoundedRelocationOffsetIndex.TryResolve` is the lifecycle route; `TryGetRelocationTarget` is shared by the closed-entry relocation scan and section-backed X30 pointer route. Both now require dynamic provenance, symbol index zero, and a nonnegative addend for RELATIVE. Dynamic symbols resolve only through `.dynsym`; section-only rows resolve only through their linked table, and a section-linked `SHN_UNDEF` is unsupported with no dynamic-table fallback. |
+
+Checkpoint commits:
+
+1. **`e738763` — snapshot pair-load output facts.** The pre-index writeback
+   and same-register-base lane-alias regressions were red first: inventory
+   creation returned evidence for the selected-interior return. Both pass
+   after the pre-state snapshot.
+2. **`06ebdec` — clear Go X30 range facts after calls.** The X30-indexed
+   `BR X27` regression was red first: the provider accepted the dispatch
+   because `AfterCall` retained the bounded zero value. The post-call state
+   now clears X0–X30; the rejection and existing valid guarded-table control
+   pass.
+3. **`f6e2e6a` — reject multiple RELRO headers.** The disjoint-header
+   lifecycle/HostContext range and relative-owner regressions were red first.
+   The shared helper closes all three consumers. Exact single-header pointer,
+   relative-owner, and weak-GOT positives continue to pass.
+4. **`5f7ad7f` — require dynamic RELATIVE provenance.** The dynamic
+   nonzero-symbol RELATIVE case and section-linked undefined-symbol fallback
+   were red first. Lifecycle resolution now rejects section-only RELATIVE rows
+   and dynamic RELATIVE rows with nonzero symbol indices; section `SHN_UNDEF`
+   never resolves through `.dynsym`.
+5. **`b09dbce` — strengthen the section-only RELATIVE regression.** Its
+   dynamic snapshot now matches the fixture metadata, so the test reaches the
+   source-classification decision instead of failing for a mismatched dynamic
+   relocation snapshot.
+6. **`7ca5ab7` — cover duplicate RELRO through weak-GOT routing.** The test
+   extends a writable load with a second, disjoint RELRO interval and verifies
+   that the Generic weak-hook inventory rejects it.
+
+The focused Release direct-invocation runner passed **20/20 xUnit methods**
+across the new regressions and existing positive controls. Local VSTest reached
+test discovery, stalled while starting execution, and was canceled; no full
+VSTest-suite pass is claimed.
+
+Hosted run
+[#49225824438](https://github.com/SMlc666/urprotect/actions/runs/49225824438)
+completed successfully at code head `3fac3f3910a535e3350598d25b3452263bd80b55`.
+Its real-samples artifact verifies the 18 existing positives and no new
+positives. It predates local review-6 checkpoints `e738763`, `06ebdec`,
+`f6e2e6a`, `5f7ad7f`, `b09dbce`, and `7ca5ab7`; it does not verify these fixes.
+No fresh six-row CLI replay, selector broadening, new positive, or support
+promotion is claimed. The six locked rows retain their prior fail-closed
+observations; the unbounded aria2/cpio/gnu-tar routes are not declared
+impossible. `child.general-ownership` remains open.
+
+## PR #63 formal re-review 7 — caller stack effects and spill provenance
+
+The full review identified two shared LR-route proof gaps, one decoder effect
+gap, and documentation drift. The sibling surfaces were enumerated before
+patching:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Caller stack writes across calls | At review-7 checkpoint `40e9745`, the shared `HostContextLinkRegisterRouteInventory.Transfer` handled direct BL and indirect BLR for Generic and Go inventory paths, their call-target and continuation states, plus X30 stack slots and stack-base spills. `CreateCalleeEntry` remained its separate clean callee seed. That checkpoint had no per-callee stack-write summary, so every BL/BLR cleared all caller `StackSlots` and `StackBaseSpills` and made `StackBaseEscaped` sticky. This covered positive offsets from entry SP and reuse of deallocated caller slots below entry SP after frame allocation; no register alias observation was used. The later bounded local call-effect correction is recorded below. |
+| Stack-base spill reload laundering | The shared transfer examines explicit GPR inputs and memory Base/Index inputs before scalar and pair memory effects mutate facts. Exact unindexed 64-bit LDR/LDUR and LDP/LDNP reloads from a known spill may restore it. Indexed, unknown-address, non-GPR destination, and unmodeled forms retain unknown/escape state; overlapping stores invalidate the spill. Generic and Go paths share this rule. |
+| Section-only ABS64 raw pointer | `TryReadRelocatedPointer` is the Generic/Go X30 pointer route. Since the runtime loader does not apply section relocations, section-only ABS64 is accepted only when raw file bytes equal checked `S+A`. Dynamic RELATIVE remains tied to its dynamic row, symbol-zero, nonnegative-addend, and loader-stability proof. Lifecycle-array resolution and `BoundedRelocationOffsetIndex` use separate resolvers and were not granted X30 pointer authority. |
+| Pair writeback alias | Decoder memory-effect classification covers STP/STNP stores and LDP/LDNP loads, including 32/64-bit lanes. A writeback base alias with either data lane is unclassified for loads and stores; existing load duplicate-destination rejection remains. Such a shape cannot create trusted stack or X30 spill facts. |
+
+Checkpoint commits:
+
+1. **`f054b1e` — preserve stack-base provenance across reload forms.** The
+   indexed-LDR and non-GPR-destination regressions were red before the guard;
+   indexed, unknown-address, and non-GPR reload paths now preserve fail-closed
+   escape state. The combined focused probe includes all four reload variants.
+2. **`40e9745` — invalidate caller spill facts across calls.** Positive-offset
+   writes and frame reuse below the caller entry SP were red before the call
+   boundary change. Direct BL and indirect BLR now clear caller stack facts
+   unconditionally in the shared analyzer.
+3. **`4516620` — require raw section ABS64 value.** A section relocation whose
+   raw bytes did not equal resolved `S+A` was red before the change; the exact
+   raw-value control still passes.
+4. **`d17f7ec` — reject pair writeback base aliases.** `STP X19,X20,[X19,#16]!`
+   was classified as a plain write before the guard and is now unclassified;
+   pair-load alias rejection remains covered.
+
+The Release test-project build completed with zero warnings and errors. The
+focused Release direct-invocation probe passed 28/28 xUnit methods across the
+review-7 regressions and existing positive controls. This is not a full VSTest
+suite result.
+
+Hosted run
+[#49238731294](https://github.com/SMlc666/urprotect/actions/runs/49238731294)
+completed successfully at code head `bbb62a3866b17e369243fa22f09303c97d5a1dba`;
+the real-samples artifact verifies 18 existing positives and no new positives.
+It predates review-7 checkpoints `f054b1e`, `40e9745`, `4516620`, and `d17f7ec`,
+so it does not verify these fixes. No fresh six-row replay, new positive,
+selector broadening, or support promotion is claimed. The six rows retain their
+prior fail-closed observations, the unbounded aria2/cpio/gnu-tar routes are not
+declared impossible, and `child.general-ownership` remains open.
+
+## Hosted run 49255219819 — bounded local call-effect correction
+
+Hosted run [#49255219819](https://github.com/SMlc666/urprotect/actions/runs/49255219819)
+at `8158acc7a07dcf2d8cbd86adc75b54e08673c0eb` failed `managed-tests` and
+`protection-and-tls`. Managed tests reported 47 failures and 1,411 passes;
+the failures included closed-entry owner and fixture routes ending in
+`IndirectTargetUnresolved` or `unsafe-return`. In `protection-and-tls`, the
+transformed TLS matrix step passed, then the CFI/unwind evidence producer
+failed at `urp_entry` (`0x10000`), BLR `0x10030`, with
+`function-owner-link-register-route-inventory:unsafe-return` and zero
+transformed functions. Neither failed log contains a FIFO failure.
+
+The route analyzer could not recover the exact static callback target after
+the production ADRP/ADD value was stored and reloaded through `[SP,#40]`. It
+treated the call as opaque, retaining the caller's saved-X30 slot under the
+Generic owner AAPCS boundary even when the local callback body overwrote that
+slot. The regression first restored the fixture's BLR and confirmed its benign
+callback still proves closed entry, then changed the exact local callback to
+overwrite `[SP,#8]` and observed the unsafe inventory be accepted. Checkpoint
+`c8557a5` tracks exact 64-bit GPR address spills across scalar and pair
+SP-relative stores/reloads, overlapping and unbounded writes, route joins, and
+bounded local-call returns. Exact local target simulation then observes the
+saved-X30 overwrite and fails closed. No owner selector or six-row disposition
+was broadened.
+
+The Debug test-project build passed with zero warnings/errors. Focused direct
+invocations passed 16/16 cases, including local callee safe/unsafe controls,
+stack-spilled static target, the unselected computed-transfer negative,
+existing stack invalidation regressions, CFI fixture inventory, static and
+dynamic owner workflows, HostContext callback publication, and relocation
+enumeration. This is not a full VSTest pass. The
+latest fully green hosted artifact remains run #49238731294, which verified 18
+existing positives and no new positives. Checkpoint `c8557a5` has no hosted
+verification at this checkpoint; there is no fresh six-row CLI replay,
+support promotion, or impossibility finding. `child.general-ownership` remains
+open.
+
+## Hosted run 49278194334 — direct-entry expectation update
+
+Hosted run [#49278194334](https://github.com/SMlc666/urprotect/actions/runs/49278194334)
+tested head `db746e5e4e390e6e5e7e5482003736c83c47c764`. The managed-test log
+reports 1,461 passed and one failed assertion:
+`GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects`
+expected `false` for a direct BL to the exact selected entry, but the bounded
+local call summary returned `true`. This is an outdated expectation: the
+selected entry has an exact bounded body, and the proof is scoped to the
+selected function's route closure; it does not assert that the observer
+preserves its own X30 after the call. The direct B case was already accepted.
+
+Sibling dispositions remain explicit: malicious exact local callees that
+overwrite saved X30, stack-alias escapes, recursive or unmodeled calls, and
+unbounded targets remain fail-closed; unselected computed BLR remains rejected;
+Go opaque indirect calls receive no unresolved AAPCS assumption. No owner
+selector or entry range changed. Checkpoint `50ca779` replaces the stale theory
+expectation with separately named direct-call and direct-branch positive
+facts. Its Debug test-project build passed with zero warnings/errors; focused
+direct invocations passed 10/10 cases, including those positives and the
+malicious-callee, recursive, unselected-transfer, and stack invalidation
+negatives.
+
+`protection-and-tls`, `real-sample-matrix`, and every validation job except
+`managed-tests` passed in run `49278194334`; `ci-quality-gate` failed only
+because the managed lane failed. No FIFO failure appears in the log. The run
+exercised the prior implementation checkpoint in its successful lanes but is
+not fully green and does not verify `50ca779`. At that checkpoint, the latest
+fully green row-count artifact was run `49238731294` (18 existing positives,
+no new positives).
+No fresh six-row CLI replay, new positive, selector broadening, support
+promotion, or impossibility finding is claimed; `child.general-ownership`
+remains open.
+
+## PR #63 formal re-review 8 — local root fixes and current evidence
+
+The review-8 findings were enumerated across their sibling routes before
+patching:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Bounded call-summary worklist | Conditional and unconditional edges, calls and continuations, loops/backedges, joins, all return states, recursion, and the instruction/state budgets share `TrySimulateCallTarget`. `RouteState.MergeFrom` reports whether state changed, so only changed joins re-enter the queue; unchanged backedges terminate. Each reachable return still contributes to the merged call result, and a missing return or exhausted budget fails closed. |
+| Call-boundary stack and register effects | Exact local direct/BLR targets use bounded body summaries; recursive, ambiguous, unmodeled, and unresolved targets fail closed. Returned stack-base spills at or above the callee entry SP become sticky escape because the summary does not propagate new caller memory facts. Existing stack-base spills, X0-X29 stack-base aliases, unknown SP, saved-X30/address spills below current SP, and register-address spills below SP prevent an exact validated AAPCS boundary from retaining caller slots. X19-X29 provenance survives only that exact validated AAPCS target; Go and unknown-ABI calls clear it. `CreateCalleeEntry` remains a separate clean seed. |
+| Generic unresolved-call effect exception | `HostContextClosedEntryInventory` passed `allowUnresolvedAapcsIndirectCalls` into the shared `TryApply` call-effect path. That let an unresolved BLR preserve caller stack facts at any selected or nonselected call site reached by the Generic/Go route walk; it did not establish the target owner or computed-transfer closure. The flag is removed from the producer and analyzer. Exact bounded local bodies and the source-validated exact PLT-stub target set remain; unresolved BLR calls invalidate caller facts, and nonselected computed transfers still need their separate exact route contract. No owner selector or destination set changed. |
+| Pair memory-input overlap | Scalar accesses and pair loads/stores share `HasStackBaseRegisterOrMemoryInput`. Pair footprints count both lanes for LDP, LDNP, LDPSW, and supported exclusive pair forms, whether lanes are projected as a `RegisterPair` or separate registers. This covers aligned, partial, and unaligned second-lane overlap; unknown or malformed lane counts fail closed. Scalar addressing, base/index provenance, writeback, and the separate pair spill/LR transfer keep their existing checks. |
+| Documentation and hosted attribution | README, the real-samples fixture README, quality guidelines, and this plan distinguish local review-8 verification from the last hosted artifact. The hosted positive count remains 18 with no new positives. The six row dispositions are unchanged; no fresh row replay or impossibility claim is made. |
+
+Checkpoint `0ae6f5d` fixes these shared producers and adds the review
+regressions. The changed-state call-join regression reproduced the worklist
+inversion before its fix, and a separate safe-loop control confirms unchanged
+joins now terminate. RED also reproduced caller and returned stack-spill loss,
+unsafe SP/address-spill AAPCS boundaries, lost X19-X29 target provenance,
+unresolved computed BLR acceptance, and pair-lane overlap. In particular,
+before the pair-width fix the route with
+`LDP W0,W1,[SP,#12]` and lane 1 overlapping a spilled stack pointer remained
+closed; the same regression now rejects it. Exact local safe callees remain a
+positive control, malicious local callees remain negative, and exact validated
+AAPCS calls retain only their callee-saved X19-X29 facts.
+
+The Debug test-project build completed with zero warnings and errors. Focused
+direct invocation passed 27/27 cases across 19 review and neighboring
+regression methods. The ordinary VSTest invocation timed out after 90 seconds
+while connecting to testhost, before producing a test result, and is not
+counted. `git diff --check` passed. The sanitized checkout has no retained raw
+members for the six locked rows and the acquisition/replay path is CI-only, so
+no fresh local six-row replay is claimed.
+
+Hosted run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963)
+completed successfully at code head
+`2f166acc0953fee6c587cf102434b31a1416f68b`; its real-samples artifact verifies
+the 18 existing positives and no new positives. This hosted run predates
+`0ae6f5d` and does not verify the review-8 changes. The Git RELATIVE slot
+remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback
+sets remain unbounded by retained evidence, with no impossibility claim.
+Caddy and Git-LFS retain their exact `runtime.rt0_go` owners. No selector was
+broadened, no positive or support promotion is claimed, and
+`child.general-ownership` remains open. Hosted verification of `0ae6f5d` and
+the six locked-row replay remain open acceptance work.
+
+## Hosted run 49309668740 — exact selected call effects in closed-entry inventory
+
+Hosted run [#49309668740](https://github.com/SMlc666/urprotect/actions/runs/49309668740)
+tested head `3f56ec9465f7708365846998b6388d76d1c398ca`. `managed-tests` failed
+37 cases and passed 1,441; `protection-and-tls` passed its transformed TLS
+matrix, then failed the transformed CFI producer. The CFI report identifies
+`urp_entry` BLR at `0x10030` and
+`function-owner-link-register-route-inventory:unsafe-return`. The managed
+failures include the same HostContext route, exact dynamic-import call owners,
+and dependent publication/revalidation cases. Neither failed log contains a
+FIFO failure; this is a producer regression, not the known timing flake.
+
+Review-8 correctly removed the blanket unresolved-BLR AAPCS fallback. The
+closed-entry producer nevertheless needs stack effects for a selected call
+whose owner has been proved exactly; before this fix it tried to derive those
+effects before producing the inventory that the normal owner proof requires.
+Checkpoint `a67cc38` runs a bounded call-owner proof over the exact selected
+function extent before the X30 route walk. It records AAPCS call-site facts
+only after the ordinary exact owner proof succeeds. HostContext callback
+proofs use a provisional context that already matches the exact source and
+profile entry; exact imported `STT_NOTYPE` GLOB_DAT owners get AAPCS treatment
+only after the existing undefined-symbol, relocation, slot, version, and
+source-use checks succeed. Unknown-ABI and unselected computed calls still
+invalidate caller facts and remain fail-closed.
+
+The prepass's sibling relocation reads were enumerated before patching: dynamic
+GOT-owner lookup and section-linked ADRP/ADD owner lookup, including its
+uniqueness recheck. `BoundedRelocationOffsetIndex` now exposes captured
+snapshots of both tables. Dynamic import owner resolution uses the dynamic
+snapshot and captured relocation counts; static function-pointer proof uses
+the section snapshot for both producer rows and uniqueness checks. The
+counting-list regression verifies one enumeration of each source table.
+Publication-time closed-entry revalidation
+also receives the expected profile and symbol; the exact HostContext entry is
+checked through `HostContextProofContextFactory` instead of a generic owner
+provider, while other exact function entries retain the generic path. The
+HostContext missing-inventory and tampered-callback tests continue to reject.
+
+Verification: the Debug test-project build passed with zero warnings/errors.
+Focused direct invocation passed all 37 cases that failed in hosted
+`managed-tests`, including all import-owner version and tamper mutations. The
+new exact `STT_NOTYPE` owner regression and the relocation enumeration test
+also passed. Unknown-ABI calls, unselected computed BLR, unselected
+vtable/setjmp dispatch, and selected non-call computed branches remain rejected.
+The filtered VSTest invocation aborted after 90 seconds because it could not
+connect to testhost; it is not counted as a suite result. `git diff --check`
+passed. At this historical checkpoint, `a67cc38` had not yet received hosted
+verification; run `49330170336` below later verified its ancestor at `c7a0a9f`.
+
+At the time of hosted failure `49309668740`, the latest fully green hosted
+row-count artifact was run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963):
+18 existing positives and no new positives. Run `49309668740` predates
+`a67cc38`. No fresh six-row replay, selector broadening, positive or support
+promotion, or impossibility finding is claimed. The Git RELATIVE slot remains
+outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets
+remain unbounded by retained evidence. Caddy and Git-LFS retain their exact
+`runtime.rt0_go` owners, and `child.general-ownership` remains open. The
+review-9 record below updates hosted currency; the six locked-row replay
+remains open acceptance work.
+
+## PR #63 formal re-review 9 — call-return facts and owner-call boundaries
+
+The review-9 sibling routes were enumerated before patching. Each finding
+crossed shared producers or proof boundaries, so the corrections apply at
+those boundaries:
+
+| Finding | Sibling routes and disposition |
+|---|---|
+| Local call return facts were lost | The shared Generic/Go `Transfer` and exact-local call summary cover direct calls, proved indirect callsites, call continuations, all bounded callee return paths, and caller-side X0-X29 state. A successful exact summary now propagates the conservatively merged returned stack-base known/unknown facts for X0-X29; disagreement becomes unknown. Other call boundaries retain their ABI clobbers. |
+| New stack-base spills below callee entry SP were dropped | The same call summary covers scalar and pair stores, writeback and overlapping writes, SP-relative LDR/LDUR and LDP/LDNP reloads, and changed SP allocation. It copies back only spill facts consistent across every return, including offsets below the entry SP; work-limit exhaustion or ambiguous joins reject. |
+| Stack-stored owner facts survived an unmodeled direct call | `Aarch64IndirectCallProofAnalyzer` owner facts include imported-function and in-image ELF-address resolutions loaded from scalar or pair spill slots. With no bounded callee memory-write summary, every direct or indirect call clears all stack-stored owner facts before later reload, owner proof, or section-linked uniqueness checks. |
+| Authenticated calls could enter the validated AAPCS callsite set | The complete indirect-call inventory continues to include canonical and authenticated forms, across HostContext and GLOB_DAT sources. Only canonical `BLR` can be proved by the selected exact-owner call proof. Before accepting a site, the shared LR consumer independently checks both the indirect-call classification and `BLR` mnemonic; authenticated calls remain inventoried and fail closed. |
+| Documentation and hosted attribution | README, fixture README, quality guidelines, and this plan now distinguish local review-9 verification from hosted run `49330170336`; 18 existing positives and no new positives remain the hosted artifact facts. The six row dispositions and selectors are unchanged. |
+
+Checkpoint `63a1c7b` contains the code fix and regressions. The Debug
+test-project build passed with zero warnings and errors. Focused direct
+invocation passed 16 cases across 12 methods, covering returned register
+aliases, local-call spills above/below entry SP, stale imported and in-image
+owners across direct BL, authenticated HostContext/GLOB_DAT calls, and
+neighboring unknown-ABI, unselected-transfer, exact-owner positive, and
+publication/rehydration controls. These are local focused results; the
+sanitized checkout does not retain the raw six locked row inputs for replay.
+
+Hosted run
+[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
+completed with CI green at code head `c7a0a9f`; its real-samples artifact
+verifies 18 existing positives and no new positives. It is the latest fully
+green hosted row-count observation recorded here. Its head includes predecessor
+checkpoint `a67cc38` but predates `63a1c7b`, so it does not verify the local
+review-9 correction. The Git
+RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar
+parser callback sets remain unbounded by retained evidence, with no
+impossibility claim. Caddy and Git-LFS retain their exact `runtime.rt0_go`
+owners. No fresh six-row replay, selector broadening, new positive, or support
+promotion is claimed, and `child.general-ownership` remains open.
