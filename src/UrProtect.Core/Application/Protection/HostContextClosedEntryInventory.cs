@@ -475,7 +475,9 @@ internal static class HostContextClosedEntryInventory
                 noInteriorEntryRanges: weakGotRouteRanges
                     .Concat(pltRoutes.EntryRootForbiddenRanges)
                     .ToArray(),
-                entryRootForbiddenRanges: pltRoutes.EntryRootForbiddenRanges))
+                entryRootForbiddenRanges: pltRoutes.EntryRootForbiddenRanges,
+                validatedAapcsCallTargets: pltRoutes.ExactStubEntries,
+                allowUnresolvedAapcsIndirectCalls: true))
         {
             closedEntryFailureReason = $"function-owner-link-register-route-inventory:{linkRouteFailure}";
             return null;
@@ -1136,7 +1138,8 @@ internal static class HostContextClosedEntryInventory
                 recognizedTerminalRanges: goTextTerminalUndefinedRanges,
                 entryRootForbiddenRanges: goPltRoutes.EntryRootForbiddenRanges,
                 linkRegisterGuardedTransferRanges: goTextGuardedTransferRanges,
-                linkRegisterIntraFunctionOwnerRanges: goTextIntraFunctionGuardedRanges))
+                linkRegisterIntraFunctionOwnerRanges: goTextIntraFunctionGuardedRanges,
+                validatedAapcsCallTargets: goPltRoutes.ExactStubEntries))
         {
             failureReason = $"go-image-link-register-route-closure:{linkRouteFailure}";
             return true;
@@ -6135,6 +6138,8 @@ internal static class HostContextClosedEntryInventory
             codeRanges.Any(range => address >= range.Start && address < range.End);
 
         public bool IsExactStubEntry(ulong address) => exactStubEntries.Contains(address);
+
+        public IReadOnlySet<ulong> ExactStubEntries => exactStubEntries;
 
         public IReadOnlyList<(ulong Start, ulong End)> EntryRootForbiddenRanges => codeRanges;
     }

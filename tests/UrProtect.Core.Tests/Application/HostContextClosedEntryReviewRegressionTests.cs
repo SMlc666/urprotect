@@ -76,8 +76,9 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             out var evidence);
         if (family == Aarch64InstructionEncodingFamily.Call26)
         {
-            // A direct call has no callee stack-write summary, so the saved
-            // caller X30 slot is unknown after the call even at an exact entry.
+            // The observer does not save its incoming X30 before BL, so its
+            // later return still carries the BL continuation after the exact
+            // selected callee returns.
             Assert.False(proved);
             Assert.Null(evidence);
             return;
@@ -1114,6 +1115,176 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             BinaryPrimitives.WriteUInt32LittleEndian(
                 source.AsSpan(FileOffsetOf(file, helper.Value + checked((ulong)(index * sizeof(uint))))),
                 helperWords[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Theory]
+    [InlineData("direct")]
+    [InlineData("blr-local")]
+    [Trait("Category", "Protect")]
+    public void ExactLocalCalleeWithoutStackWritesPreservesSavedX30(string callKind)
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 7);
+        Assert.True(helperCount >= 1);
+
+        var words = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        int reloadIndex;
+        if (callKind == "direct")
+        {
+            var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+                Aarch64InstructionEncodingFamily.Call26,
+                checked(selected.Value + (2 * sizeof(uint))),
+                helper.Value));
+            Assert.True(call.IsSuccess, call.Diagnostic);
+            words[2] = call.Encoding;
+            reloadIndex = 3;
+        }
+        else if (callKind == "blr-local")
+        {
+            var address = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+                Aarch64InstructionEncodingFamily.AdrPrelLo21,
+                checked(selected.Value + (2 * sizeof(uint))),
+                helper.Value,
+                DestinationRegister: 9));
+            Assert.True(address.IsSuccess, address.Diagnostic);
+            words[2] = address.Encoding; // ADR X9, exact local helper entry.
+            words[3] = 0xD63F0120u; // BLR X9.
+            reloadIndex = 4;
+        }
+        else
+        {
+            throw new ArgumentOutOfRangeException(nameof(callKind), callKind, null);
+        }
+
+        words[reloadIndex] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[reloadIndex + 1] = 0x910083FFu; // ADD SP, SP, #32.
+        words[reloadIndex + 2] = 0xD65F03C0u; // RET X30.
+
+        var helperWords = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        helperWords[0] = 0xD65F03C0u; // RET without touching caller-visible stack memory.
+        for (var index = 0; index < selectedCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        for (var index = 0; index < helperCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, helper.Value + checked((ulong)(index * sizeof(uint))))),
+                helperWords[index]);
+        }
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var reloaded = parsed.File!;
+        var selectedReloaded = Assert.Single(reloaded.FunctionSymbols, function =>
+            function.Table == selected.Table && function.TableIndex == selected.TableIndex);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            reloaded.RelaRelocations,
+            reloaded.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
+        var ownerEvidence = HostContextClosedEntryInventory.TryCreateForFunctionOwner(
+            reloaded,
+            selectedReloaded,
+            relocationIndex!,
+            out _,
+            out var ownerFailureReason);
+        Assert.True(ownerEvidence is not null, ownerFailureReason);
+        var evidence = HostContextClosedEntryInventory.TryCreate(reloaded, selectedReloaded, out var failure);
+        Assert.True(evidence is not null, failure?.Message);
+        Assert.Null(failure);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ExactLocalIndirectCalleeStackWriteInvalidatesSavedX30()
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 7);
+        Assert.True(helperCount >= 3);
+
+        var words = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        var target = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(selected.Value + (2 * sizeof(uint))),
+            helper.Value,
+            DestinationRegister: 9));
+        Assert.True(target.IsSuccess, target.Diagnostic);
+        words[2] = target.Encoding; // ADR X9, exact local helper entry.
+        words[3] = 0xD63F0120u; // BLR X9.
+        words[4] = 0xF94007FEu; // LDR X30, [SP, #8].
+        words[5] = 0x910083FFu; // ADD SP, SP, #32.
+        words[6] = 0xD65F03C0u; // RET X30.
+
+        var helperWords = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        var maliciousTarget = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            helper.Value,
+            checked(selected.Value + sizeof(uint)),
+            DestinationRegister: 1));
+        Assert.True(maliciousTarget.IsSuccess, maliciousTarget.Diagnostic);
+        helperWords[0] = maliciousTarget.Encoding; // ADR X1, selected+4.
+        helperWords[1] = 0xF90007E1u; // STR X1, [SP, #8] overwrites caller X30.
+        helperWords[2] = 0xD65F03C0u; // RET.
+
+        for (var index = 0; index < selectedCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        for (var index = 0; index < helperCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, helper.Value + checked((ulong)(index * sizeof(uint))))),
+                helperWords[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void StackSpilledStaticTargetCannotHideLocalCalleeStackWrite()
+    {
+        var (source, file, selected, _) = ReadStaticFixture();
+        var callAddress = checked(selected.Value + 0x20);
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(callAddress),
+            sizeof(uint),
+            out var callOffset));
+        Assert.Equal(0xD503201Fu, BinaryPrimitives.ReadUInt32LittleEndian(
+            source.AsSpan(checked((int)callOffset.Value), sizeof(uint))));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)callOffset.Value), sizeof(uint)),
+            0xD63F0020u); // Restore BLR X1 after the exact ADRP/ADD stack spill/reload.
+        AssertInventoryAccepts(source, selected);
+
+        var callee = Assert.Single(file.FunctionSymbols, function => function.Name == "urp_static_callback");
+        Assert.True(callee.Size >= 2 * sizeof(uint));
+        var calleeWords = Enumerable.Repeat(0xD503201Fu, checked((int)(callee.Size / sizeof(uint)))).ToArray();
+        calleeWords[0] = 0xF90007F3u; // STR X19, [SP, #8] overwrites the caller's saved X30.
+        calleeWords[1] = 0xD65F03C0u; // RET.
+        for (var index = 0; index < calleeWords.Length; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, callee.Value + checked((ulong)(index * sizeof(uint))))),
+                calleeWords[index]);
         }
 
         AssertInventoryRejects(source, selected);
@@ -2600,6 +2771,17 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var selected = Assert.Single(file.FunctionSymbols, function => function.Table == originalSelected.Table
             && function.TableIndex == originalSelected.TableIndex);
         Assert.Null(HostContextClosedEntryInventory.TryCreate(file, selected, out _));
+    }
+
+    private static void AssertInventoryAccepts(byte[] source, ElfFunctionSymbol originalSelected)
+    {
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var selected = Assert.Single(file.FunctionSymbols, function => function.Table == originalSelected.Table
+            && function.TableIndex == originalSelected.TableIndex);
+        Assert.NotNull(HostContextClosedEntryInventory.TryCreate(file, selected, out var failure));
+        Assert.Null(failure);
     }
 
     private static ElfFile WithDynamicRelocations(ElfFile file, IReadOnlyList<RelaRelocation> relocations) => new(
