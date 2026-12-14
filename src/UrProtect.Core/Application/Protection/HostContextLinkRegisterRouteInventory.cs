@@ -378,8 +378,7 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         var writtenRegisters = GetWrittenRegisters(instruction);
-        var hasStackBaseInput = GetInputRegisters(instruction)
-            .Any(register => HasStackBaseProvenance(register, state));
+        var hasStackBaseInput = HasStackBaseRegisterOrMemoryInput(instruction, state);
         var writtenAddressValues = new ulong?[writtenRegisters.Length];
         var writtenStackBaseValues = new long?[writtenRegisters.Length];
         var writtenStackBaseKnown = new bool[writtenRegisters.Length];
@@ -519,7 +518,7 @@ internal static class HostContextLinkRegisterRouteInventory
         if (memoryEffect is Aarch64MemoryEffect.ReadModifyWrite
             or Aarch64MemoryEffect.ConditionalWrite)
         {
-            if (GetInputRegisters(instruction).Any(register => HasStackBaseProvenance(register, state)))
+            if (HasStackBaseRegisterOrMemoryInput(instruction, state))
             {
                 state.StackBaseEscaped = true;
             }
@@ -883,7 +882,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
     private static void MarkUntrackedStackBaseStore(Aarch64Instruction instruction, RouteState state)
     {
-        if (GetInputRegisters(instruction).Any(register => HasStackBaseProvenance(register, state))
+        if (HasStackBaseRegisterOrMemoryInput(instruction, state)
             || state.StackBaseSpills.Count > 0)
         {
             state.StackBaseEscaped = true;
@@ -1290,6 +1289,7 @@ internal static class HostContextLinkRegisterRouteInventory
         if (output.Width == 64
             && instruction.MemoryEffect == Aarch64MemoryEffect.Read
             && (instruction.Mnemonic.Equals("LDR", StringComparison.OrdinalIgnoreCase)
+                || instruction.Mnemonic.Equals("LDUR", StringComparison.OrdinalIgnoreCase)
                 || IsGeneralRegisterPairTransfer(instruction)))
         {
             var memoryRows = instruction.Operands
@@ -1576,6 +1576,61 @@ internal static class HostContextLinkRegisterRouteInventory
             .Where(register => register.Class == Aarch64RegisterClass.General)
             .Distinct()
             .ToArray();
+
+    private static bool HasStackBaseRegisterOrMemoryInput(
+        Aarch64Instruction instruction,
+        RouteState state)
+    {
+        if (GetInputRegisters(instruction).Any(register => HasStackBaseProvenance(register, state)))
+        {
+            return true;
+        }
+
+        foreach (var operand in instruction.Operands.Where(operand =>
+                     operand.Kind == Aarch64OperandKind.Memory && operand.Memory is not null))
+        {
+            var memory = operand.Memory!;
+            if (state.StackBaseSpills.Count == 0)
+            {
+                continue;
+            }
+
+            if (memory.Index is { } index)
+            {
+                if (HasStackBaseProvenance(memory.Base, state)
+                    || HasStackBaseProvenance(index, state))
+                {
+                    return true;
+                }
+
+                continue;
+            }
+
+            if (!HasStackBaseProvenance(memory.Base, state))
+            {
+                continue;
+            }
+
+            if (!TryGetMemoryBaseStackOffset(memory, state, out var baseOffset)
+                || !TryGetStackMemoryAddress(memory, baseOffset, out var address)
+                || memory.AccessSize <= 0
+                || address > long.MaxValue - memory.AccessSize)
+            {
+                return true;
+            }
+
+            var end = address + memory.AccessSize;
+            if (state.StackBaseSpills.Keys.Any(slot =>
+                    slot <= long.MaxValue - sizeof(ulong)
+                    && address < slot + sizeof(ulong)
+                    && slot < end))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     private static HashSet<int> GetEntryRoots(
         ElfFile file,

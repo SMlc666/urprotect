@@ -808,6 +808,109 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         AssertInventoryRejects(source, selected);
     }
 
+    [Theory]
+    [InlineData("ldur-spill-reload")]
+    [InlineData("indexed-ldr-spill-reload")]
+    [InlineData("non-gpr-ldr-spill-reload")]
+    [InlineData("unknown-base-ldr-spill-reload")]
+    [Trait("Category", "Protect")]
+    public void StackBaseSpillReloadCannotHideCallerStackEscapeBeforeCall(string variant)
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 14);
+        Assert.True(helperCount >= 3);
+
+        var instructions = new List<uint>
+        {
+            0xD10083FFu, // SUB SP, SP, #32.
+            0xF90007FEu, // STR X30, [SP, #8] saves the safe return.
+            0x910003E0u, // ADD X0, SP, #0.
+            0xF9000BE0u, // STR X0, [SP, #16] spills the stack pointer.
+            0xD2800000u, // MOVZ X0, #0.
+        };
+
+        switch (variant)
+        {
+            case "ldur-spill-reload":
+                instructions.Add(0xF84103E0u); // LDUR X0, [SP, #16].
+                break;
+            case "indexed-ldr-spill-reload":
+                instructions.Add(0xD2800041u); // MOVZ X1, #2.
+                instructions.Add(0xF8617BE0u); // LDR X0, [SP, X1, LSL #3].
+                break;
+            case "non-gpr-ldr-spill-reload":
+                instructions.Add(0xFD400BE0u); // LDR D0, [SP, #16].
+                instructions.Add(0x9E660000u); // FMOV X0, D0.
+                break;
+            case "unknown-base-ldr-spill-reload":
+                instructions.Add(0xD2800201u); // MOVZ X1, #16.
+                instructions.Add(0x8B2163F3u); // ADD X19, SP, X1; stack-derived but unmodeled.
+                instructions.Add(0xD2800000u); // MOVZ X0, #0.
+                instructions.Add(0xF9400260u); // LDR X0, [X19] reloads the spilled stack pointer.
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(variant), variant, null);
+        }
+
+        instructions.Add(0xF9000BFFu); // STR XZR, [SP, #16] erases the tracked spill.
+        var callIndex = instructions.Count;
+        instructions.Add(0);
+        instructions.Add(0xF94007FEu); // LDR X30, [SP, #8].
+        instructions.Add(0x910083FFu); // ADD SP, SP, #32.
+        instructions.Add(0xD65F03C0u); // RET X30 must not use the stale saved return.
+
+        var callAddress = checked(selected.Value + (ulong)(callIndex * sizeof(uint)));
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            helper.Value));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        instructions[callIndex] = call.Encoding;
+
+        var decoder = new AsmStoneAdapter();
+        foreach (var (encoding, expectedMnemonic) in variant switch
+        {
+            "ldur-spill-reload" => new[] { (0xF84103E0u, "LDUR") },
+            "indexed-ldr-spill-reload" => new[] { (0xF8617BE0u, "LDR") },
+            "non-gpr-ldr-spill-reload" => new[] { (0xFD400BE0u, "LDR"), (0x9E660000u, "FMOV") },
+            _ => new[] { (0x8B2163F3u, "ADD"), (0xF9400260u, "LDR") },
+        })
+        {
+            var decoded = decoder.Decode(encoding, callAddress);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            Assert.Equal(expectedMnemonic, decoded.Instruction!.Mnemonic, ignoreCase: true);
+        }
+
+        var helperAdr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            helper.Value,
+            checked(selected.Value + sizeof(uint)),
+            DestinationRegister: 1));
+        Assert.True(helperAdr.IsSuccess, helperAdr.Diagnostic);
+        var helperInstructions = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        helperInstructions[0] = helperAdr.Encoding; // ADR X1, selected+4.
+        helperInstructions[1] = 0xF9000401u; // STR X1, [X0, #8] overwrites the caller's saved LR.
+        helperInstructions[2] = 0xD65F03C0u; // RET.
+
+        for (var index = 0; index < selectedCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                index < instructions.Count ? instructions[index] : 0xD503201Fu);
+        }
+
+        for (var index = 0; index < helperCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, helper.Value + checked((ulong)(index * sizeof(uint))))),
+                helperInstructions[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
     /*
      * Stack-base escape inventory for this GPR-only abstract state:
      * - General-to-General copies/adjustments and exact 64-bit SP-relative
