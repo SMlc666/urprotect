@@ -35,15 +35,15 @@ public sealed class HostContextClosedEntryReviewRegressionTests
     [InlineData(Aarch64InstructionEncodingFamily.Call26, 32, "HINT")]
     [InlineData(Aarch64InstructionEncodingFamily.Branch26, 60, "RET")]
     [Trait("Category", "Protect")]
-    public void GenericClosedEntryInventoryRecordsDirectTransferToExactFunctionStartAsEntryRoot(
+    public void GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects(
         Aarch64InstructionEncodingFamily family,
         uint callSiteOffset,
         string expectedInstruction)
     {
         var (source, file, selected, observer) = ReadStaticFixture();
         // This small fixture does not otherwise use X29 after establishing it.
-        // Clear that stack-derived alias so the direct callee cannot be treated
-        // as able to mutate the caller's saved X30 slot.
+        // Clear the alias so this case isolates the call-boundary stack-write
+        // rule from an explicit pointer to the caller's saved X30 slot.
         BinaryPrimitives.WriteUInt32LittleEndian(
             source.AsSpan(FileOffsetOf(file, checked(observer.Value + sizeof(uint)))),
             0xD503201Fu);
@@ -68,12 +68,22 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
             new UnwindFdeOwnerEvidenceProvider(changedFile));
 
-        Assert.True(ownerProvider.TryProveClosedFunctionEntry(
+        var proved = ownerProvider.TryProveClosedFunctionEntry(
             changedFile,
             changedSelected,
             changedSelected.Value,
             checked(changedSelected.Value + changedSelected.Size),
-            out var evidence));
+            out var evidence);
+        if (family == Aarch64InstructionEncodingFamily.Call26)
+        {
+            // A direct call has no callee stack-write summary, so the saved
+            // caller X30 slot is unknown after the call even at an exact entry.
+            Assert.False(proved);
+            Assert.Null(evidence);
+            return;
+        }
+
+        Assert.True(proved);
         Assert.NotNull(evidence);
         Assert.Equal(changedSelected.Value, evidence!.FunctionStart);
         Assert.Equal(checked(changedSelected.Value + changedSelected.Size), evidence.FunctionEnd);
@@ -1004,6 +1014,88 @@ public sealed class HostContextClosedEntryReviewRegressionTests
             BinaryPrimitives.WriteUInt32LittleEndian(
                 source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
                 words[index]);
+        }
+
+        AssertInventoryRejects(source, selected);
+    }
+
+    [Theory]
+    [InlineData("callee-positive-sp-write")]
+    [InlineData("callee-frame-reuses-below-sp-slot")]
+    [Trait("Category", "Protect")]
+    public void CallsInvalidateCallerStackSlotsWithoutAnEscape(string variant)
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 8);
+        Assert.True(helperCount >= 5);
+
+        var words = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        words[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        words[1] = 0xF90007FEu; // STR X30, [SP, #8] saves a safe return at SP-24.
+        int callIndex;
+        if (variant == "callee-positive-sp-write")
+        {
+            callIndex = 2;
+            words[3] = 0xF94007FEu; // LDR X30, [SP, #8].
+            words[4] = 0x910083FFu; // ADD SP, SP, #32.
+            words[5] = 0xD65F03C0u; // RET X30.
+        }
+        else
+        {
+            words[2] = 0x910043FFu; // ADD SP, SP, #16; the saved slot is now below SP.
+            callIndex = 3;
+            words[4] = 0xD10043FFu; // SUB SP, SP, #16.
+            words[5] = 0xF94007FEu; // LDR X30, [SP, #8] reloads SP_entry-24.
+            words[6] = 0x910083FFu; // ADD SP, SP, #32.
+            words[7] = 0xD65F03C0u; // RET X30.
+        }
+
+        var callAddress = checked(selected.Value + (ulong)(callIndex * sizeof(uint)));
+        var call = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.Call26,
+            callAddress,
+            helper.Value));
+        Assert.True(call.IsSuccess, call.Diagnostic);
+        words[callIndex] = call.Encoding;
+
+        var helperWords = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        var adrIndex = variant == "callee-positive-sp-write" ? 0 : 1;
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            checked(helper.Value + (ulong)(adrIndex * sizeof(uint))),
+            checked(selected.Value + sizeof(uint)),
+            DestinationRegister: 1));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+
+        if (variant == "callee-positive-sp-write")
+        {
+            helperWords[0] = adr.Encoding; // ADR X1, selected+4.
+            helperWords[1] = 0xF90007E1u; // STR X1, [SP, #8] overwrites the caller slot.
+            helperWords[2] = 0xD65F03C0u; // RET.
+        }
+        else
+        {
+            helperWords[0] = 0xA9BE7BFDu; // STP X29, X30, [SP, #-32]!.
+            helperWords[1] = adr.Encoding; // ADR X1, selected+4.
+            helperWords[2] = 0xF9000FE1u; // STR X1, [SP, #24] overwrites the caller slot.
+            helperWords[3] = 0x910083FFu; // ADD SP, SP, #32.
+            helperWords[4] = 0xD65F03C0u; // RET.
+        }
+
+        for (var index = 0; index < selectedCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, selected.Value + checked((ulong)(index * sizeof(uint))))),
+                words[index]);
+        }
+
+        for (var index = 0; index < helperCount; index++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                source.AsSpan(FileOffsetOf(file, helper.Value + checked((ulong)(index * sizeof(uint))))),
+                helperWords[index]);
         }
 
         AssertInventoryRejects(source, selected);
@@ -2365,6 +2457,17 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
+        var selectedBeforeIsolation = Assert.Single(file.FunctionSymbols,
+            function => function.IsDynamic && function.Name == "urp_entry");
+        var selectedCallAddress = checked(selectedBeforeIsolation.Value + 0x20);
+        var selectedCall = new AsmStoneAdapter().Decode(
+            BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(FileOffsetOf(file, selectedCallAddress))),
+            selectedCallAddress);
+        Assert.True(selectedCall.IsSuccess, selectedCall.Diagnostic);
+        Assert.True(selectedCall.Instruction!.IsIndirectCall);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            bytes.AsSpan(FileOffsetOf(file, selectedCallAddress)),
+            0xD503201Fu); // Keep this shared route fixture free of an unmodeled BLR.
         IsolateExecutableSectionInItsOwnLoad(bytes, file);
         parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
@@ -2437,6 +2540,17 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         var parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
+        var selectedBeforeIsolation = Assert.Single(file.FunctionSymbols,
+            function => function.IsDynamic && function.Name == "urp_entry");
+        var importCallAddress = checked(selectedBeforeIsolation.Value + 0x18);
+        var importCall = new AsmStoneAdapter().Decode(
+            BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(FileOffsetOf(file, importCallAddress))),
+            importCallAddress);
+        Assert.True(importCall.IsSuccess, importCall.Diagnostic);
+        Assert.True(importCall.Instruction!.IsIndirectCall);
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            bytes.AsSpan(FileOffsetOf(file, importCallAddress)),
+            0xD503201Fu); // Isolate stack-provenance tests from the unmodeled PLT callee.
         IsolateExecutableSectionInItsOwnLoad(bytes, file);
         parsed = ElfParser.Parse(bytes);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));

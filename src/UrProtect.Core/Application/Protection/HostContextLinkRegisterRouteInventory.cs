@@ -358,9 +358,12 @@ internal static class HostContextLinkRegisterRouteInventory
             // that independent provenance fact across the architectural write.
             state.RegisterStackBases[30] = null;
             state.RegisterStackBaseUnknown[30] = false;
-            // Inspect escaped stack pointers before the call invalidates the
-            // caller's register provenance below.
-            InvalidateEscapedStackSlotsAtCall(state, stackSlotWork);
+            // This analyzer has no callee stack-write summary. A callee can
+            // write incoming stack arguments at nonnegative SP offsets or
+            // reuse memory below its entry SP after allocating a frame. Do not
+            // carry any caller spill identity across BL/BLR, even when no
+            // explicit stack pointer alias was observed in the GPRs.
+            InvalidateCallerStackFactsAtCall(state, stackSlotWork);
 
             // This image-wide route walk carries no call-effect contract for
             // arbitrary callees. In particular, Go ABIInternal has no
@@ -890,36 +893,16 @@ internal static class HostContextLinkRegisterRouteInventory
         }
     }
 
-    private static void InvalidateEscapedStackSlotsAtCall(
+    private static void InvalidateCallerStackFactsAtCall(
         RouteState state,
         StackSlotWorkBudget stackSlotWork)
     {
-        if (state.StackBaseSpills.Count > 0)
-        {
-            // A callee can mutate an escaped stack spill. Drop exact spill
-            // identities and invalidate saved LR facts before that pointer can
-            // be reloaded as an untracked value later.
-            state.StackBaseEscaped = true;
-            state.StackBaseSpills.Clear();
-        }
-
-        if (state.StackSlots.Count == 0)
-        {
-            return;
-        }
-
-        if (!state.StackBaseEscaped
-            && !state.RegisterStackBases.Any(address => address is not null)
-            && !state.RegisterStackBaseUnknown.Any(unknown => unknown))
-        {
-            return;
-        }
-
-        // A callee with an escaped stack pointer can adjust that pointer before
-        // storing, so checking only whether the pointer currently falls inside
-        // a saved slot would preserve stale facts for nearby aliases. The
-        // caller has no memory-effect contract for the callee; discard every
-        // saved-slot fact when any stack-derived address escapes.
+        // The callee receives SP and may mutate caller-visible stack memory.
+        // This is also sticky across subsequent joins: any stack-base spill
+        // reloaded after this point lacks a trustworthy value unless it is
+        // explicitly re-established by later instructions.
+        state.StackBaseEscaped = true;
+        state.StackBaseSpills.Clear();
         ClearStackSlots(state, stackSlotWork);
     }
 
