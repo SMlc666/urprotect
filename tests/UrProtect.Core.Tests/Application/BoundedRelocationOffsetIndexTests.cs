@@ -134,7 +134,7 @@ public sealed class BoundedRelocationOffsetIndexTests
                 0x7100,
                 IsPlt: false);
             Assert.True(BoundedRelocationOffsetIndex.TryCreate(
-                Array.Empty<RelaRelocation>(),
+                file.RelaRelocations,
                 new[] { SectionRow(sectionOnly) },
                 out var sectionIndex));
             Assert.False(sectionIndex!.TryResolve(file, sectionOnly.Offset, rawTarget: 0, out _));
