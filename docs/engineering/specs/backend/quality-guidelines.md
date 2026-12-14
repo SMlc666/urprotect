@@ -523,8 +523,9 @@ tests plus the relevant malformed-input path:
   and emitted zero transformed functions. The preceding transformed TLS
   matrix step passed, and neither failed log contains a FIFO failure. Local
   checkpoint `c8557a5` carries exact GPR address spills through the bounded
-  local call summary; the Debug test-project build and 15/15 focused
-  direct-invocation cases passed. The last verified real-samples artifact is
+  local call summary; the Debug test-project build and 16/16 focused
+  direct-invocation cases passed, including rejection of an unselected
+  computed transfer. The last verified real-samples artifact is
   still run `49238731294` (18 existing positives, no new positives); there is
   no post-fix hosted verification, fresh six-row replay, or support promotion.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution

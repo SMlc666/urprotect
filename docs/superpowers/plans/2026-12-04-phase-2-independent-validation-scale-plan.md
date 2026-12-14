@@ -2302,10 +2302,11 @@ saved-X30 overwrite and fails closed. No owner selector or six-row disposition
 was broadened.
 
 The Debug test-project build passed with zero warnings/errors. Focused direct
-invocations passed 15/15 cases, including local callee safe/unsafe controls,
-stack-spilled static target, existing stack invalidation regressions, CFI
-fixture inventory, static and dynamic owner workflows, HostContext callback
-publication, and relocation enumeration. This is not a full VSTest pass. The
+invocations passed 16/16 cases, including local callee safe/unsafe controls,
+stack-spilled static target, the unselected computed-transfer negative,
+existing stack invalidation regressions, CFI fixture inventory, static and
+dynamic owner workflows, HostContext callback publication, and relocation
+enumeration. This is not a full VSTest pass. The
 latest fully green hosted artifact remains run #49238731294, which verified 18
 existing positives and no new positives. Checkpoint `c8557a5` has no hosted
 verification yet; there is no fresh six-row CLI replay, support promotion, or

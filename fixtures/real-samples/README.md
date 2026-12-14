@@ -1119,8 +1119,9 @@ transformed functions; the preceding transformed TLS matrix step passed. The
 managed failures also included closed-entry owner routes ending in
 `IndirectTargetUnresolved` or `unsafe-return`. The shared fix restores exact
 SP-relative code-address spills across bounded local call effects and is
-checkpointed at `c8557a5`. The local Debug build passed, and 15/15 focused
-direct-invocation cases passed. No FIFO failure appears in the hosted logs.
+checkpointed at `c8557a5`. The local Debug build passed, and 16/16 focused
+direct-invocation cases passed, including rejection of an unselected computed
+transfer. No FIFO failure appears in the hosted logs.
 This local checkpoint has no post-fix hosted artifact or fresh six-row CLI
 replay, so the last verified real-samples count remains the 18 existing
 positives with no new positives at run `49238731294`; no new positive or

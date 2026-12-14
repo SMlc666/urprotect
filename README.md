@@ -1150,7 +1150,8 @@ step passed. The shared cause was loss of an exact static callback target
 spilled through an SP-relative slot after unconditional call invalidation; the
 bounded local call-effect fix is checkpointed at `c8557a5`. The local Debug
 test-project build passed and the focused direct-invocation probe passed
-15/15 cases. The hosted logs contain no FIFO failure. This checkpoint has no
+16/16 cases, including rejection of an unselected computed transfer. The
+hosted logs contain no FIFO failure. This checkpoint has no
 post-fix hosted verification, fresh six-row replay, new positive, selector
 broadening, or support promotion; `child.general-ownership` remains open.
 
