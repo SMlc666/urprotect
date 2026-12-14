@@ -1797,6 +1797,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
     [InlineData("flag-preserving-cmp-guard", "unguarded-x27")]
     [InlineData("flag-preserving-cmp-guard", "32bit-cmp-with-64bit-load")]
     [InlineData("flag-preserving-cmp-guard", "clobbered-index-between-bhi-and-adrp")]
+    [InlineData("flag-preserving-cmp-guard", "movz-lsl48-overflow")]
     [InlineData("flag-preserving-cmp-guard", "x30-guard-midsequence")]
     [InlineData("flag-preserving-cmp-guard", "writable-table")]
     [InlineData("flag-preserving-cmp-guard", "relocated-table")]
@@ -3756,6 +3757,8 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
                 : 0x54000128u; // B.HI +9 -> index 12 (selected)
             var intermediateWord = mutation == "clobbered-index-between-bhi-and-adrp"
                 ? 0xAA0003E4u // MOV X4, X0 (clobbers X4!)
+                : mutation == "movz-lsl48-overflow"
+                    ? 0xD2F00004u // MOVZ X4, #0x8000, LSL #48 (outside the signed int range).
                 : 0xF90043E1u; // STR X1, [SP, #128]
             foreach (var w in (ReadOnlySpan<uint>)
             [

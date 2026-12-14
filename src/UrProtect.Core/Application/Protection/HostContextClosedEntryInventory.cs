@@ -2587,7 +2587,7 @@ internal static class HostContextClosedEntryInventory
                 var rd = (int)(w & 31);
                 var imm16 = (int)((w >> 5) & 0xFFFFu);
                 var shift = checked((int)((w >> 21) & 3u) * 16);
-                var value = (long)imm16 << shift;
+                var value = (ulong)imm16 << shift;
                 next = (value <= MaximumIndexedJumpTableEntries
                     ? next.WithReg(rd, checked((int)value), checked((int)value))
                     : next.ClearReg(rd)).WithoutCmpIfReg(rd);
@@ -5228,7 +5228,10 @@ internal static class HostContextClosedEntryInventory
 
         if (addend < 0)
         {
-            var magnitude = checked((ulong)-addend);
+            // Avoid negating long.MinValue directly. ELF64 Sxword permits that
+            // addend, which cannot resolve to an in-image unsigned address
+            // unless the symbol value covers its full magnitude.
+            var magnitude = (ulong)(-(addend + 1)) + 1UL;
             if (symbolValue < magnitude)
             {
                 return RelocationTargetDisposition.Unsupported;

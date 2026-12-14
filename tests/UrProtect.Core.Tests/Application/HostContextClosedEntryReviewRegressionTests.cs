@@ -1614,6 +1614,28 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void Absolute64LongMinAddendFailsClosedWithoutOverflow()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var relocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)checked((uint)selected.TableIndex) << 32) | ElfConstants.RArm64Abs64,
+            long.MinValue,
+            0x1F000,
+            IsPlt: false);
+
+        var disposition = HostContextClosedEntryInventory.TryGetRelocationTarget(
+            file,
+            relocation,
+            sectionSymbol: null,
+            out var target);
+
+        Assert.Equal("Unsupported", disposition.ToString());
+        Assert.Equal(0UL, target);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void RawPointerInNonExecutableSectionMappedByExecutableLoadInvalidatesInventory()
     {
         var (source, file, selected, _) = ReadStaticFixture();
