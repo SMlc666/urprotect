@@ -1160,6 +1160,26 @@ raw row members, so there is no fresh local locked-row replay. No new positive,
 selector broadening, support promotion, or impossibility finding is claimed;
 `child.general-ownership` remains open.
 
+Hosted run
+[#49309668740](https://github.com/SMlc666/urprotect/actions/runs/49309668740)
+tested `3f56ec9465f7708365846998b6388d76d1c398ca` and failed
+`managed-tests` (37 failures, 1,441 passes) and `protection-and-tls`. The
+transformed TLS matrix passed before the CFI producer failed at `urp_entry`
+BLR `0x10030` with `function-owner-link-register-route-inventory:unsafe-return`.
+The shared root was missing call-effect evidence for exact selected HostContext
+and GLOB_DAT owners during inventory construction. Checkpoint `a67cc38` adds a
+bounded prepass for those proved call sites, reuses the bounded dynamic and
+section-relocation snapshots, and binds HostContext publication revalidation
+to the expected profile and entry. Focused direct invocation passed all 37
+hosted failing cases plus unknown-ABI and unselected-computed-transfer
+controls; the Debug test-project build passed with zero warnings/errors. The
+filtered VSTest run could not connect to testhost within 90 seconds and is not
+counted. Neither failed log contains a FIFO failure. The last fully green
+row-count artifact remains run `49284984963`, with 18 existing positives and
+no new positives. No fresh six-row replay, selector broadening, support
+promotion, or impossibility finding is claimed; `child.general-ownership`
+remains open.
+
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)

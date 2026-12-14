@@ -2393,3 +2393,60 @@ Caddy and Git-LFS retain their exact `runtime.rt0_go` owners. No selector was
 broadened, no positive or support promotion is claimed, and
 `child.general-ownership` remains open. Hosted verification of `0ae6f5d` and
 the six locked-row replay remain open acceptance work.
+
+## Hosted run 49309668740 — exact selected call effects in closed-entry inventory
+
+Hosted run [#49309668740](https://github.com/SMlc666/urprotect/actions/runs/49309668740)
+tested head `3f56ec9465f7708365846998b6388d76d1c398ca`. `managed-tests` failed
+37 cases and passed 1,441; `protection-and-tls` passed its transformed TLS
+matrix, then failed the transformed CFI producer. The CFI report identifies
+`urp_entry` BLR at `0x10030` and
+`function-owner-link-register-route-inventory:unsafe-return`. The managed
+failures include the same HostContext route, exact dynamic-import call owners,
+and dependent publication/revalidation cases. Neither failed log contains a
+FIFO failure; this is a producer regression, not the known timing flake.
+
+Review-8 correctly removed the blanket unresolved-BLR AAPCS fallback. The
+closed-entry producer nevertheless needs stack effects for a selected call
+whose owner has been proved exactly; before this fix it tried to derive those
+effects before producing the inventory that the normal owner proof requires.
+Checkpoint `a67cc38` runs a bounded call-owner proof over the exact selected
+function extent before the X30 route walk. It records AAPCS call-site facts
+only after the ordinary exact owner proof succeeds. HostContext callback
+proofs use a provisional context that already matches the exact source and
+profile entry; exact imported `STT_NOTYPE` GLOB_DAT owners get AAPCS treatment
+only after the existing undefined-symbol, relocation, slot, version, and
+source-use checks succeed. Unknown-ABI and unselected computed calls still
+invalidate caller facts and remain fail-closed.
+
+The prepass's sibling relocation reads were enumerated before patching: dynamic
+GOT-owner lookup and section-linked ADRP/ADD owner lookup, including its
+uniqueness recheck. `BoundedRelocationOffsetIndex` now exposes captured
+snapshots of both tables, and all three reads use those snapshots and the
+captured dynamic counts. The counting-list regression verifies one
+enumeration of each source table. Publication-time closed-entry revalidation
+also receives the expected profile and symbol; the exact HostContext entry is
+checked through `HostContextProofContextFactory` instead of a generic owner
+provider, while other exact function entries retain the generic path. The
+HostContext missing-inventory and tampered-callback tests continue to reject.
+
+Verification: the Debug test-project build passed with zero warnings/errors.
+Focused direct invocation passed all 37 cases that failed in hosted
+`managed-tests`, including all import-owner version and tamper mutations. The
+new exact `STT_NOTYPE` owner regression and the relocation enumeration test
+also passed. Unknown-ABI calls, unselected computed BLR, unselected
+vtable/setjmp dispatch, and selected non-call computed branches remain rejected.
+The filtered VSTest invocation aborted after 90 seconds because it could not
+connect to testhost; it is not counted as a suite result. `git diff --check`
+passed. Checkpoint `a67cc38` is local and has no hosted verification yet.
+
+The latest fully green hosted row-count artifact remains run
+[#49284984963](https://github.com/SMlc666/urprotect/actions/runs/49284984963):
+18 existing positives and no new positives. Run `49309668740` predates
+`a67cc38`. No fresh six-row replay, selector broadening, positive or support
+promotion, or impossibility finding is claimed. The Git RELATIVE slot remains
+outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets
+remain unbounded by retained evidence. Caddy and Git-LFS retain their exact
+`runtime.rt0_go` owners, and `child.general-ownership` remains open. Hosted
+verification of `a67cc38` and the six locked-row replay remain open acceptance
+work.

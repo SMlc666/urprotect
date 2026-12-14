@@ -559,6 +559,26 @@ tests plus the relevant malformed-input path:
   so there is no fresh local locked-row replay. No new positive, selector
   broadening, support promotion, or impossibility finding is claimed;
   `child.general-ownership` remains open.
+- Hosted run
+  [#49309668740](https://github.com/SMlc666/urprotect/actions/runs/49309668740)
+  tested `3f56ec9465f7708365846998b6388d76d1c398ca` and failed both
+  `managed-tests` (37 failures, 1,441 passes) and `protection-and-tls`. The
+  transformed TLS matrix passed; the CFI producer failed at `urp_entry` BLR
+  `0x10030` with `function-owner-link-register-route-inventory:unsafe-return`.
+  Both failures came from selected exact HostContext/GLOB_DAT call owners
+  lacking call-effect facts during inventory construction. Checkpoint
+  `a67cc38` adds a bounded exact-owner prepass, reuses the bounded dynamic and
+  section-relocation snapshots, and keeps HostContext publication validation
+  bound to the expected profile and entry. All 37 hosted failing cases passed
+  individually through focused direct invocation, including the import-owner
+  mutation cases; unknown-ABI and unselected-computed-transfer controls also
+  passed. The Debug test-project build had zero warnings/errors. The filtered
+  VSTest run could not connect to testhost within 90 seconds and is not counted.
+  Neither hosted failure log contains a FIFO failure. Run `49309668740`
+  predates `a67cc38`; the latest fully green row-count artifact is still run
+  `49284984963`, with 18 existing positives and no new positives. No fresh
+  six-row replay, selector broadening, support promotion, or impossibility
+  finding is claimed; `child.general-ownership` remains open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
