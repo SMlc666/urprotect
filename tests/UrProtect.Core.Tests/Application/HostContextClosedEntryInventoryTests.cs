@@ -61,6 +61,134 @@ public sealed class HostContextClosedEntryInventoryTests
         Assert.True(evidence is not null, failureReason);
     }
 
+    [Theory]
+    [InlineData("host-context", 0xD63F087Fu)] // BLRAAZ X3.
+    [InlineData("host-context", 0xD63F0C7Fu)] // BLRABZ X3.
+    [InlineData("glob-dat", 0xD63F093Fu)] // BLRAAZ X9.
+    [InlineData("glob-dat", 0xD63F0D3Fu)] // BLRABZ X9.
+    [Trait("Category", "Protect")]
+    public void AuthenticatedIndirectCallsNeverCreateValidatedAapcsCallSites(
+        string ownerKind,
+        uint authenticatedCall)
+    {
+        byte[] source;
+        if (ownerKind == "host-context")
+        {
+            source = MakeFixtureLoadSegmentsNonExecutableMetadata(File.ReadAllBytes(Path.Combine(
+                AppContext.BaseDirectory,
+                "Fixtures/HostContextCfi/host-context-cfi-fixture.so")));
+        }
+        else
+        {
+            source = File.ReadAllBytes(Path.Combine(
+                AppContext.BaseDirectory,
+                "Fixtures/DynamicImports/liburp-glob-dat-indirect.so"));
+        }
+
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var originalFile = parsed.File!;
+        var originalEntry = Assert.Single(originalFile.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        var callOffset = ownerKind == "host-context" ? 0x30UL : 0x18UL;
+        var callAddress = checked(originalEntry.Value + callOffset);
+        Assert.True(originalFile.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(callAddress),
+            sizeof(uint),
+            out var callFileOffset));
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            source.AsSpan(checked((int)callFileOffset.Value)),
+            authenticatedCall);
+
+        parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = parsed.File!;
+        var entry = Assert.Single(file.FunctionSymbols, function =>
+            function.Table == originalEntry.Table && function.TableIndex == originalEntry.TableIndex);
+        var decoded = new AsmStoneAdapter().Decode(authenticatedCall, callAddress);
+        Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+        Assert.Equal(Aarch64ControlFlowKind.IndirectBranch, decoded.Instruction!.ControlFlow);
+        Assert.True(decoded.Instruction.IsIndirectCall);
+        Assert.True(decoded.Instruction.Mnemonic.Equals("BLRAAZ", StringComparison.OrdinalIgnoreCase)
+            || decoded.Instruction.Mnemonic.Equals("BLRABZ", StringComparison.OrdinalIgnoreCase));
+
+        Aarch64HostContextProofContext? proofContext = null;
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? ownerProvider = null;
+        if (ownerKind == "host-context")
+        {
+            proofContext = HostContextProofContextFactory.TryCreate(
+                file,
+                ProtectedImageProfile.HostContextEntry,
+                HostContextContract.EntrySymbol);
+            Assert.NotNull(proofContext);
+        }
+        else
+        {
+            ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+                new UnwindFdeOwnerEvidenceProvider(file));
+        }
+
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
+        var instructionRows = DecodeFunction(file, entry);
+        var proof = Aarch64IndirectCallProofAnalyzer.AnalyzeForClosedEntryCallEffects(
+            file,
+            instructionRows,
+            entry,
+            entry.Value,
+            checked(entry.Value + entry.Size),
+            proofContext,
+            ownerProvider,
+            relocationIndex!.DynamicRelocations,
+            relocationIndex.SectionRelocations,
+            relocationIndex.DynamicNonPltCount,
+            relocationIndex.DynamicPltCount);
+
+        Assert.DoesNotContain(callAddress, proof.ValidatedAapcsCallSites);
+        Assert.Contains(callAddress, proof.Failures.Keys);
+        if (proofContext is not null)
+        {
+            Assert.Null(proofContext.ClosedEntryEvidence);
+        }
+        else
+        {
+            var inventory = HostContextClosedEntryInventory.TryCreateForFunctionOwner(
+                file,
+                entry,
+                relocationIndex,
+                out _,
+                out _,
+                ownerProvider);
+            Assert.Null(inventory);
+        }
+    }
+
+    private static Aarch64FunctionInstruction[] DecodeFunction(ElfFile file, ElfFunctionSymbol function)
+    {
+        Assert.Equal(0UL, function.Size % sizeof(uint));
+        var count = checked((int)(function.Size / sizeof(uint)));
+        var instructions = new Aarch64FunctionInstruction[count];
+        var decoder = new AsmStoneAdapter();
+        for (var index = 0; index < count; index++)
+        {
+            var address = checked(function.Value + checked((ulong)index * sizeof(uint)));
+            Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(address),
+                sizeof(uint),
+                out var offset));
+            var word = BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)offset.Value), sizeof(uint)));
+            var decoded = decoder.Decode(word, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            instructions[index] = new Aarch64FunctionInstruction(offset.Value, address, word, decoded);
+        }
+
+        return instructions;
+    }
+
     [Fact]
     [Trait("Category", "Protect")]
     public void ExecutableZeroHeaderEntryStillRequiresADecodedInstruction()

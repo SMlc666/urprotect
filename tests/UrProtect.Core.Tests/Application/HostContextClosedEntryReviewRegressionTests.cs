@@ -1248,6 +1248,273 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void LocalNoOpCallCannotLoseCallerRegisterStackBaseTaint()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var observerCount = checked((int)(observer.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 9);
+        Assert.True(observerCount >= 2);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = 0x910023E9u; // ADD X9, SP, #8.
+        caller[3] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (3 * sizeof(uint))),
+            observer.Value);
+        caller[4] = 0xAA0903E0u; // MOV X0, X9.
+        caller[5] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (5 * sizeof(uint))),
+            callback.Value);
+        caller[6] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[7] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[8] = 0xD65F03C0u; // RET X30.
+
+        var noOp = Enumerable.Repeat(0xD503201Fu, observerCount).ToArray();
+        noOp[1] = 0xD65F03C0u; // RET; X9 remains a pointer to the saved X30 slot.
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, observer, noOp);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void LocalCallReturningStackBaseInX0CannotLoseTheAlias()
+    {
+        var (source, file, selected, observer) = ReadStaticFixture();
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var observerCount = checked((int)(observer.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 8);
+        Assert.True(observerCount >= 2);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (2 * sizeof(uint))),
+            observer.Value);
+        caller[3] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (3 * sizeof(uint))),
+            callback.Value);
+        caller[4] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[5] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[6] = 0xD65F03C0u; // RET X30.
+
+        var leak = Enumerable.Repeat(0xD503201Fu, observerCount).ToArray();
+        leak[0] = 0x910023E0u; // ADD X0, SP, #8; return the caller's saved-X30 address.
+        leak[1] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, observer, leak);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Theory]
+    [InlineData("ldur")]
+    [InlineData("reallocated-sp")]
+    [Trait("Category", "Protect")]
+    public void ReturnedStackBaseSpillBelowEntrySpRemainsTaintedAcrossReloadForms(string reloadRoute)
+    {
+        var (source, file, selected, helper) = ReadStaticFixture();
+        var callback = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        var selectedCount = checked((int)(selected.Size / sizeof(uint)));
+        var helperCount = checked((int)(helper.Size / sizeof(uint)));
+        Assert.True(selectedCount >= 10);
+        Assert.True(helperCount >= 5);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, selectedCount).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32; helper entry SP is -32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8]; saved slot is -24.
+        caller[2] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + (2 * sizeof(uint))),
+            helper.Value);
+        int callbackIndex;
+        if (reloadRoute == "ldur")
+        {
+            caller[3] = 0xF85F03E0u; // LDUR X0, [SP, #-16] reloads helper spill at -48.
+            callbackIndex = 4;
+            caller[5] = 0xF94007FEu; // LDR X30, [SP, #8].
+            caller[6] = 0x910083FFu; // ADD SP, SP, #32.
+            caller[7] = 0xD65F03C0u; // RET X30.
+        }
+        else
+        {
+            caller[3] = 0xD10083FFu; // SUB SP, SP, #32; caller can address the helper's -48 spill.
+            caller[4] = 0xF9400BE0u; // LDR X0, [SP, #16].
+            caller[5] = 0x910083FFu; // ADD SP, SP, #32.
+            callbackIndex = 6;
+            caller[7] = 0xF94007FEu; // LDR X30, [SP, #8].
+            caller[8] = 0x910083FFu; // ADD SP, SP, #32.
+            caller[9] = 0xD65F03C0u; // RET X30.
+        }
+
+        caller[callbackIndex] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + checked((ulong)callbackIndex * sizeof(uint))),
+            callback.Value);
+
+        var callee = Enumerable.Repeat(0xD503201Fu, helperCount).ToArray();
+        callee[0] = 0xD10083FFu; // SUB SP, SP, #32; helper SP is now -64.
+        callee[1] = 0x9100A3E1u; // ADD X1, SP, #40; address of caller's saved X30 at -24.
+        callee[2] = 0xF9000BE1u; // STR X1, [SP, #16] creates a spill at -48 (< entry SP -32).
+        callee[3] = 0x910083FFu; // ADD SP, SP, #32.
+        callee[4] = 0xD65F03C0u; // RET.
+        WriteFunctionWords(source, file, selected, caller);
+        WriteFunctionWords(source, file, helper, callee);
+
+        Assert.False(IsLinkRouteClosed(
+            source,
+            selected,
+            new HashSet<ulong> { callback.Value },
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ClosedEntryOwnerPrepassCannotRetainImportedStackSlotAcrossDirectCall()
+    {
+        var (source, file, selected) = ReadDynamicFixture();
+        var imported = Assert.Single(file.RelaRelocations, relocation =>
+            relocation.Type == ElfConstants.RArm64GlobDat && !relocation.IsPlt);
+        var words = new List<uint>
+        {
+            0xD10083FFu, // SUB SP, SP, #32.
+            0xF90007FEu, // STR X30, [SP, #8].
+        };
+        var pageAddress = imported.Offset & ~0xFFFUL;
+        var adrp = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelPgHi21,
+            checked(selected.Value + (ulong)(words.Count * sizeof(uint))),
+            pageAddress,
+            DestinationRegister: 1));
+        Assert.True(adrp.IsSuccess, adrp.Diagnostic);
+        words.Add(adrp.Encoding);
+        words.Add(0xAA0103E2u); // MOV X2, X1.
+        words.Add(0xAA1F03E1u); // MOV X1, XZR.
+        words.Add(0xAA1F03E0u); // MOV X0, XZR.
+        words.Add(0xF947FC49u); // LDR X9, [X2, #4088]; exact GLOB_DAT owner.
+        words.Add(0xF9000BE9u); // STR X9, [SP, #16] spills the imported owner.
+        words.Add(0xD2800000u); // MOVZ X0, #0.
+        for (var register = 1; register <= 8; register++)
+        {
+            words.Add(0xAA0003E0u | checked((uint)register)); // MOV Xn, X0; no stack pointer escapes.
+        }
+
+        var directCallAddress = checked(selected.Value + (ulong)(words.Count * sizeof(uint)));
+        words.Add(EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            directCallAddress,
+            checked(selected.Value + 0x100)));
+        words.Add(0xF9400BE9u); // LDR X9, [SP, #16].
+        var indirectCallAddress = checked(selected.Value + (ulong)(words.Count * sizeof(uint)));
+        words.Add(0xD63F0120u); // BLR X9.
+        words.Add(0xF94007FEu); // LDR X30, [SP, #8].
+        words.Add(0x910083FFu); // ADD SP, SP, #32.
+        words.Add(0xD65F03C0u); // RET.
+
+        var rows = DecodeSyntheticFunction(file, selected.Value, words);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(file));
+        var result = Aarch64IndirectCallProofAnalyzer.AnalyzeForClosedEntryCallEffects(
+            file,
+            rows,
+            selected,
+            selected.Value,
+            checked(selected.Value + checked((ulong)words.Count * sizeof(uint))),
+            proofContext: null,
+            ownerProvider,
+            relocationIndex!.DynamicRelocations,
+            relocationIndex.SectionRelocations,
+            relocationIndex.DynamicNonPltCount,
+            relocationIndex.DynamicPltCount);
+
+        Assert.DoesNotContain(indirectCallAddress, result.ValidatedAapcsCallSites);
+        Assert.Contains(indirectCallAddress, result.Failures.Keys);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void ClosedEntryOwnerPrepassCannotRetainElfAddressStackSlotAcrossDirectCall()
+    {
+        var (_, file, selected, _) = ReadStaticFixture();
+        var safeOwner = Assert.Single(file.FunctionSymbols, symbol => symbol.Name == "urp_static_callback");
+        var callbackAddress = checked(selected.Value + (2 * sizeof(uint)));
+        var adr = new Aarch64InstructionEncoder().TryCreate(new Aarch64InstructionBuildRequest(
+            Aarch64InstructionEncodingFamily.AdrPrelLo21,
+            callbackAddress,
+            safeOwner.Value,
+            DestinationRegister: 8));
+        Assert.True(adr.IsSuccess, adr.Diagnostic);
+
+        var caller = Enumerable.Repeat(0xD503201Fu, 19).ToArray();
+        caller[0] = 0xD10083FFu; // SUB SP, SP, #32.
+        caller[1] = 0xF90007FEu; // STR X30, [SP, #8].
+        caller[2] = adr.Encoding; // ADR X8, safe in-image function entry.
+        caller[3] = 0xF9000BE8u; // STR X8, [SP, #16] spills the ElfAddress owner.
+        caller[4] = 0xD2800000u; // MOVZ X0, #0.
+        for (var register = 1; register <= 8; register++)
+        {
+            caller[4 + register] = 0xAA0003E0u | checked((uint)register); // MOV Xn, X0.
+        }
+
+        var directCallIndex = 13;
+        caller[directCallIndex] = EncodeDirectBranch(
+            Aarch64InstructionEncodingFamily.Call26,
+            checked(selected.Value + checked((ulong)directCallIndex * sizeof(uint))),
+            safeOwner.Value);
+        caller[14] = 0xF9400BE8u; // LDR X8, [SP, #16].
+        caller[15] = 0xD63F0100u; // BLR X8.
+        caller[16] = 0xF94007FEu; // LDR X30, [SP, #8].
+        caller[17] = 0x910083FFu; // ADD SP, SP, #32.
+        caller[18] = 0xD65F03C0u; // RET X30.
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            file.SectionRelocations,
+            out var relocationIndex));
+        Assert.NotNull(relocationIndex);
+        var ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(
+            new UnwindFdeOwnerEvidenceProvider(file));
+        var callAddress = checked(selected.Value + (15 * sizeof(uint)));
+        var proof = Aarch64IndirectCallProofAnalyzer.AnalyzeForClosedEntryCallEffects(
+            file,
+            DecodeSyntheticFunction(file, selected.Value, caller),
+            selected,
+            selected.Value,
+            checked(selected.Value + checked((ulong)caller.Length * sizeof(uint))),
+            proofContext: null,
+            ownerProvider,
+            relocationIndex!.DynamicRelocations,
+            relocationIndex.SectionRelocations,
+            relocationIndex.DynamicNonPltCount,
+            relocationIndex.DynamicPltCount);
+        Assert.DoesNotContain(callAddress, proof.Resolutions.Keys);
+        Assert.Contains(callAddress, proof.Failures.Keys);
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void ExistingStackBaseSpillAtOutgoingStackArgumentBlocksValidatedCall()
     {
         var (source, file, selected, _) = ReadStaticFixture();
@@ -3105,6 +3372,30 @@ public sealed class HostContextClosedEntryReviewRegressionTests
                 source.AsSpan(FileOffsetOf(file, function.Value + checked((ulong)(index * sizeof(uint))))),
                 encoding);
         }
+    }
+
+    private static Aarch64FunctionInstruction[] DecodeSyntheticFunction(
+        ElfFile file,
+        ulong start,
+        IReadOnlyList<uint> words)
+    {
+        var startOffset = FileOffsetOf(file, start);
+        var decoder = new AsmStoneAdapter();
+        var rows = new Aarch64FunctionInstruction[words.Count];
+        for (var index = 0; index < words.Count; index++)
+        {
+            var address = checked(start + checked((ulong)index * sizeof(uint)));
+            var word = words[index];
+            var decoded = decoder.Decode(word, address);
+            Assert.True(decoded.IsSuccess, decoded.Diagnostic);
+            rows[index] = new Aarch64FunctionInstruction(
+                checked((ulong)startOffset + checked((ulong)index * sizeof(uint))),
+                address,
+                word,
+                decoded);
+        }
+
+        return rows;
     }
 
     private static bool IsLinkRouteClosed(

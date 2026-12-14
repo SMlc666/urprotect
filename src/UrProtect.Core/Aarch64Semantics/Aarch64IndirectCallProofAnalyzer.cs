@@ -1843,8 +1843,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
         if (stackAddressEscapes)
         {
             after.MayHaveEscapedStackAddress = true;
-            after.StackSlots.Clear();
         }
+
+        // This analyzer has no bounded memory-write summary for direct,
+        // imported, HostContext, or in-image callees. A callee can address
+        // caller-owned slots through its incoming SP even when X0-X8 contain
+        // no stack pointer. Do not carry any stack-stored owner or guard value
+        // across a call boundary without such a summary.
+        after.StackSlots.Clear();
 
         for (byte register = 0; register <= CallerSavedRegisterMaximum; register++)
         {
@@ -2104,7 +2110,14 @@ internal static class Aarch64IndirectCallProofAnalyzer
     {
         resolution = null!;
         failure = null;
-        var targetRegister = GetIndirectCallTargetRegister(instruction.Decode.Instruction!);
+        var decoded = instruction.Decode.Instruction!;
+        if (!decoded.Mnemonic.Equals("BLR", StringComparison.OrdinalIgnoreCase))
+        {
+            failure = "Only canonical BLR has a supported source-derived owner proof; authenticated and other indirect call forms fail closed.";
+            return false;
+        }
+
+        var targetRegister = GetIndirectCallTargetRegister(decoded);
         if (targetRegister is not { } register)
         {
             failure = "BLR must consume exactly one 64-bit general-register target.";
@@ -2547,7 +2560,8 @@ internal static class Aarch64IndirectCallProofAnalyzer
 
     private static Aarch64RegisterView? GetIndirectCallTargetRegister(Aarch64Instruction instruction)
     {
-        if (!IsIndirectCall(instruction))
+        if (!IsIndirectCall(instruction)
+            || !instruction.Mnemonic.Equals("BLR", StringComparison.OrdinalIgnoreCase))
         {
             return null;
         }

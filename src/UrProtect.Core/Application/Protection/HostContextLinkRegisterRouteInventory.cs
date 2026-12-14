@@ -383,7 +383,8 @@ internal static class HostContextLinkRegisterRouteInventory
                 address,
                 instruction,
                 state,
-                out var preservesAapcsCalleeSavedRegisters);
+                out var preservesAapcsCalleeSavedRegisters,
+                out var preservesSimulatedRegisterStackBases);
             if (!callStackFactsPreserved)
             {
                 InvalidateCallerStackFactsAtCall(state, stackSlotWork);
@@ -401,8 +402,11 @@ internal static class HostContextLinkRegisterRouteInventory
                 }
 
                 state.RegisterAddresses[register] = null;
-                state.RegisterStackBases[register] = null;
-                state.RegisterStackBaseUnknown[register] = false;
+                if (!preservesSimulatedRegisterStackBases)
+                {
+                    state.RegisterStackBases[register] = null;
+                    state.RegisterStackBaseUnknown[register] = false;
+                }
             }
 
             return state;
@@ -2407,11 +2411,15 @@ internal static class HostContextLinkRegisterRouteInventory
             ulong callAddress,
             Aarch64Instruction call,
             RouteState callerState,
-            out bool preservesAapcsCalleeSavedRegisters)
+            out bool preservesAapcsCalleeSavedRegisters,
+            out bool preservesSimulatedRegisterStackBases)
         {
             preservesAapcsCalleeSavedRegisters = false;
+            preservesSimulatedRegisterStackBases = false;
             var hasTarget = TryGetCallTarget(call, callerState, out var target);
-            var validatedAapcsCallSite = validatedAapcsCallSites.Contains(callAddress);
+            var validatedAapcsCallSite = call.IsIndirectCall
+                && call.Mnemonic.Equals("BLR", StringComparison.OrdinalIgnoreCase)
+                && validatedAapcsCallSites.Contains(callAddress);
             if (!hasTarget && !validatedAapcsCallSite)
             {
                 return false;
@@ -2444,7 +2452,13 @@ internal static class HostContextLinkRegisterRouteInventory
 
             try
             {
-                return TrySimulateCallTarget(body, callerState);
+                if (!TrySimulateCallTarget(body, callerState))
+                {
+                    return false;
+                }
+
+                preservesSimulatedRegisterStackBases = true;
+                return true;
             }
             finally
             {
@@ -2580,6 +2594,14 @@ internal static class HostContextLinkRegisterRouteInventory
                 return false;
             }
 
+            if (returned.StackBaseEscaped)
+            {
+                // A callee path with an untracked or conflicting stack-base
+                // escape cannot be summarized. Let the caller invalidate its
+                // saved slots instead of treating a missing spill as clean.
+                return false;
+            }
+
             // Only caller-owned slot identities survive a return. Callee frame
             // saves are dead at this boundary and cannot become caller facts.
             var originalSlots = callerState.StackSlots.ToArray();
@@ -2607,15 +2629,22 @@ internal static class HostContextLinkRegisterRouteInventory
                 callerState.StackBaseEscaped = true;
             }
 
-            if (returned.StackBaseSpills.Keys.Any(slot =>
-                    slot >= entryStackPointer
-                    && !callerState.StackBaseSpills.ContainsKey(slot)))
+            if (!stackSlotWork.TryCharge(returned.StackBaseSpills.Count))
             {
-                // A new pointer spill at or above the callee entry SP is
-                // caller-visible after return. The summary does not propagate
-                // arbitrary newly created caller memory facts, so retain a
-                // sticky escape marker for any later call boundary.
-                callerState.StackBaseEscaped = true;
+                return false;
+            }
+
+            foreach (var returnedSpill in returned.StackBaseSpills)
+            {
+                SaveStackBaseSpill(
+                    callerState,
+                    returnedSpill.Key,
+                    returnedSpill.Value,
+                    stackSlotWork);
+                if (stackSlotWork.Exceeded)
+                {
+                    return false;
+                }
             }
 
             var originalAddressSpills = callerState.RegisterAddressSpills.ToArray();
@@ -2630,7 +2659,12 @@ internal static class HostContextLinkRegisterRouteInventory
                 callerState.RegisterAddressSpills.Remove(original.Key);
             }
 
-            callerState.StackBaseEscaped |= returned.StackBaseEscaped;
+            for (var register = 0; register <= 29; register++)
+            {
+                callerState.RegisterStackBases[register] = returned.RegisterStackBases[register];
+                callerState.RegisterStackBaseUnknown[register] = returned.RegisterStackBaseUnknown[register];
+            }
+
             return true;
         }
 
