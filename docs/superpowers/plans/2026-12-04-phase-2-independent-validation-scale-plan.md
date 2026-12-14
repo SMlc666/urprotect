@@ -2490,3 +2490,82 @@ parser callback sets remain unbounded by retained evidence, with no
 impossibility claim. Caddy and Git-LFS retain their exact `runtime.rt0_go`
 owners. No fresh six-row replay, selector broadening, new positive, or support
 promotion is claimed, and `child.general-ownership` remains open.
+
+## Elimination Slice 11 — jump-table guard re-entry edges
+
+**Status:** in progress (2026-12-15). Scope is the three existing glibc
+`main` jump-table rows: apache2 `dynsym:3347` (BR file offset 260,672),
+neovim `dynsym:2543` (BR file offset 554,460), and nginx `dynsym:1073` (BR
+file offset 153,140). The Debian package bytes were reacquired and matched the
+locked archive SHA-256 values in `fixtures/real-samples/protection-policy.json`.
+The local source inspection is diagnostic evidence only; it does not change the
+hosted 18 validated positives / 16 rejections or claim row-level validation.
+
+### Locked guard-edge diagnosis
+
+| Row | Guard and selected BR | Exact out-of-range edge | Proof needed |
+|---|---|---|---|
+| apache2 | `CMP` `0x3fa28`; `B.HI` `0x3fa2c`; selected `BR` `0x3fa40` | The taken `B.HI` edge reaches the loop head at `0x3fa08`. That path calls `apr_getopt@plt` at `0x3fa18`, reloads the option byte at `0x3fa20`, and executes the same `CMP/B.HI` pair before the indexed `LDRH` at `0x3fa34`. | Follow an external direct call only through its in-function return continuation; then require the exact compare and guard to execute again before the load. The checked index is reloaded after the call. |
+| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Several table defaults also target `0x875b8`, which reaches the same terminal call before table-base setup or `LDRH` at `0x875d0`. | Re-derive exact source-bound no-return call evidence; only that proved call may terminate the edge. An unproved or returning call before `LDRH` remains a rejection. |
+| nginx | `CMP` `0x255fc`; `B.LS` `0x25600`; selected `BR` `0x25634` | The in-range taken edge reaches the indexed `LDRH` at `0x25628`. The out-of-range fallthrough calls `ngx_log_stderr` at `0x25610`, then branches at `0x25624` to `0x25578`, the function's stack-check/return path. | Continue through the returning external call to the exact following instruction; prove the subsequent direct branch and all its successors exit without reaching the indexed load or re-entering the guard without a fresh compare. |
+
+### Enumerated sibling proof surface
+
+Before implementation, the related surface was enumerated across the complete
+bounded signed-16x4 resolver:
+
+- `TryGetBoundedRelativeJumpTable` distinguishes taken out-of-range `B.HI`
+  from taken in-range `B.LS`, constrains the successful straight-line edge,
+  and binds the table-base producer to the appropriate side of the guard.
+- `TryFindOutOfRangeContinuation` is bounded to 16 instructions and currently
+  stops at every direct call; it chooses only an in-function direct branch or
+  return as the default continuation.
+- `CanReachOnlyAfterRechecking` explores direct in-function calls and
+  continuations, but currently treats an external call target as unresolved;
+  reaching the conditional without its compare is rejected.
+- `HasUnexpectedJumpTableEntry` rejects direct branch/call entries into the
+  guarded interval and direct re-entry at the conditional itself.
+- `TryBuildJumpTableControlFlowGraph`,
+  `EveryDispatchRoutePassesFreshBoundsGuard`, and producer-dominance checks
+  cover every decoded table target and default target, call clobbers, NZCV and
+  index invalidation, unknown edges, returns through non-X30, table-base
+  rebuilding, and cycles back to the indexed load.
+- Existing regressions in `DirectCallRouteTests` and
+  `FunctionProtectionTests` cover call-entry bypass, direct load bypass,
+  flag clobber, missing continuation, indexed-load fallthrough, dispatch
+  cycles, and no-publication on rejected proofs. Keep these negatives intact.
+
+### Acceptance and steps
+
+The extension must keep bounded decoding and fail closed: ordinary direct calls
+have only their decoded in-function continuation in this proof; local call
+targets remain separately explored; an exact source-bound no-return proof may
+terminate a call edge; unknown indirect calls, missing continuations, unproved
+no-return claims, stale NZCV, changed index, and paths to the indexed load
+without a fresh guard remain rejected. Source rehydration must independently
+rederive the same guard and no-return facts.
+
+- [x] Reacquire the three locked Debian packages, verify their locked archive
+  digests, disassemble the exact selected `main` BR and predecessor guard, and
+  enumerate the resolver/test sibling surface above.
+- [ ] Add red-first regressions for a returning external call followed by a
+  fresh compare (`B.HI` re-entry), a proved no-return `B.LS` fallthrough, and a
+  returning call followed by a branch to the function exit. Preserve negatives
+  for an unproved call-to-load edge, a local call bypass, and call/index/NZCV
+  clobbers. Commit the verified test-only checkpoint.
+- [ ] Extend the resolver through an explicit source-bound no-return provider;
+  model ordinary external calls only through their continuation, retain local
+  call-target exploration, and terminate only calls independently proved
+  non-returning. Revalidate the same facts at Protected Image publication.
+  Run the focused managed tests and commit the verified implementation.
+- [ ] Replay the three exact locked rows locally through the Release CLI and
+  publication/rehydration checks. Record each terminal classification and
+  diagnostic. These local checks do not count as hosted behavior validation.
+- [ ] Update root README, `fixtures/real-samples/README.md`, backend quality
+  guidelines, and this plan with exact local/hosted provenance and unchanged
+  hosted totals until complete row-level validation is retained. Run focused
+  documentation/fixture checks and `git diff --check`; commit the verified
+  documentation checkpoint.
+- [ ] Run the relevant broader managed and real-sample evidence checks when
+  available. Record unavailable commands as blocked, not passing. Do not push
+  or promote runtime/support claims from resolver-only results.
