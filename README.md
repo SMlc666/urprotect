@@ -1151,9 +1151,27 @@ spilled through an SP-relative slot after unconditional call invalidation; the
 bounded local call-effect fix is checkpointed at `c8557a5`. The local Debug
 test-project build passed and the focused direct-invocation probe passed
 16/16 cases, including rejection of an unselected computed transfer. The
-hosted logs contain no FIFO failure. This checkpoint has no
-post-fix hosted verification, fresh six-row replay, new positive, selector
-broadening, or support promotion; `child.general-ownership` remains open.
+hosted logs contain no FIFO failure. There was no fresh six-row replay, new
+positive, selector broadening, or support promotion at this checkpoint;
+`child.general-ownership` remains open.
+
+Hosted run
+[#49278194334](https://github.com/SMlc666/urprotect/actions/runs/49278194334)
+at `db746e5e4e390e6e5e7e5482003736c83c47c764` then passed `protection-and-tls`,
+`real-sample-matrix`, and every required lane except `managed-tests`; the
+quality-gate failed because that lane failed. Managed tests passed 1,461/1,462.
+The sole failure was the old assertion in
+`GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects`: a
+bounded exact call to the selected entry now correctly proves the selected
+route closure. The test is split into explicit direct-call and direct-branch
+positive cases at checkpoint `50ca779`. Its Debug build passed, and focused
+direct invocation passed 10/10 cases including those positives and the
+unselected-transfer and malicious-callee negatives. The hosted failure has no
+FIFO evidence; it is a stale test expectation. Run `49278194334` exercises the
+previous code checkpoint in its successful lanes but is not a fully green
+run and does not verify `50ca779`. The last fully green row-count artifact
+remains `49238731294` (18 existing positives, no new positives); no fresh
+six-row replay or support promotion is claimed.
 
 The row-level **18 validated positives / 16 rejections** outcome remains
 attributed to director-verified

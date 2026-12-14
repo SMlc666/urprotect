@@ -527,7 +527,21 @@ tests plus the relevant malformed-input path:
   direct-invocation cases passed, including rejection of an unselected
   computed transfer. The last verified real-samples artifact is
   still run `49238731294` (18 existing positives, no new positives); there is
-  no post-fix hosted verification, fresh six-row replay, or support promotion.
+  no fresh six-row replay or support promotion at this checkpoint.
+  The subsequent hosted run
+  [#49278194334](https://github.com/SMlc666/urprotect/actions/runs/49278194334)
+  at `db746e5e4e390e6e5e7e5482003736c83c47c764` passed
+  `protection-and-tls`, `real-sample-matrix`, and every validation lane except
+  `managed-tests`; the quality-gate failed because that lane failed. Managed
+  tests passed 1,461/1,462. The sole failure was the stale expectation in
+  `GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects`:
+  exact direct BL to the selected entry is now proven by the bounded local
+  call summary. Checkpoint `50ca779` splits the behavior into direct-call and
+  direct-branch positive facts. Its Debug build passed, and focused direct
+  invocation passed 10/10 cases, including unselected-transfer and malicious-
+  callee negatives. The log contains no FIFO failure. Run `49278194334` is not
+  fully green and does not verify `50ca779`; the last fully green row-count
+  artifact remains run `49238731294` (18 existing positives, no new positives).
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

@@ -1122,10 +1122,22 @@ SP-relative code-address spills across bounded local call effects and is
 checkpointed at `c8557a5`. The local Debug build passed, and 16/16 focused
 direct-invocation cases passed, including rejection of an unselected computed
 transfer. No FIFO failure appears in the hosted logs.
-This local checkpoint has no post-fix hosted artifact or fresh six-row CLI
-replay, so the last verified real-samples count remains the 18 existing
-positives with no new positives at run `49238731294`; no new positive or
-support promotion is claimed.
+At that point, the local checkpoint had no post-fix hosted verification or
+fresh six-row CLI replay; the subsequent hosted run is recorded below. The last
+fully green row-count artifact remained run `49238731294`, with 18 existing
+positives and no new positives. No new positive or support promotion is
+claimed.
+
+The later hosted run
+[#49278194334](https://github.com/SMlc666/urprotect/actions/runs/49278194334)
+at `db746e5e4e390e6e5e7e5482003736c83c47c764` passed the real-sample matrix
+and `protection-and-tls`, but `managed-tests` had one stale assertion failure
+(1,461/1,462 passed). It expected an exact direct BL to the selected entry to
+fail even though the bounded call summary proves that route. The assertion was
+split into direct-call and direct-branch positive facts at `50ca779`; 10/10
+focused direct-invocation cases pass locally. The failed log contains no FIFO
+failure. The last fully green row-count artifact remains run `49238731294`;
+this task does not claim a new six-row replay or support promotion.
 
 The row-level **18 validated positives / 16 rejections** result remains
 attributed to director-verified

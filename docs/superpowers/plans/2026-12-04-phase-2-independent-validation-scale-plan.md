@@ -2309,5 +2309,39 @@ dynamic owner workflows, HostContext callback publication, and relocation
 enumeration. This is not a full VSTest pass. The
 latest fully green hosted artifact remains run #49238731294, which verified 18
 existing positives and no new positives. Checkpoint `c8557a5` has no hosted
-verification yet; there is no fresh six-row CLI replay, support promotion, or
-impossibility finding. `child.general-ownership` remains open.
+verification at this checkpoint; there is no fresh six-row CLI replay,
+support promotion, or impossibility finding. `child.general-ownership` remains
+open.
+
+## Hosted run 49278194334 — direct-entry expectation update
+
+Hosted run [#49278194334](https://github.com/SMlc666/urprotect/actions/runs/49278194334)
+tested head `db746e5e4e390e6e5e7e5482003736c83c47c764`. The managed-test log
+reports 1,461 passed and one failed assertion:
+`GenericClosedEntryInventorySeparatesDirectBranchFromCallStackEffects`
+expected `false` for a direct BL to the exact selected entry, but the bounded
+local call summary returned `true`. This is an outdated expectation: the
+selected entry has an exact bounded body, and the proof is scoped to the
+selected function's route closure; it does not assert that the observer
+preserves its own X30 after the call. The direct B case was already accepted.
+
+Sibling dispositions remain explicit: malicious exact local callees that
+overwrite saved X30, stack-alias escapes, recursive or unmodeled calls, and
+unbounded targets remain fail-closed; unselected computed BLR remains rejected;
+Go opaque indirect calls receive no unresolved AAPCS assumption. No owner
+selector or entry range changed. Checkpoint `50ca779` replaces the stale theory
+expectation with separately named direct-call and direct-branch positive
+facts. Its Debug test-project build passed with zero warnings/errors; focused
+direct invocations passed 10/10 cases, including those positives and the
+malicious-callee, recursive, unselected-transfer, and stack invalidation
+negatives.
+
+`protection-and-tls`, `real-sample-matrix`, and every validation job except
+`managed-tests` passed in run `49278194334`; `ci-quality-gate` failed only
+because the managed lane failed. No FIFO failure appears in the log. The run
+exercised the prior implementation checkpoint in its successful lanes but is
+not fully green and does not verify `50ca779`. The last fully green row-count
+artifact remains run `49238731294` (18 existing positives, no new positives).
+No fresh six-row CLI replay, new positive, selector broadening, support
+promotion, or impossibility finding is claimed; `child.general-ownership`
+remains open.
