@@ -51,7 +51,8 @@ internal static class HostContextLinkRegisterRouteInventory
             AddressRangeIndex.Create((entryRootForbiddenRanges ?? Array.Empty<(ulong Start, ulong End)>())
                 .Concat(linkRegisterGuardedTransferRanges ?? Array.Empty<(ulong Start, ulong End)>())
                 .ToArray()),
-            AddressRangeIndex.Create(linkRegisterIntraFunctionOwnerRanges));
+            AddressRangeIndex.Create(linkRegisterIntraFunctionOwnerRanges),
+            AddressRangeIndex.CreateStarts(recognizedTerminalRanges));
         var knownIndirectTargets = (validatedIndirectBranchTargets ?? Array.Empty<(ulong SourceAddress, ulong TargetAddress)>())
             .GroupBy(edge => edge.SourceAddress)
             .ToDictionary(group => group.Key, group => group.Select(edge => edge.TargetAddress).Distinct().ToArray());
@@ -1846,7 +1847,8 @@ internal static class HostContextLinkRegisterRouteInventory
         Dictionary<ulong, int> DecodedInstructionByAddress,
         AddressRangeIndex NoInteriorEntryRanges,
         AddressRangeIndex WholeProtectedRanges,
-        AddressRangeIndex IntraFunctionOwnerRanges)
+        AddressRangeIndex IntraFunctionOwnerRanges,
+        AddressRangeIndex RecognizedTerminalStarts)
     {
         public bool IsUnsafeDestination(LinkValue value)
         {
@@ -1856,7 +1858,18 @@ internal static class HostContextLinkRegisterRouteInventory
             }
 
             var address = value.Address;
-            return IsUndecodedExecutableAddress(File, address, DecodedInstructionByAddress)
+            // A source-validated Go terminal-undefined suffix is intentionally
+            // absent from the decoded instruction map. Preserve only the exact
+            // authentic BL/BLR continuation to that suffix start; an ADR,
+            // branch target, root, or continuation into its interior remains
+            // forbidden by the producer's ingress checks and this predicate.
+            var isRecognizedTerminalContinuation = value.IsCallContinuation
+                && RecognizedTerminalStarts.Contains(address, includeRangeStart: true);
+            var isUndecodedExecutable = IsUndecodedExecutableAddress(
+                File,
+                address,
+                DecodedInstructionByAddress);
+            return isUndecodedExecutable && !isRecognizedTerminalContinuation
                 || WholeProtectedRanges.Contains(address, includeRangeStart: true)
                 || NoInteriorEntryRanges.Contains(address, includeRangeStart: false)
                 || IntraFunctionOwnerRanges.Contains(address, includeRangeStart: true)
@@ -1902,6 +1915,20 @@ internal static class HostContextLinkRegisterRouteInventory
             }
 
             return new AddressRangeIndex(ranges, prefixMaxEnds);
+        }
+
+        public static AddressRangeIndex CreateStarts(IReadOnlyList<(ulong Start, ulong End)>? source)
+        {
+            if (source is null || source.Count == 0)
+            {
+                return Empty;
+            }
+
+            var starts = source
+                .Where(range => range.Start < range.End)
+                .Select(range => (range.Start, End: checked(range.Start + 1)))
+                .ToArray();
+            return Create(starts);
         }
 
         public bool Contains(ulong address, bool includeRangeStart)

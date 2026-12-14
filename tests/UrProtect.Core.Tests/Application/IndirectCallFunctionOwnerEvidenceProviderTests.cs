@@ -323,6 +323,7 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
             CreateGoPclntabElfWithMorestackUndefinedReturnGuard(mutateOwner: true),
             CreateGoPclntabElfWithMorestackUndefinedReturnGuard(removeCall: true),
             CreateGoPclntabElfWithMorestackUndefinedReturnGuard(branchIntoTerminalSuffix: true),
+            CreateGoPclntabElfWithMorestackUndefinedReturnGuard(addressX30IntoTerminalSuffix: true),
         })
         {
             var selected = Assert.Single(file.FunctionSymbols);
@@ -3043,14 +3044,15 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         bool mutateTail = false,
         bool mutateOwner = false,
         bool removeCall = false,
-        bool branchIntoTerminalSuffix = false)
+        bool branchIntoTerminalSuffix = false,
+        bool addressX30IntoTerminalSuffix = false)
     {
         var original = CreateGoPclntabElf();
         var pcln = CreateGoPclntabBytes(
             mutateOwner ? MorestackGuardAliasFunctionNames : MorestackGuardFunctionNames,
             MorestackGuardFunctionOffsets,
-            finalPcOffset: 140);
-        const int textSize = 140;
+            finalPcOffset: addressX30IntoTerminalSuffix ? 144U : 140U);
+        var textSize = addressX30IntoTerminalSuffix ? 144 : 140;
         var source = new byte[0x200 + textSize];
         original.Bytes.Span.CopyTo(source);
         pcln.CopyTo(source.AsSpan(0x80));
@@ -3062,7 +3064,15 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         instructions[31] = mutateTail ? 0xD503201F : 0;
         instructions[32] = 0xD65F03C0;
         instructions[33] = 0xD65F03C0;
-        instructions[34] = branchIntoTerminalSuffix ? 0x17FFFFFA : 0xD65F03C0;
+        if (addressX30IntoTerminalSuffix)
+        {
+            instructions[34] = EncodeAdr(30, 0x1288, 0x1270);
+            instructions[35] = 0xD65F03C0;
+        }
+        else
+        {
+            instructions[34] = branchIntoTerminalSuffix ? 0x17FFFFFA : 0xD65F03C0;
+        }
         for (var index = 0; index < instructions.Length; index++)
         {
             WriteUInt32(source, 0x200 + (index * sizeof(uint)), instructions[index]);
@@ -3076,12 +3086,12 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         };
         programHeaders[1] = programHeaders[1] with
         {
-            FileSize = textSize,
-            MemorySize = textSize,
+            FileSize = (ulong)textSize,
+            MemorySize = (ulong)textSize,
         };
         var sections = original.SectionHeaders.ToArray();
         sections[2] = sections[2] with { Size = (ulong)pcln.Length };
-        sections[3] = sections[3] with { Size = textSize };
+        sections[3] = sections[3] with { Size = (ulong)textSize };
         var selected = new ElfFunctionSymbol(
             "selected",
             ElfSymbolTableKind.Static,
