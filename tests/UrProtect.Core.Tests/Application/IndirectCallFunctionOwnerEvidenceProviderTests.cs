@@ -1144,6 +1144,46 @@ public sealed class IndirectCallFunctionOwnerEvidenceProviderTests
         Assert.Equal(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(file.Bytes.Span)), evidence!.SourceSha256);
     }
 
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void GenericFunctionOwnerClosedEntryInventoryRejectsWeakGotWithMultipleRelroHeaders()
+    {
+        var (file, selected) = CreateGenericFunctionOwnerElfWithWeakGotHook();
+        var headers = file.ProgramHeaders
+            .Select(header => header.Type == ElfConstants.PtLoad
+                    && header.VirtualAddress == 0x3000
+                ? header with { FileSize = 16, MemorySize = 16 }
+                : header)
+            .Append(new ProgramHeader(
+                ElfConstants.PtGnuRelro,
+                ElfConstants.PfR,
+                0x308,
+                0x3008,
+                0x3008,
+                sizeof(ulong),
+                sizeof(ulong),
+                sizeof(ulong)))
+            .ToArray();
+        var multipleRelro = BuildGoElf(
+            file.Bytes.ToArray(),
+            file,
+            headers,
+            file.SectionHeaders.ToArray(),
+            file.DynamicEntries.ToArray(),
+            file.RelaRelocations.ToArray(),
+            file.DynamicSymbols.ToArray(),
+            file.FunctionSymbols.ToArray());
+        var provider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(multipleRelro));
+
+        Assert.False(provider.TryProveClosedFunctionEntry(
+            multipleRelro,
+            selected,
+            selected.Value,
+            checked(selected.Value + selected.Size),
+            out var evidence));
+        Assert.Null(evidence);
+    }
+
     [Theory]
     [InlineData(false, true, true)]
     [InlineData(true, false, true)]
