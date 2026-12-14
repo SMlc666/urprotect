@@ -1,4 +1,5 @@
 using UrProtect.Core.Application.Protection;
+using UrProtect.Core.SemanticPlanning;
 using UrProtect.Core.StructuralElf;
 
 namespace UrProtect.Core.Tests.Application;
@@ -113,7 +114,7 @@ public sealed class BoundedRelocationOffsetIndexTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void RawHostContextAndLifecyclePointerRoutesRejectPltGotOverlap()
+    public void HostContextPointerRoutesRejectMutableSlotsWhileLifecycleResolutionRemainsCallerGuarded()
     {
         const ulong slot = 0x2D0;
         var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
@@ -127,7 +128,7 @@ public sealed class BoundedRelocationOffsetIndexTests
             file.RelaRelocations,
             file.SectionRelocations,
             out var cleanIndex));
-        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
             file,
             cleanIndex!,
             slot,
@@ -157,12 +158,123 @@ public sealed class BoundedRelocationOffsetIndexTests
 
     [Fact]
     [Trait("Category", "Protect")]
-    public void RepeatedHostContextRawPointerReadsReuseTheBoundedDynamicSnapshot()
+    public void HostContextPointerRouteAcceptsReadOnlyAndExactRelroSlots()
     {
         const ulong slot = 0x2D0;
         var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
         var file = parsed.File!;
+
+        const ulong readOnlySlot = 0x7000;
+        var readOnly = WithReadOnlySlotMapping(file, readOnlySlot);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            readOnly.RelaRelocations,
+            readOnly.SectionRelocations,
+            out var readOnlyIndex));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            readOnly,
+            readOnlyIndex!,
+            readOnlySlot,
+            out _));
+
+        var relro = WithExactRelro(file, slot, sizeof(ulong));
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            relro.RelaRelocations,
+            relro.SectionRelocations,
+            out var relroIndex));
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            relro,
+            relroIndex!,
+            slot,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void HostContextPointerRoutePreservesSignedSectionAbsolute64Addends()
+    {
+        const ulong slot = 0x2D0;
+        const ulong selectedEnd = 0x1610;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var relocation = new RelaRelocation(
+            slot,
+            (1UL << 32) | ElfConstants.RArm64Abs64,
+            -4,
+            0x7000,
+            IsPlt: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            new[] { SectionRow(relocation, SectionSymbol("selected-end", selectedEnd, symbolIndex: 1)) },
+            out var index));
+        Assert.True(index!.TryGetUniqueForRange(file, slot, sizeof(ulong), out var owner));
+        Assert.NotNull(owner);
+        Assert.False(owner!.IsDynamic);
+        Assert.Equal(selectedEnd, owner.SectionSymbol!.Value);
+        Assert.True(TlsStructuralAdapter.HasNoRelocationWriteOverlap(
+            file,
+            slot,
+            sizeof(ulong),
+            index.DynamicRelocations,
+            index.DynamicNonPltCount,
+            index.DynamicPltCount));
+
+        Assert.True(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            index!,
+            slot,
+            out var target));
+        Assert.Equal(selectedEnd - 4, target);
+    }
+
+    [Theory]
+    [InlineData(ElfConstants.RArm64Prel64)]
+    [InlineData(ElfConstants.RArm64Relative)]
+    [Trait("Category", "Protect")]
+    public void HostContextPointerRouteRejectsUnsupportedSectionPointerRelocations(uint relocationType)
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = WithExactRelro(parsed.File!, slot, sizeof(ulong));
+        var relocation = new RelaRelocation(
+            slot,
+            (1UL << 32) | relocationType,
+            0x1600,
+            0x7000,
+            IsPlt: false);
+        Assert.True(BoundedRelocationOffsetIndex.TryCreate(
+            file.RelaRelocations,
+            new[] { SectionRow(relocation, SectionSymbol("owner", 0x1600, symbolIndex: 1)) },
+            out var index));
+        Assert.True(index!.TryGetUniqueForRange(file, slot, sizeof(ulong), out var owner));
+        Assert.NotNull(owner);
+        Assert.False(owner!.IsDynamic);
+        Assert.Equal(0x1600UL, owner.SectionSymbol!.Value);
+        Assert.True(TlsStructuralAdapter.HasNoRelocationWriteOverlap(
+            file,
+            slot,
+            sizeof(ulong),
+            index.DynamicRelocations,
+            index.DynamicNonPltCount,
+            index.DynamicPltCount));
+
+        Assert.False(HostContextLinkRegisterRouteInventory.TryReadRelocatedPointer(
+            file,
+            index!,
+            slot,
+            out _));
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void RepeatedHostContextRawPointerReadsReuseTheBoundedDynamicSnapshot()
+    {
+        const ulong slot = 0x2D0;
+        var parsed = ElfParser.Parse(ElfFixture.TlsLocalDynamicFunctionPie());
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        var file = WithExactRelro(parsed.File!, slot, sizeof(ulong));
         var dynamicRows = new CountingReadOnlyList<RelaRelocation>(file.RelaRelocations);
         var instrumented = new ElfFile(
             file.Bytes,
@@ -294,6 +406,61 @@ public sealed class BoundedRelocationOffsetIndexTests
             file.TlsMetadata);
     }
 
+    private static ElfFile WithExactRelro(ElfFile file, ulong address, ulong size)
+    {
+        Assert.True(file.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(address),
+            size,
+            out var offset));
+        var headers = file.ProgramHeaders
+            .Append(new ProgramHeader(
+                ElfConstants.PtGnuRelro,
+                ElfConstants.PfR,
+                offset.Value,
+                address,
+                address,
+                size,
+                size,
+                sizeof(ulong)))
+            .ToArray();
+        return WithProgramHeaders(file, headers);
+    }
+
+    private static ElfFile WithReadOnlySlotMapping(ElfFile file, ulong address)
+    {
+        Assert.DoesNotContain(file.ProgramHeaders, header => header.Type == ElfConstants.PtLoad
+            && address >= header.VirtualAddress
+            && address - header.VirtualAddress < header.MemorySize);
+        var readOnlyLoad = new ProgramHeader(
+            ElfConstants.PtLoad,
+            ElfConstants.PfR,
+            0,
+            address,
+            address,
+            sizeof(ulong),
+            sizeof(ulong),
+            sizeof(ulong));
+        return WithProgramHeaders(file, file.ProgramHeaders.Append(readOnlyLoad).ToArray());
+    }
+
+    private static ElfFile WithProgramHeaders(ElfFile file, IReadOnlyList<ProgramHeader> headers) => new(
+        file.Bytes,
+        file.Header with { ProgramHeaderCount = checked((ushort)headers.Count) },
+        headers,
+        file.SectionHeaders,
+        LoadMap.Create(headers),
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        file.RelaRelocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        file.DynamicSymbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
+
     private static ElfFile WithDynamicSymbols(ElfFile file, IReadOnlyList<DynamicSymbol> symbols) => new(
         file.Bytes,
         file.Header,
@@ -312,8 +479,8 @@ public sealed class BoundedRelocationOffsetIndexTests
         file.FunctionSymbols,
         file.TlsMetadata);
 
-    private static ElfSectionSymbolIdentity SectionSymbol(string name, ulong value) => new(
-        0,
+    private static ElfSectionSymbolIdentity SectionSymbol(string name, ulong value, uint symbolIndex = 0) => new(
+        symbolIndex,
         1,
         0,
         name,

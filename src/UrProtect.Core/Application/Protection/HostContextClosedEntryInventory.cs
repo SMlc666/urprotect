@@ -5076,7 +5076,7 @@ internal static class HostContextClosedEntryInventory
         return true;
     }
 
-    private static bool IsLoaderStableFileBackedRange(ElfFile file, ulong address, ulong size)
+    internal static bool IsLoaderStableFileBackedRange(ElfFile file, ulong address, ulong size)
     {
         if (size == 0
             || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(address), size, out var mappedOffset))

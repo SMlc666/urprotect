@@ -425,7 +425,7 @@ internal static class HostContextLinkRegisterRouteInventory
                 continue;
             }
 
-            var addressValue = output.Index == 30 && output.Width != 64
+            var addressValue = output.Width != 64
                 ? null
                 : TryGetWrittenAddress(file, instruction, state, relocations, out var knownAddress)
                 ? knownAddress
@@ -1162,21 +1162,35 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         var memory = instruction.Operands
-            .Where(operand => operand.Kind == Aarch64OperandKind.Memory && operand.Memory is not null)
+            .Where(operand => operand.Kind == Aarch64OperandKind.Memory
+                && !operand.IsImplicit
+                && operand.Memory is not null)
             .Select(operand => operand.Memory!)
             .Take(2)
             .ToArray();
-        if (instruction.Mnemonic.StartsWith("LDR", StringComparison.OrdinalIgnoreCase)
-            && memory.Length == 1
-            && memory[0].AccessSize == sizeof(ulong)
-            && memory[0].Index is null
-            && state.RegisterAddresses[memory[0].Base.Index] is { } baseAddress
-            && TryAddOffset(baseAddress, memory[0].Offset, out var slotAddress))
+        if (!instruction.Mnemonic.Equals("LDR", StringComparison.OrdinalIgnoreCase)
+            || memory.Length != 1
+            || memory[0].AccessSize != sizeof(ulong)
+            || memory[0].Index is not null
+            || memory[0].Base.Class != Aarch64RegisterClass.General
+            || memory[0].Base.Role == Aarch64RegisterRole.Zero
+            || memory[0].Base.Index >= state.RegisterAddresses.Length
+            || state.RegisterAddresses[memory[0].Base.Index] is not { } baseAddress)
         {
-            return TryReadRelocatedPointer(file, relocations, slotAddress, out address);
+            return false;
         }
 
-        return false;
+        var memoryReference = memory[0];
+        var addressOffset = memoryReference.AddressingMode switch
+        {
+            "Offset" when !memoryReference.WritesBack => memoryReference.Offset,
+            "PreIndexed" when memoryReference.WritesBack => memoryReference.Offset,
+            "PostIndexed" when memoryReference.WritesBack => 0,
+            _ => (long?)null,
+        };
+        return addressOffset is { } offset
+            && TryAddOffset(baseAddress, offset, out var slotAddress)
+            && TryReadRelocatedPointer(file, relocations, slotAddress, out address);
     }
 
     private static bool TryGetWrittenStackBase(
@@ -1374,7 +1388,11 @@ internal static class HostContextLinkRegisterRouteInventory
         out ulong target)
     {
         target = default;
-        if (!file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(slotAddress), sizeof(ulong), out var offset)
+        if (!HostContextClosedEntryInventory.IsLoaderStableFileBackedRange(
+                file,
+                slotAddress,
+                sizeof(ulong))
+            || !file.LoadMap.TryVirtualAddressToFileOffset(new VirtualAddress(slotAddress), sizeof(ulong), out var offset)
             || offset.Value > (ulong)file.Bytes.Length
             || sizeof(ulong) > (ulong)file.Bytes.Length - offset.Value)
         {
@@ -1406,19 +1424,14 @@ internal static class HostContextLinkRegisterRouteInventory
         }
 
         var relocation = indexed.Relocation;
-        if (relocation.Type == ElfConstants.RArm64Relative && relocation.Addend >= 0)
+        if (indexed.IsDynamic
+            && relocation.Kind == Aarch64RelocationKind.Relative
+            && relocation.SymbolIndex == 0
+            && relocation.Addend >= 0)
         {
-            if (indexed.IsDynamic
-                    ? !TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
+            if (!TlsStructuralAdapter.HasExclusiveRelocationWriteRange(
                         file,
                         relocation,
-                        sizeof(ulong),
-                        relocations.DynamicRelocations,
-                        relocations.DynamicNonPltCount,
-                        relocations.DynamicPltCount)
-                    : !TlsStructuralAdapter.HasNoRelocationWriteOverlap(
-                        file,
-                        slotAddress,
                         sizeof(ulong),
                         relocations.DynamicRelocations,
                         relocations.DynamicNonPltCount,
@@ -1433,6 +1446,7 @@ internal static class HostContextLinkRegisterRouteInventory
 
         var sectionOwner = indexed.SectionSymbol;
         if (!indexed.IsDynamic
+            && relocation.Kind == Aarch64RelocationKind.Absolute64
             && TlsStructuralAdapter.HasNoRelocationWriteOverlap(
                 file,
                 slotAddress,
@@ -1441,9 +1455,12 @@ internal static class HostContextLinkRegisterRouteInventory
                 relocations.DynamicNonPltCount,
                 relocations.DynamicPltCount)
             && sectionOwner is { SectionIndex: not 0 }
-            && sectionOwner.Value <= ulong.MaxValue - checked((ulong)Math.Max(0, relocation.Addend)))
+            && HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                relocation,
+                sectionOwner,
+                out target) == HostContextClosedEntryInventory.RelocationTargetDisposition.Pointer)
         {
-            target = sectionOwner.Value + checked((ulong)Math.Max(0, relocation.Addend));
             return true;
         }
 
