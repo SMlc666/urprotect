@@ -2422,9 +2422,11 @@ invalidate caller facts and remain fail-closed.
 The prepass's sibling relocation reads were enumerated before patching: dynamic
 GOT-owner lookup and section-linked ADRP/ADD owner lookup, including its
 uniqueness recheck. `BoundedRelocationOffsetIndex` now exposes captured
-snapshots of both tables, and all three reads use those snapshots and the
-captured dynamic counts. The counting-list regression verifies one
-enumeration of each source table. Publication-time closed-entry revalidation
+snapshots of both tables. Dynamic import owner resolution uses the dynamic
+snapshot and captured relocation counts; static function-pointer proof uses
+the section snapshot for both producer rows and uniqueness checks. The
+counting-list regression verifies one enumeration of each source table.
+Publication-time closed-entry revalidation
 also receives the expected profile and symbol; the exact HostContext entry is
 checked through `HostContextProofContextFactory` instead of a generic owner
 provider, while other exact function entries retain the generic path. The
