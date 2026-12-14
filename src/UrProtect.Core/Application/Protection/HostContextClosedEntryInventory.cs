@@ -79,7 +79,7 @@ internal static class HostContextClosedEntryInventory
     private const uint ShtArmExidx = 0x70000001;
     private const ulong ShfAlloc = 0x2;
     private const ulong ShfExecInstr = 0x4;
-    private const ushort ShnUndefined = 0;
+    private const ushort ShnUndefined = ElfConstants.ShnUndefined;
 
     public static Aarch64IndirectCallClosedEntryEvidence? TryCreate(
         ElfFile file,
@@ -5218,27 +5218,44 @@ internal static class HostContextClosedEntryInventory
         ulong symbolValue;
         if (sectionSymbol is { SectionIndex: not ShnUndefined } linkedSymbol)
         {
+            if (!IsSupportedDefinedSymbolSectionIndex(file, linkedSymbol.SectionIndex))
+            {
+                return RelocationTargetDisposition.Unsupported;
+            }
+
             symbolValue = linkedSymbol.Value;
         }
         else if (relocation.SymbolIndex > 0
-            && relocation.SymbolIndex < file.DynamicSymbols.Count
-            && file.DynamicSymbols[checked((int)relocation.SymbolIndex)].SectionIndex != ShnUndefined)
+            && relocation.SymbolIndex < file.DynamicSymbols.Count)
         {
-            symbolValue = file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Value;
-        }
-        else if ((relocation.Kind is Aarch64RelocationKind.GlobalData or Aarch64RelocationKind.JumpSlot)
-            && relocation.SymbolIndex > 0
-            && relocation.SymbolIndex < file.DynamicSymbols.Count
-            && ElfParserUtilities.TryReadString(
-                file.DynamicMetadata.StringTable,
-                file.DynamicSymbols[checked((int)relocation.SymbolIndex)].Name,
-                out var undefinedName)
-            && ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(file, undefinedName, out var sameNameDefinition)
-            && !sameNameDefinition)
-        {
-            // A valid unresolved import with no loader-visible definition in
-            // this image cannot name an image-local selected entry.
-            return RelocationTargetDisposition.NotPointer;
+            var dynamicSymbol = file.DynamicSymbols[checked((int)relocation.SymbolIndex)];
+            if (dynamicSymbol.SectionIndex == ShnUndefined)
+            {
+                if ((relocation.Kind is Aarch64RelocationKind.GlobalData or Aarch64RelocationKind.JumpSlot)
+                    && ElfParserUtilities.TryReadString(
+                        file.DynamicMetadata.StringTable,
+                        dynamicSymbol.Name,
+                        out var undefinedName)
+                    && ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(
+                        file,
+                        undefinedName,
+                        out var sameNameDefinition)
+                    && !sameNameDefinition)
+                {
+                    // A valid unresolved import with no loader-visible definition in
+                    // this image cannot name an image-local selected entry.
+                    return RelocationTargetDisposition.NotPointer;
+                }
+
+                return RelocationTargetDisposition.Unsupported;
+            }
+
+            if (!IsSupportedDefinedSymbolSectionIndex(file, dynamicSymbol.SectionIndex))
+            {
+                return RelocationTargetDisposition.Unsupported;
+            }
+
+            symbolValue = dynamicSymbol.Value;
         }
         else
         {
@@ -5278,6 +5295,12 @@ internal static class HostContextClosedEntryInventory
         target = symbolValue + checked((ulong)addend);
         return RelocationTargetDisposition.Pointer;
     }
+
+    private static bool IsSupportedDefinedSymbolSectionIndex(ElfFile file, ushort sectionIndex) =>
+        sectionIndex == ElfConstants.ShnAbs
+        || sectionIndex > ShnUndefined
+            && sectionIndex < ElfConstants.ShnLoReserve
+            && sectionIndex < file.SectionHeaders.Count;
 
     internal enum RelocationTargetDisposition
     {

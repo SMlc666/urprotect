@@ -41,6 +41,10 @@ public static class ElfConstants
     public const byte SttTls = 6;
     public const byte SttGnuIfunc = 10;
     public const ushort PnXnum = ushort.MaxValue;
+    public const ushort ShnUndefined = 0;
+    public const ushort ShnLoReserve = 0xFF00;
+    public const ushort ShnAbs = 0xFFF1;
+    public const ushort ShnCommon = 0xFFF2;
     public const ushort ShnXindex = ushort.MaxValue;
     public const ulong ShfWrite = 0x1;
     public const ulong ShfAlloc = 0x2;

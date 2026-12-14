@@ -1614,6 +1614,166 @@ public sealed class HostContextClosedEntryReviewRegressionTests
 
     [Fact]
     [Trait("Category", "Protect")]
+    public void SectionBackedRelocationRejectsReservedAndOutOfRangeSymbolIndices()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var relocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)selected.TableIndex << 32) | ElfConstants.RArm64Abs64,
+            0,
+            0x1F000,
+            IsPlt: false);
+        Assert.True(file.SectionHeaders.Count > 1);
+
+        var ordinarySymbol = new ElfSectionSymbolIdentity(
+            selected.TableIndex,
+            1,
+            0,
+            selected.Name,
+            (byte)((selected.Binding << 4) | ElfConstants.SttFunc),
+            selected.Other,
+            1,
+            selected.Value,
+            selected.Size);
+        Assert.Equal(
+            "Pointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                relocation,
+                ordinarySymbol,
+                out var ordinaryTarget).ToString());
+        Assert.Equal(selected.Value, ordinaryTarget);
+
+        var absoluteSymbol = ordinarySymbol with { SectionIndex = ElfConstants.ShnAbs };
+        Assert.Equal(
+            "Pointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                relocation,
+                absoluteSymbol,
+                out var absoluteTarget).ToString());
+        Assert.Equal(selected.Value, absoluteTarget);
+
+        foreach (var sectionIndex in new ushort[]
+        {
+            ElfConstants.ShnLoReserve,
+            0xFF01,
+            ElfConstants.ShnCommon,
+            ElfConstants.ShnXindex,
+            checked((ushort)file.SectionHeaders.Count),
+        })
+        {
+            var invalidSymbol = ordinarySymbol with { SectionIndex = sectionIndex };
+            var disposition = HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                relocation,
+                invalidSymbol,
+                out var target);
+
+            Assert.Equal("Unsupported", disposition.ToString());
+            Assert.Equal(0UL, target);
+        }
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
+    public void DynamicRelocationRejectsReservedAndOutOfRangeSymbolIndices()
+    {
+        var (_, file, selected) = ReadDynamicFixture();
+        var relocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)selected.TableIndex << 32) | ElfConstants.RArm64Abs64,
+            0,
+            0x1F000,
+            IsPlt: false);
+        var symbolIndex = checked((int)selected.TableIndex);
+        Assert.True(symbolIndex > 0);
+
+        Assert.Equal(
+            "Pointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                relocation,
+                sectionSymbol: null,
+                out var ordinaryTarget).ToString());
+        Assert.Equal(selected.Value, ordinaryTarget);
+
+        foreach (var sectionIndex in new ushort[]
+        {
+            ElfConstants.ShnLoReserve,
+            0xFF01,
+            ElfConstants.ShnCommon,
+            ElfConstants.ShnXindex,
+            checked((ushort)file.SectionHeaders.Count),
+        })
+        {
+            var symbols = file.DynamicSymbols.ToArray();
+            symbols[symbolIndex] = symbols[symbolIndex] with { SectionIndex = sectionIndex };
+            var changedFile = WithDynamicSymbols(file, symbols);
+            var disposition = HostContextClosedEntryInventory.TryGetRelocationTarget(
+                changedFile,
+                relocation,
+                sectionSymbol: null,
+                out var target);
+
+            Assert.Equal("Unsupported", disposition.ToString());
+            Assert.Equal(0UL, target);
+        }
+
+        var absoluteSymbols = file.DynamicSymbols.ToArray();
+        absoluteSymbols[symbolIndex] = absoluteSymbols[symbolIndex] with
+        {
+            SectionIndex = ElfConstants.ShnAbs,
+        };
+        var absoluteFile = WithDynamicSymbols(file, absoluteSymbols);
+        Assert.Equal(
+            "Pointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                absoluteFile,
+                relocation,
+                sectionSymbol: null,
+                out var absoluteTarget).ToString());
+        Assert.Equal(selected.Value, absoluteTarget);
+
+        var unresolvedImportIndex = -1;
+        for (var index = 1; index < file.DynamicSymbols.Count; index++)
+        {
+            var candidate = file.DynamicSymbols[index];
+            if (candidate.SectionIndex == ElfConstants.ShnUndefined
+                && ElfParserUtilities.TryReadString(
+                    file.DynamicMetadata.StringTable,
+                    candidate.Name,
+                    out var name)
+                && !string.IsNullOrEmpty(name)
+                && ElfParserUtilities.TryFindDefinedLoaderVisibleDynamicSymbol(
+                    file,
+                    name,
+                    out var hasDefinition)
+                && !hasDefinition)
+            {
+                unresolvedImportIndex = index;
+                break;
+            }
+        }
+
+        Assert.True(unresolvedImportIndex > 0, "Fixture must contain an unresolved dynamic import.");
+        var unresolvedImportRelocation = new RelaRelocation(
+            0x1FFE8,
+            ((ulong)checked((uint)unresolvedImportIndex) << 32) | ElfConstants.RArm64GlobDat,
+            0,
+            0x1F000,
+            IsPlt: false);
+        Assert.Equal(
+            "NotPointer",
+            HostContextClosedEntryInventory.TryGetRelocationTarget(
+                file,
+                unresolvedImportRelocation,
+                sectionSymbol: null,
+                out _).ToString());
+    }
+
+    [Fact]
+    [Trait("Category", "Protect")]
     public void Absolute64LongMinAddendFailsClosedWithoutOverflow()
     {
         var (_, file, selected) = ReadDynamicFixture();
@@ -2062,6 +2222,24 @@ public sealed class HostContextClosedEntryReviewRegressionTests
         file.RelrWords,
         file.AndroidPackedRelocations,
         file.DynamicSymbols,
+        file.FunctionSymbols,
+        file.TlsMetadata);
+
+    private static ElfFile WithDynamicSymbols(ElfFile file, IReadOnlyList<DynamicSymbol> symbols) => new(
+        file.Bytes,
+        file.Header,
+        file.ProgramHeaders,
+        file.SectionHeaders,
+        file.LoadMap,
+        file.Notes,
+        file.DynamicMetadata,
+        file.SymbolVersions,
+        file.DynamicEntries,
+        file.RelaRelocations,
+        file.SectionRelocations,
+        file.RelrWords,
+        file.AndroidPackedRelocations,
+        symbols,
         file.FunctionSymbols,
         file.TlsMetadata);
 
