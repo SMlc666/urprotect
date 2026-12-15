@@ -2560,7 +2560,12 @@ rederive the same guard and no-return facts.
   were invoked directly as the existing plan workaround.
   The fixture source and linked AArch64 ELF are retained under
   `tests/UrProtect.Core.Tests/Fixtures/JumpTableGuardReentry/`. Commit the
-  verified test-only checkpoint.
+  verified test-only checkpoint. A follow-up fixture edge reproduces neovim's
+  `CBNZ` entry at `0x89fe8 -> 0x875b8`; direct focused invocation observed the
+  publication regression fail at `IndirectTargetUnresolved @0x1c0` because
+  that branch enters the B.LS interval before its exact no-return helper. The
+  rebuilt fixture SHA-256 is
+  `d6b0bcf32636b66ae5db42f4a686114ee94569cf69f2f18eccce849a756d90f9`.
 - [ ] Extend the resolver through an explicit source-bound no-return provider;
   model ordinary external calls only through their continuation, retain local
   call-target exploration, and terminate only calls independently proved
