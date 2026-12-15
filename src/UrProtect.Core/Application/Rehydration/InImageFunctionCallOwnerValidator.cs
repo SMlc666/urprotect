@@ -18,7 +18,8 @@ internal static class InImageFunctionCallOwnerValidator
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -69,7 +70,8 @@ internal static class InImageFunctionCallOwnerValidator
             var analysis = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindProvider,
-                functionOwnerProvider).Analyze(source, sourceFunction);
+                functionOwnerProvider,
+                nonReturningCallEvidenceProvider).Analyze(source, sourceFunction);
             if (!analysis.IsComplete)
             {
                 if (claims.Any(claim => IsWithinFunction(claim.SourceAddress.Value, sourceFunction)))

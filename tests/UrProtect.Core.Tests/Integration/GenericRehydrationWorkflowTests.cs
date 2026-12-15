@@ -18,6 +18,7 @@ namespace UrProtect.Core.Tests.Integration;
 public sealed class GenericRehydrationTests
 {
     private const string FixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
+    private const string JumpTableGuardReentryFixturePath = "Fixtures/JumpTableGuardReentry/no-return-fallthrough.so";
     private const string UnitId = "compat.protection-symbolized-fixture.glibc.outer-execveat";
     private const string ProducerId = "gcc-c-protection-fixture";
     private const string ConsumerId = "urprotect.rehydrator.v1";
@@ -971,6 +972,65 @@ public sealed class GenericRehydrationTests
             result.NativeImage.LayoutEvidence!.JumpTableEdits,
             edit => edit.Kind == ElfLayoutEditKind.JumpTableEntry);
         Assert.Equal(RehydrationRecord.PassedStatus, result.Record.Status);
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationReprovesNoReturnGuardFallthroughFromSourceBytes()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, JumpTableGuardReentryFixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Contains(parsed.File!.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64Relative);
+        Assert.Contains(parsed.File.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64GlobDat);
+        var main = Assert.Single(parsed.File.FunctionSymbols, function => function.IsDynamic && function.Name == "main");
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(main.Table, main.TableIndex, main.Name, main.Value) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var emitted = new ProtectedImageProducer().Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.OuterExecveat,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                Sha256(source),
+                requestHash));
+        Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+
+        var decoded = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, Sha256(source), requestHash);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var snapshotOperation = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes).Snapshot!;
+        Assert.Contains(snapshot.Plan.Fixups, fixup =>
+            fixup.Kind == SemanticFixupKind.Branch26
+            && fixup.Target.SourceAddress is { } target
+            && (target.Value < main.Value || target.Value >= main.Value + main.Size));
+        var guard = Assert.Single(parsed.File.FunctionSymbols, function => function.Name == "guard_noreturn");
+        Assert.True(parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(guard.Value),
+            sizeof(uint),
+            out var guardFileOffset));
+        var changedSource = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            changedSource.AsSpan(checked((int)guardFileOffset.Value), sizeof(uint)),
+            0xd65f03c0u); // RET replaces the source-proved local no-return loop.
+        var reboundArtifact = ProtectedImageCodec.Encode(decoded.Image with { SourceSha256 = Sha256(changedSource) });
+        Assert.True(reboundArtifact.IsSuccess, string.Join(Environment.NewLine, reboundArtifact.Diagnostics));
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            changedSource,
+            reboundArtifact.ArtifactBytes!,
+            Options(changedSource, requestHash));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("reanalyzed for RELATIVE relocation ownership", StringComparison.Ordinal));
     }
 
     [Fact]

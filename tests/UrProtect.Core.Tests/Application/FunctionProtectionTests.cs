@@ -1092,7 +1092,9 @@ public sealed partial class FunctionProtectionTests
         var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, JumpTableGuardReentryFixturePath));
         var parsed = ElfParser.Parse(source);
         Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
-        var main = Assert.Single(parsed.File!.FunctionSymbols, function => function.IsDynamic && function.Name == "main");
+        Assert.Contains(parsed.File!.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64Relative);
+        Assert.Contains(parsed.File.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64GlobDat);
+        var main = Assert.Single(parsed.File.FunctionSymbols, function => function.IsDynamic && function.Name == "main");
         var options = new FunctionProtectionOptions(
             new[] { FunctionSelector.ByIdentity(main.Table, main.TableIndex, main.Name, main.Value) },
             new[] { ProtectionPass.ControlFlowFlattening });

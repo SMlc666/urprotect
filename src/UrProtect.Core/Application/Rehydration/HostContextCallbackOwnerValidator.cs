@@ -24,7 +24,8 @@ internal static class HostContextCallbackOwnerValidator
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         DiagnosticBag diagnostics,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -132,7 +133,8 @@ internal static class HostContextCallbackOwnerValidator
         var analysis = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindProvider,
-                ownerProvider)
+                ownerProvider,
+                nonReturningCallEvidenceProvider)
             .Analyze(source, proofContext.EntryFunction, proofContext);
         if (!analysis.IsComplete)
         {

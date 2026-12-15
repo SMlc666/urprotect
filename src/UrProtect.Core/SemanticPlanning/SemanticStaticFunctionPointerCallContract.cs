@@ -196,14 +196,16 @@ public static class SemanticStaticFunctionPointerCallContract
             snapshot,
             diagnostics,
             unwindFdeOwnerEvidenceProvider: null,
-            indirectCallFunctionOwnerEvidenceProvider: null);
+            indirectCallFunctionOwnerEvidenceProvider: null,
+            nonReturningCallEvidenceProvider: null);
 
     internal static bool ValidateSourceElf(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -230,7 +232,8 @@ public static class SemanticStaticFunctionPointerCallContract
 
             var analysis = CreateAnalyzer(
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider)
                 .Analyze(source, sourceRows[0]);
             var expected = analysis.StaticFunctionPointerCallResolutions
                 .OrderBy(resolution => resolution.SourceAddress)
@@ -269,7 +272,8 @@ public static class SemanticStaticFunctionPointerCallContract
             sourceInstructions,
             diagnostics,
             unwindFdeOwnerEvidenceProvider: null,
-            indirectCallFunctionOwnerEvidenceProvider: null);
+            indirectCallFunctionOwnerEvidenceProvider: null,
+            nonReturningCallEvidenceProvider: null);
 
     internal static bool ValidateSourceCallOwnershipCompleteness(
         ElfFile source,
@@ -278,7 +282,8 @@ public static class SemanticStaticFunctionPointerCallContract
         IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -364,7 +369,8 @@ public static class SemanticStaticFunctionPointerCallContract
             validatedInstructionBudget += functionEntry.SourceRange.Size / sizeof(uint);
             var analysis = CreateAnalyzer(
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider)
                 .Analyze(source, functionSymbols[0]);
             foreach (var resolution in analysis.StaticFunctionPointerCallResolutions)
             {
@@ -431,7 +437,8 @@ public static class SemanticStaticFunctionPointerCallContract
 
     private static Aarch64FunctionAnalyzer CreateAnalyzer(
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider)
     {
         if (unwindFdeOwnerEvidenceProvider is null)
         {
@@ -441,7 +448,8 @@ public static class SemanticStaticFunctionPointerCallContract
         return new Aarch64FunctionAnalyzer(
             new AsmStoneAdapter(),
             unwindFdeOwnerEvidenceProvider,
-            indirectCallFunctionOwnerEvidenceProvider);
+            indirectCallFunctionOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider);
     }
 
     private static bool MatchesSourceResolution(

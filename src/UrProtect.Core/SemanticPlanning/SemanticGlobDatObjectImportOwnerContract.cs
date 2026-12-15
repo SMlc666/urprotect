@@ -138,7 +138,8 @@ internal static class SemanticGlobDatObjectImportOwnerContract
         SemanticPlanSnapshot snapshot,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         DiagnosticBag diagnostics,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -231,7 +232,8 @@ internal static class SemanticGlobDatObjectImportOwnerContract
             var analyzer = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider);
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider);
             Aarch64FunctionAnalysis analysis;
             if (externalProviderProofsByFunction.TryGetValue(key, out var externalProofs))
             {

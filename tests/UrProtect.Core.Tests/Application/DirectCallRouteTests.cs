@@ -22,8 +22,8 @@ public sealed class DirectCallRouteTests
     [InlineData(0x94000002u, true)]  // fresh CMP
     [InlineData(0x94000003u, false)] // bypass CMP
     [InlineData(0x94000004u, false)] // load directly
-    [InlineData(0x94000005u, true)]  // external target; continuation is RET
-    public void OutOfRangeWalkValidatesLocalTargetsAndExternalContinuations(uint call, bool safe)
+    [InlineData(0x94000005u, true)]  // narrow guard check; TryResolve separately validates X30
+    public void OutOfRangeWalkChecksGuardRecurrenceAcrossCalls(uint call, bool safe)
     {
         var words = Decode(call, Return, 0x7100041f, 0x54000048, Nop);
         Assert.Equal(safe, Aarch64JumpTableResolver.CanReachOnlyAfterRechecking(

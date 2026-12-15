@@ -21,9 +21,15 @@ main:
     mov w0, #0
     ret
 .Lcase1:
+    b guard_tail_target
+.size main, .-main
+
+.balign 4
+.type guard_tail_target, %function
+guard_tail_target:
     mov w0, #1
     ret
-.size main, .-main
+.size guard_tail_target, .-guard_tail_target
 
 .balign 4
 .type guard_noreturn, %function
@@ -40,3 +46,27 @@ guard_reentry_table:
     .hword ((.Lcase0 - .Ltarget_base) >> 2)
     .hword ((.Lcase1 - .Ltarget_base) >> 2)
 .size guard_reentry_table, .-guard_reentry_table
+
+.section .data
+.balign 8
+.global guard_reentry_target_pointer
+.hidden guard_reentry_target_pointer
+.type guard_reentry_target_pointer, %object
+guard_reentry_target_pointer:
+    .xword .Lcase0
+.size guard_reentry_target_pointer, .-guard_reentry_target_pointer
+
+.global guard_imported_object
+.type guard_imported_object, %object
+guard_imported_object:
+    .xword 0
+.size guard_imported_object, .-guard_imported_object
+
+.section .text
+.balign 4
+.type unused_import_reader, %function
+unused_import_reader:
+    adrp x9, :got:guard_imported_object
+    ldr x0, [x9, :got_lo12:guard_imported_object]
+    ret
+.size unused_import_reader, .-unused_import_reader

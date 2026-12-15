@@ -2267,6 +2267,12 @@ public static class Aarch64JumpTableResolver
         return false;
     }
 
+    /// <summary>
+    /// Checks only whether bounded routes avoid the indexed load and re-enter
+    /// through the exact compare. It does not prove link-register preservation
+    /// or accept the table by itself; the full resolver must also validate
+    /// every dispatch route and its entry-X30 state.
+    /// </summary>
     internal static bool CanReachOnlyAfterRechecking(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         Dictionary<ulong, int> instructionIndices,

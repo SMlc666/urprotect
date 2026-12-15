@@ -248,6 +248,16 @@ public static class GenericRehydrationEngine
             }
         }
 
+        var sourceUnwindFdeOwnerEvidenceProvider = sourceFile is null
+            ? null
+            : new UnwindFdeOwnerEvidenceProvider(sourceFile);
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = sourceFile is null
+            ? null
+            : new NonReturningCallEvidenceProvider(
+                sourceFile,
+                new AsmStoneAdapter(),
+                sourceUnwindFdeOwnerEvidenceProvider!);
+
         var terminalCalls = new List<TerminalCallSite>();
         SemanticPlanSnapshot? semanticSnapshot = null;
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
@@ -257,11 +267,19 @@ public static class GenericRehydrationEngine
                 sourceFile,
                 document,
                 diagnostics,
+                sourceUnwindFdeOwnerEvidenceProvider!,
+                nonReturningCallEvidenceProvider!,
                 options.IndirectCallOwnerEvidenceProviderFactory,
                 options.ExpectedProfile,
                 options.ExpectedEntrySymbol);
             if (semanticSnapshot is not null && !diagnostics.HasErrors
-                && ValidateTerminalCalls(sourceFile, document, semanticSnapshot, terminalCalls, diagnostics))
+                && ValidateTerminalCalls(
+                    sourceFile,
+                    document,
+                    semanticSnapshot,
+                    terminalCalls,
+                    diagnostics,
+                    nonReturningCallEvidenceProvider!))
             {
                 SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
                     sourceFile,
@@ -277,7 +295,15 @@ public static class GenericRehydrationEngine
         {
             var sourceValid = profilePolicy.ValidateSource(sourceFile, options, diagnostics);
             var layoutResult = sourceValid
-                ? Materialize(sourceBytes, sourceFile, document, profilePolicy, diagnostics, semanticSnapshot)
+                ? Materialize(
+                    sourceBytes,
+                    sourceFile,
+                    document,
+                    profilePolicy,
+                    diagnostics,
+                    semanticSnapshot,
+                    sourceUnwindFdeOwnerEvidenceProvider!,
+                    nonReturningCallEvidenceProvider!)
                 : null;
             layoutEvidence = layoutResult?.Evidence;
             layoutStrategy = layoutResult?.Plan?.Strategy;
@@ -388,6 +414,8 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
         Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol)
@@ -439,7 +467,6 @@ public static class GenericRehydrationEngine
             return null;
         }
 
-        var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
         var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
             ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         if (!ValidateRetainedIndirectCallOwnerDispatch(source, decoded.Snapshot, diagnostics)
@@ -457,19 +484,22 @@ public static class GenericRehydrationEngine
                 expectedProfile,
                 expectedEntrySymbol,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
             || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -478,18 +508,25 @@ public static class GenericRehydrationEngine
                 source,
                 decoded.Snapshot,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
                 diagnostics)
-            || !ValidateJumpTableOwnerReferences(source, document, decoded.Snapshot, diagnostics))
+            || !ValidateJumpTableOwnerReferences(
+                source,
+                document,
+                decoded.Snapshot,
+                diagnostics,
+                nonReturningCallEvidenceProvider))
         {
             return null;
         }
@@ -510,7 +547,8 @@ public static class GenericRehydrationEngine
                     decoded.Snapshot,
                     diagnostics,
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider)
                 ? decoded.Snapshot : null;
         }
 
@@ -726,7 +764,8 @@ public static class GenericRehydrationEngine
             decoded.Snapshot,
             diagnostics,
             unwindFdeOwnerEvidenceProvider,
-            indirectCallFunctionOwnerEvidenceProvider)
+            indirectCallFunctionOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider)
             ? decoded.Snapshot : null;
     }
 
@@ -734,7 +773,8 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         var selectedRegions = document.Operations.OfType<ProtectedImageEmitRegion>().ToArray();
         var selectedRegionKeys = selectedRegions
@@ -758,10 +798,6 @@ public static class GenericRehydrationEngine
             .GroupBy(instruction => instruction.SourceVirtualAddress.Value)
             .ToDictionary(group => group.Key, group => group.ToArray());
         var decoder = new AsmStoneAdapter();
-        var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
-            source,
-            decoder,
-            new UnwindFdeOwnerEvidenceProvider(source));
         ulong decodedInstructionCount = 0;
         ulong validatedEntryCount = 0;
         ulong validatedOwnerReferenceCount = 0;
@@ -1268,7 +1304,8 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
             .OrderBy(function => function.SourceRange.VirtualAddress.Value)
@@ -1471,7 +1508,8 @@ public static class GenericRehydrationEngine
                 sourceInstructionsForImportValidation,
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider))
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider))
         {
             valid = false;
         }
@@ -1587,10 +1625,10 @@ public static class GenericRehydrationEngine
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
         List<TerminalCallSite> terminalCalls,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64NonReturningCallEvidenceProvider proof)
     {
         var decoder = new AsmStoneAdapter();
-        var proof = new NonReturningCallEvidenceProvider(source, decoder, new UnwindFdeOwnerEvidenceProvider(source));
         var instructions = snapshot.Plan.Instructions.ToLookup(instruction => instruction.SourceVirtualAddress);
         var functions = snapshot.AddressMap.Functions.ToLookup(function => function.SourceAddress);
         var fixups = snapshot.Plan.Fixups.ToLookup(fixup => fixup.SourceAddress);
@@ -2147,7 +2185,9 @@ public static class GenericRehydrationEngine
         ProtectedImageDocument image,
         IProfileMaterializationPolicy profilePolicy,
         DiagnosticBag diagnostics,
-        SemanticPlanSnapshot? semanticSnapshot)
+        SemanticPlanSnapshot? semanticSnapshot,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         if (image.Profile != profilePolicy.Profile)
         {
@@ -2227,7 +2267,9 @@ public static class GenericRehydrationEngine
             sourceFile,
             initialPlanning.Plan,
             regionRequests,
-            diagnostics);
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider);
         instructionFixedRegions = BuildJumpTableReferenceFixupRegions(
             semanticSnapshot,
             image,
@@ -2496,7 +2538,9 @@ public static class GenericRehydrationEngine
         ElfFile sourceFile,
         ElfLayoutPlan layoutPlan,
         IReadOnlyList<ElfLayoutRegionRequest> regions,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         if (snapshot is null)
         {
@@ -2513,7 +2557,9 @@ public static class GenericRehydrationEngine
             snapshot,
             image,
             sourceFile,
-            diagnostics);
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider);
         if (diagnostics.HasErrors)
         {
             return regions;
@@ -2651,13 +2697,14 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         ProtectedImageDocument image,
         ElfFile sourceFile,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindOwnerEvidence,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         var sourceBranchFixups = snapshot.Plan.Fixups
             .Where(fixup => fixup.Kind == SemanticFixupKind.Branch26)
             .ToArray();
         var externalTailFixupTargets = new Dictionary<ulong, ulong>();
-        var unwindOwnerEvidence = new UnwindFdeOwnerEvidenceProvider(sourceFile);
 
         foreach (var region in image.Operations.OfType<ProtectedImageEmitRegion>())
         {
@@ -2695,7 +2742,9 @@ public static class GenericRehydrationEngine
 
             var analysis = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
-                unwindOwnerEvidence).Analyze(sourceFile, sourceFunctions[0]);
+                unwindOwnerEvidence,
+                nonReturningCallEvidenceProvider: nonReturningCallEvidenceProvider)
+                .Analyze(sourceFile, sourceFunctions[0]);
             if (!analysis.IsComplete)
             {
                 diagnostics.Error(
