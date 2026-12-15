@@ -25,7 +25,8 @@ internal static class HostContextCallbackOwnerValidator
         string? expectedEntrySymbol,
         DiagnosticBag diagnostics,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null,
-        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? sourceProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -115,11 +116,15 @@ internal static class HostContextCallbackOwnerValidator
             }
         }
 
-        var proofContext = HostContextProofContextFactory.TryCreate(
-            source,
-            ProtectedImageProfile.HostContextEntry,
-            entrySymbol);
-        if (proofContext is null || proofContext.ClosedEntryEvidence is null)
+        var proofContext = sourceProofContext
+            ?? HostContextProofContextFactory.TryCreate(
+                source,
+                ProtectedImageProfile.HostContextEntry,
+                entrySymbol);
+        if (proofContext is null
+            || proofContext.ClosedEntryEvidence is null
+            || !proofContext.MatchesSource(source)
+            || !entrySymbols.Any(proofContext.MatchesEntry))
         {
             diagnostics.Error(
                 DiagnosticCode.SemanticPlanMalformed,

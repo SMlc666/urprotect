@@ -19,7 +19,8 @@ internal static class InImageFunctionCallOwnerValidator
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
-        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? hostContextProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -71,7 +72,7 @@ internal static class InImageFunctionCallOwnerValidator
                 new AsmStoneAdapter(),
                 unwindProvider,
                 functionOwnerProvider,
-                nonReturningCallEvidenceProvider).Analyze(source, sourceFunction);
+                nonReturningCallEvidenceProvider).Analyze(source, sourceFunction, hostContextProofContext);
             if (!analysis.IsComplete)
             {
                 if (claims.Any(claim => IsWithinFunction(claim.SourceAddress.Value, sourceFunction)))

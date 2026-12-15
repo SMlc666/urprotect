@@ -257,6 +257,17 @@ public static class GenericRehydrationEngine
                 sourceFile,
                 new AsmStoneAdapter(),
                 sourceUnwindFdeOwnerEvidenceProvider!);
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = sourceFile is null
+            ? null
+            : options.IndirectCallOwnerEvidenceProviderFactory?.Invoke(sourceFile)
+                ?? new IndirectCallFunctionOwnerEvidenceProvider(sourceUnwindFdeOwnerEvidenceProvider!);
+        var hostContextProofContext = sourceFile is null
+            || options.ExpectedProfile != ProtectedImageProfile.HostContextEntry
+            ? null
+            : HostContextProofContextFactory.TryCreate(
+                sourceFile,
+                options.ExpectedProfile,
+                options.ExpectedEntrySymbol ?? HostContextContract.EntrySymbol);
 
         var terminalCalls = new List<TerminalCallSite>();
         SemanticPlanSnapshot? semanticSnapshot = null;
@@ -269,7 +280,8 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 sourceUnwindFdeOwnerEvidenceProvider!,
                 nonReturningCallEvidenceProvider!,
-                options.IndirectCallOwnerEvidenceProviderFactory,
+                indirectCallFunctionOwnerEvidenceProvider!,
+                hostContextProofContext,
                 options.ExpectedProfile,
                 options.ExpectedEntrySymbol);
             if (semanticSnapshot is not null && !diagnostics.HasErrors
@@ -287,7 +299,8 @@ public static class GenericRehydrationEngine
                     semanticSnapshot,
                     options.ExternalJumpTableProviderInput,
                     diagnostics,
-                    out externalConsumerAnalysis);
+                    out externalConsumerAnalysis,
+                    hostContextProofContext);
             }
         }
 
@@ -303,7 +316,9 @@ public static class GenericRehydrationEngine
                     diagnostics,
                     semanticSnapshot,
                     sourceUnwindFdeOwnerEvidenceProvider!,
-                    nonReturningCallEvidenceProvider!)
+                    nonReturningCallEvidenceProvider!,
+                    indirectCallFunctionOwnerEvidenceProvider!,
+                    hostContextProofContext)
                 : null;
             layoutEvidence = layoutResult?.Evidence;
             layoutStrategy = layoutResult?.Plan?.Strategy;
@@ -416,7 +431,8 @@ public static class GenericRehydrationEngine
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
-        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol)
     {
@@ -467,8 +483,6 @@ public static class GenericRehydrationEngine
             return null;
         }
 
-        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
-            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         if (!ValidateRetainedIndirectCallOwnerDispatch(source, decoded.Snapshot, diagnostics)
             || !ValidateClosedEntryForSelectedIndirectCalls(
                 source,
@@ -477,6 +491,7 @@ public static class GenericRehydrationEngine
                 expectedProfile,
                 expectedEntrySymbol,
                 indirectCallFunctionOwnerEvidenceProvider,
+                hostContextProofContext,
                 diagnostics)
             || !HostContextCallbackOwnerValidator.ValidateSourceElf(
                 source,
@@ -485,21 +500,24 @@ public static class GenericRehydrationEngine
                 expectedEntrySymbol,
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider)
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext)
             || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider)
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext)
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider)
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext)
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -509,14 +527,16 @@ public static class GenericRehydrationEngine
                 decoded.Snapshot,
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider)
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext)
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider)
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext)
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
@@ -548,7 +568,8 @@ public static class GenericRehydrationEngine
                     diagnostics,
                     unwindFdeOwnerEvidenceProvider,
                     indirectCallFunctionOwnerEvidenceProvider,
-                    nonReturningCallEvidenceProvider)
+                    nonReturningCallEvidenceProvider,
+                    hostContextProofContext)
                 ? decoded.Snapshot : null;
         }
 
@@ -765,7 +786,8 @@ public static class GenericRehydrationEngine
             diagnostics,
             unwindFdeOwnerEvidenceProvider,
             indirectCallFunctionOwnerEvidenceProvider,
-            nonReturningCallEvidenceProvider)
+            nonReturningCallEvidenceProvider,
+            hostContextProofContext)
             ? decoded.Snapshot : null;
     }
 
@@ -1305,7 +1327,8 @@ public static class GenericRehydrationEngine
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
-        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
             .OrderBy(function => function.SourceRange.VirtualAddress.Value)
@@ -1509,7 +1532,8 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
                 indirectCallFunctionOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider))
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext))
         {
             valid = false;
         }
@@ -1780,6 +1804,7 @@ public static class GenericRehydrationEngine
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext,
         DiagnosticBag diagnostics)
     {
         var selectedRanges = new List<SemanticSourceRange>();
@@ -1848,7 +1873,8 @@ public static class GenericRehydrationEngine
             diagnostics,
             expectedProfile,
             expectedEntrySymbol,
-            indirectCallFunctionOwnerEvidenceProvider);
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContext);
     }
 
     private static bool ValidateClosedEntryForSelectedIndirectCalls(
@@ -1859,7 +1885,8 @@ public static class GenericRehydrationEngine
         DiagnosticBag diagnostics,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         var functionEntries = snapshot.AddressMap.Functions
             .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
@@ -1932,10 +1959,10 @@ public static class GenericRehydrationEngine
                 && sourceSymbols.Any(symbol => symbol.IsDynamic
                     && string.Equals(symbol.Name, hostContextEntrySymbol, StringComparison.Ordinal));
             var hostContextEntryEvidence = isExactHostContextEntry
-                ? HostContextProofContextFactory.TryCreate(
-                    source,
-                    expectedProfile,
-                    hostContextEntrySymbol)?.ClosedEntryEvidence
+                && hostContextProofContext is { } context
+                && context.MatchesSource(source)
+                && sourceSymbols.Any(context.MatchesEntry)
+                ? context.ClosedEntryEvidence
                 : null;
             var evidenceRows = new List<Aarch64IndirectCallClosedEntryEvidence>();
             foreach (var sourceSymbol in sourceSymbols)
@@ -2187,7 +2214,9 @@ public static class GenericRehydrationEngine
         DiagnosticBag diagnostics,
         SemanticPlanSnapshot? semanticSnapshot,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         if (image.Profile != profilePolicy.Profile)
         {
@@ -2269,7 +2298,9 @@ public static class GenericRehydrationEngine
             regionRequests,
             diagnostics,
             unwindFdeOwnerEvidenceProvider,
-            nonReturningCallEvidenceProvider);
+            nonReturningCallEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContext);
         instructionFixedRegions = BuildJumpTableReferenceFixupRegions(
             semanticSnapshot,
             image,
@@ -2540,7 +2571,9 @@ public static class GenericRehydrationEngine
         IReadOnlyList<ElfLayoutRegionRequest> regions,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         if (snapshot is null)
         {
@@ -2559,7 +2592,9 @@ public static class GenericRehydrationEngine
             sourceFile,
             diagnostics,
             unwindFdeOwnerEvidenceProvider,
-            nonReturningCallEvidenceProvider);
+            nonReturningCallEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContext);
         if (diagnostics.HasErrors)
         {
             return regions;
@@ -2699,7 +2734,9 @@ public static class GenericRehydrationEngine
         ElfFile sourceFile,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindOwnerEvidence,
-        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         var sourceBranchFixups = snapshot.Plan.Fixups
             .Where(fixup => fixup.Kind == SemanticFixupKind.Branch26)
@@ -2743,8 +2780,9 @@ public static class GenericRehydrationEngine
             var analysis = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindOwnerEvidence,
+                indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider: nonReturningCallEvidenceProvider)
-                .Analyze(sourceFile, sourceFunctions[0]);
+                .Analyze(sourceFile, sourceFunctions[0], hostContextProofContext);
             if (!analysis.IsComplete)
             {
                 diagnostics.Error(

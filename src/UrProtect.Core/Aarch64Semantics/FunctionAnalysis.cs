@@ -324,13 +324,12 @@ public sealed class Aarch64FunctionAnalyzer
 
     internal Aarch64FunctionAnalyzer(
         AsmStoneAdapter? decoder,
-        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
         IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
         : this(decoder)
     {
-        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
-            ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
+        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider;
         this.indirectCallFunctionOwnerEvidenceProvider = indirectCallFunctionOwnerEvidenceProvider;
         this.nonReturningCallEvidenceProvider = nonReturningCallEvidenceProvider;
     }

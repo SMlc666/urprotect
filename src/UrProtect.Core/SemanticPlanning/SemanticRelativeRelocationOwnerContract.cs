@@ -112,7 +112,8 @@ internal static class SemanticRelativeRelocationOwnerContract
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         DiagnosticBag diagnostics,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
-        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? hostContextProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -196,11 +197,12 @@ internal static class SemanticRelativeRelocationOwnerContract
                 analysis = analyzer.AnalyzeWithExternalProvider(
                     source,
                     sourceFunction,
-                    externalProofs[0].ConsumerProof.ProviderFacts);
+                    externalProofs[0].ConsumerProof.ProviderFacts,
+                    hostContextProofContext);
             }
             else
             {
-                analysis = analyzer.Analyze(source, sourceFunction);
+                analysis = analyzer.Analyze(source, sourceFunction, hostContextProofContext);
             }
             if (!analysis.IsComplete)
             {

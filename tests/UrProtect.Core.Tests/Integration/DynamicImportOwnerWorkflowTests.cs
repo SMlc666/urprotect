@@ -211,6 +211,70 @@ public sealed class DynamicImportOwnerWorkflowTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void StaticOwnershipCompletenessRejectsIncompleteAnalysisAndUsesOwnerEvidenceWithoutUnwindEvidence()
+    {
+        var scenario = CreateScenario();
+        var decodedImage = ProtectedImageCodec.Decode(
+            scenario.Artifact,
+            scenario.SourceSha256,
+            scenario.RequestSha256);
+        Assert.True(decodedImage.IsSuccess, string.Join(Environment.NewLine, decodedImage.Diagnostics));
+        var snapshotOperation = Assert.Single(decodedImage.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var decodedSnapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(decodedSnapshot.IsSuccess, string.Join(Environment.NewLine, decodedSnapshot.Diagnostics));
+        var snapshot = decodedSnapshot.Snapshot!;
+        Assert.Empty(snapshot.Extensions.OfType<SemanticStaticFunctionPointerCallExtension>());
+
+        var parsedSource = ElfParser.Parse(scenario.Source);
+        Assert.True(parsedSource.IsSuccess, string.Join(Environment.NewLine, parsedSource.Diagnostics));
+        var source = parsedSource.File!;
+        var function = Assert.Single(source.FunctionSymbols, symbol =>
+            symbol.IsDynamic && symbol.Name == HostContextContract.EntrySymbol);
+        Assert.True(source.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(function.Value),
+            function.Size,
+            out var functionFileOffset));
+        var functionRange = new SemanticSourceRange(
+            functionFileOffset,
+            new VirtualAddress(function.Value),
+            function.Size);
+        var sourceAnalysis = new Aarch64FunctionAnalyzer().Analyze(source, function);
+        Assert.False(sourceAnalysis.IsComplete);
+
+        var incompleteDiagnostics = new DiagnosticBag();
+        var withoutEvidence = SemanticStaticFunctionPointerCallContract.ValidateSourceCallOwnershipCompleteness(
+            source,
+            snapshot,
+            new[] { functionRange },
+            sourceAnalysis.Instructions,
+            incompleteDiagnostics,
+            unwindFdeOwnerEvidenceProvider: null,
+            indirectCallFunctionOwnerEvidenceProvider: null,
+            nonReturningCallEvidenceProvider: null);
+
+        Assert.False(withoutEvidence);
+        Assert.Contains(incompleteDiagnostics.ToArray(), diagnostic =>
+            diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
+            && diagnostic.Message.Contains("source CFG analysis is incomplete", StringComparison.Ordinal));
+
+        var ownerEvidenceProvider = FixtureClosedEntryInventoryEvidenceProvider.CreateFactory()(source);
+        var completeDiagnostics = new DiagnosticBag();
+        var withEvidenceButNoUnwindProvider = SemanticStaticFunctionPointerCallContract.ValidateSourceCallOwnershipCompleteness(
+            source,
+            snapshot,
+            new[] { functionRange },
+            sourceAnalysis.Instructions,
+            completeDiagnostics,
+            unwindFdeOwnerEvidenceProvider: null,
+            indirectCallFunctionOwnerEvidenceProvider: ownerEvidenceProvider,
+            nonReturningCallEvidenceProvider: null);
+
+        Assert.True(withEvidenceButNoUnwindProvider, string.Join(Environment.NewLine, completeDiagnostics.ToArray()));
+        Assert.Empty(completeDiagnostics.ToArray());
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void ProductionDefaultRehydrationRevalidatesDynamicImportOwnerWithClosedEntryInventory()
     {
         var scenario = CreateScenario();
