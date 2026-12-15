@@ -20,6 +20,7 @@ public sealed class GenericRehydrationTests
     private const string FixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
     private const string JumpTableGuardReentryFixturePath = "Fixtures/JumpTableGuardReentry/no-return-fallthrough.so";
     private const string GlobDatIndirectTailFixturePath = "Fixtures/DynamicImports/liburp-glob-dat-indirect-tail.so";
+    private const string HostContextDynamicImportFixturePath = "Fixtures/DynamicImports/liburp-glob-dat-indirect.so";
     private const string UnitId = "compat.protection-symbolized-fixture.glibc.outer-execveat";
     private const string ProducerId = "gcc-c-protection-fixture";
     private const string ConsumerId = "urprotect.rehydrator.v1";
@@ -1123,6 +1124,71 @@ public sealed class GenericRehydrationTests
         Assert.NotNull(result.NativeImage);
         Assert.Equal(RehydrationRecord.PassedStatus, result.Record.Status);
         Assert.True(ElfParser.Parse(result.NativeImage!.Bytes).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("source-digest")]
+    [InlineData("artifact-decode")]
+    [Trait("Category", "Rehydration")]
+    public void RejectedHostContextRehydrationDoesNotConstructSourceProofProviders(string rejection)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, HostContextDynamicImportFixturePath));
+        var sourceSha256 = Sha256(source);
+        var providerFactoryCalls = 0;
+        var unitId = "rejected-host-context-proof-work";
+        var selectors = new[] { "rejected-entry-a", "rejected-entry-b" };
+        var passes = new[] { ProtectionPass.ControlFlowFlattening };
+        var requestSha256 = ProtectedImageCodec.ComputeRequestSha256(selectors, passes);
+        var encodedArtifact = ProtectedImageCodec.Encode(new ProtectedImageDocument(
+            unitId,
+            ProtectedImageProfile.HostContextEntry,
+            sourceSha256,
+            ProducerId,
+            ProducerBuild,
+            ConsumerId,
+            requestSha256,
+            selectors,
+            passes,
+            new ProtectedImageOperation[]
+            {
+                new ProtectedImageEmitRegion(1, new VirtualAddress(0x1000), sizeof(uint), new byte[sizeof(uint)]),
+                new ProtectedImageEntryBranchFixup(1, 1, new VirtualAddress(0x1000), 0, 0, ProtectedImageFixupKind.Aarch64Branch26),
+                new ProtectedImageEmitRegion(2, new VirtualAddress(0x2000), sizeof(uint), new byte[sizeof(uint)]),
+                new ProtectedImageEntryBranchFixup(2, 2, new VirtualAddress(0x2000), 0, 0, ProtectedImageFixupKind.Aarch64Branch26),
+            }));
+        Assert.True(encodedArtifact.IsSuccess, string.Join(Environment.NewLine, encodedArtifact.Diagnostics));
+        var expectedSourceSha256 = rejection == "source-digest"
+            ? new string('0', sourceSha256.Length)
+            : sourceSha256;
+        var options = new RehydrationOptions(
+            expectedSourceSha256,
+            requestSha256,
+            unitId,
+            ProtectedImageProfile.HostContextEntry,
+            ProducerId,
+            ProducerBuild,
+            ConsumerId,
+            ConsumerBuild,
+            ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = file =>
+            {
+                providerFactoryCalls++;
+                return new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+            },
+        };
+
+        var artifactBytes = rejection == "source-digest"
+            ? encodedArtifact.ArtifactBytes!
+            : new byte[128];
+        var result = GenericRehydrationEngine.Rehydrate(source, artifactBytes, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Equal(0, providerFactoryCalls);
+        Assert.Contains(result.Diagnostics, diagnostic => rejection == "source-digest"
+            ? diagnostic.Code == DiagnosticCode.ProtectedImageSourceMismatch
+            : diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
     }
 
     [Fact]

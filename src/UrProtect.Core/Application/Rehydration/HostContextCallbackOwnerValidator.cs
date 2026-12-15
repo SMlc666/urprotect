@@ -116,11 +116,7 @@ internal static class HostContextCallbackOwnerValidator
             }
         }
 
-        var proofContext = sourceProofContext
-            ?? HostContextProofContextFactory.TryCreate(
-                source,
-                ProtectedImageProfile.HostContextEntry,
-                entrySymbol);
+        var proofContext = sourceProofContext;
         if (proofContext is null
             || proofContext.ClosedEntryEvidence is null
             || !proofContext.MatchesSource(source)

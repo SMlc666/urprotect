@@ -22,7 +22,10 @@ internal static class SemanticExternalJumpTablePublicationValidator
         ExternalJumpTableProviderInput? providerInput,
         DiagnosticBag diagnostics,
         out Aarch64FunctionAnalysis? validatedAnalysis,
-        Aarch64HostContextProofContext? hostContextProofContext = null)
+        Aarch64HostContextProofContext? hostContextProofContext = null,
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider = null,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
     {
         validatedAnalysis = null;
         ArgumentNullException.ThrowIfNull(source);
@@ -109,11 +112,16 @@ internal static class SemanticExternalJumpTablePublicationValidator
             return false;
         }
 
-        var analysis = new Aarch64FunctionAnalyzer().AnalyzeWithExternalProvider(
-            source,
-            function,
-            providerFacts,
-            hostContextProofContext);
+        var analysis = new Aarch64FunctionAnalyzer(
+                new AsmStoneAdapter(),
+                unwindFdeOwnerEvidenceProvider,
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider)
+            .AnalyzeWithExternalProvider(
+                source,
+                function,
+                providerFacts,
+                hostContextProofContext);
         if (!analysis.IsComplete || analysis.ExternalJumpTableConsumerProofs.Count != 1)
         {
             diagnostics.AddRange(analysis.Diagnostics.Where(diagnostic => diagnostic.IsError));
