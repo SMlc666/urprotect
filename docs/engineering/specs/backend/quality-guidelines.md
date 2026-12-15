@@ -620,17 +620,31 @@ tests plus the relevant malformed-input path:
   zero warnings/errors; 15 focused cases across 12 methods passed. Filtered
   VSTest timed out after starting without reporting discovery or results and
   is not counted as a suite pass. Hosted run
-  [#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
-  completed successfully at exact code head `fc7823d`; `managed-tests` and
+  [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+  completed successfully at exact code head `fb4f379`; `managed-tests` and
   `real-sample-matrix` passed. Its artifact confirms 18 existing positives and
-  no new positives. It is the latest fully green hosted row-count observation.
-  It predates local formal review-1 fix `ff214e1` and does not verify that
-  rehydration correction. No fresh six-row replay, selector broadening,
+  no new positives. It is the latest fully green hosted row-count observation
+  and includes formal review-1 fix `ff214e1`. It predates the local formal
+  re-review-2 changes below. No fresh six-row replay, selector broadening,
   support promotion, or impossibility finding is claimed. The Git RELATIVE
   slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser
   callback sets remain unbounded by retained evidence. Caddy and Git-LFS retain
   their exact `runtime.rt0_go` owners, and `child.general-ownership` remains
   open.
+- Formal re-review 2 found that rehydration's external-tail analysis and other
+  selected-function proof passes could omit the indirect-call owner provider or
+  HostContext proof context. The rehydrator now constructs source-bound owner
+  evidence and HostContext context once and forwards them through RELATIVE,
+  GLOB_DAT, in-image, static-call, external-provider, HostContext callback, and
+  external-tail reanalysis. Static-call source analysis explicitly rejects an
+  incomplete CFG, and its analyzer preserves owner evidence when no unwind
+  provider is available. Red-first regressions cover a positive untouched
+  rehydration, GLOB_DAT-only plus external-tail revalidation in both profiles,
+  and incomplete static analysis with and without owner evidence. The Release
+  test-project build passed with zero warnings/errors and 18 focused direct
+  invocations passed. This local correction is not covered by hosted run
+  `49459153597`; the hosted row count remains 18 positives / 16 rejections,
+  with no new positive or support promotion.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

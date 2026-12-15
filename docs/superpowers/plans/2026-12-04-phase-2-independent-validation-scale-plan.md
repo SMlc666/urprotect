@@ -2572,13 +2572,13 @@ and confirms the no-return fact is rederived and rejected. The standalone
 full resolver acceptance still depends on dispatch-route and entry-X30 checks.
 
 The latest hosted run
-[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
-passed at `fc7823d`, including `managed-tests` and `real-sample-matrix`. Its
+[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+passed at `fb4f379`, including `managed-tests` and `real-sample-matrix`. Its
 real-samples artifact retains **18 validated positives / 16 rejections** and
-records no new positive. This run predates local formal-review-1 fix
-`ff214e1`; it does not verify that change or record a hosted Slice 11 row
-result. The three rows remain local fail-closed observations, and Apache2's
-hosted projection remains `Unknown` / `ProducerOutcomeUnavailable`.
+records no new positive. It includes local formal-review-1 fix `ff214e1`, but
+predates the formal-review-2 changes below and does not record a hosted Slice
+11 row result. The three rows remain local fail-closed observations, and
+Apache2's hosted projection remains `Unknown` / `ProducerOutcomeUnavailable`.
 
 ### Acceptance and steps
 
@@ -2635,7 +2635,7 @@ made.
   `CBNZ` entry at `0x89fe8 -> 0x875b8`; direct focused invocation observed the
   publication regression fail at `IndirectTargetUnresolved @0x1c0` because
   that branch enters the B.LS interval before its exact no-return helper. The
-  An exploratory fixture that saved/restored X30 around a returning local
+  exploratory fixture that saved/restored X30 around a returning local
   helper failed later at `IndirectTargetUnresolved @0x1c4`: the bounded proof
   cannot establish that stack restore, and extending it would require broader
   stack-write/effect evidence. That trial is removed from the retained fixture;
@@ -2669,16 +2669,16 @@ made.
   retained fixture digest matches its README/plan record, focused source-
   revalidation coverage passes, and `git diff --check` is clean. Commit the
   verified documentation checkpoint.
-- [ ] Broad managed and real-sample verification of the current local
-  formal-review-1 fix remains open. The Release test-project build passed with
-  zero warnings/errors, and focused direct invocation passed 15 cases across
-  12 methods. The filtered VSTest process timed out after 60 seconds following
-  “Starting test execution”; it emitted no test result and is not counted as a
-  suite pass. The latest hosted run below passed at `fc7823d`, before local
-  checkpoint `ff214e1`. `scripts/run-real-sample-matrix.sh` requires hosted
-  GitHub Actions and native AArch64. No hosted verification of `ff214e1` or
-  Slice 11 row result is claimed. Do not push or promote runtime/support
-  claims from resolver-only results.
+- [x] Broad managed and real-sample verification of formal-review-1 fix
+  `ff214e1` completed in hosted run
+  [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+  at `fb4f379`: `managed-tests`, `real-sample-matrix`, and every non-skipped
+  job passed. The artifact retains 18 validated positives / 16 rejections and
+  no new positive. This run does not record a Slice 11 row result.
+- [ ] Hosted verification of the local formal-review-2 fix remains open.
+  `scripts/run-real-sample-matrix.sh` requires hosted GitHub Actions and native
+  AArch64. Do not push or promote runtime/support claims from resolver-only
+  results.
 
 ## Hosted PR #64 failure follow-up
 
@@ -2762,14 +2762,64 @@ static function-pointer revalidation, and direct-call route tests. A fresh
 filtered VSTest run timed out at 60 seconds after `Starting test execution`
 without reporting discovery or test results; it is not counted as a pass.
 
-Documentation now records hosted run #49446090517 at `fc7823d` as green with
+Documentation now records hosted run #49459153597 at `fb4f379` as green with
 18 existing positives, 16 rejections, and no new positives; it explicitly
-states that this run predates `ff214e1` and contains no hosted Slice 11 row
+states that this run includes `ff214e1` but contains no hosted Slice 11 row
 result. The real-sample registry-only aggregate was regenerated to match the
 current manifest, including the `alpine-7zip` accepted-and-runs expectation and
 the updated environment failure count. README Slice 11 scope names both
 `relative-signed32` and `relative-signed16-scaled4`. The README now documents
 all five CLI commands, the legal program-header-table relocation path, and a
 verified Protected Image-to-Native Image example; the related Phase 5 README
-acceptance is complete. These local review fixes have not received hosted
-verification, and the working branch was not pushed.
+acceptance is complete. At this checkpoint, formal review 1 had not received
+hosted verification. Run #49459153597 later verifies that checkpoint; the
+formal-review-2 changes below remain unverified by hosted CI.
+
+## PR #64 formal re-review 2 — closed-entry proof context propagation
+
+The complete review was read. Before editing, every source-analysis sibling
+that can reanalyze selected functions was enumerated: RELATIVE relocation
+owners, GLOB_DAT object owners, in-image indirect-call owners, static owner
+reconstruction, static-call completeness, HostContext callback owners,
+external jump-table consumers, and external `Branch26` tail fixups. The
+review's false rejection came from `RevalidateExternalTailFixups` dropping the
+source-bound indirect-call owner provider and HostContext proof context. The
+same source-bound provider and context are now created once in
+`GenericRehydrationEngine` and forwarded through each applicable analyzer.
+Provider-free no-return self-analysis remains unchanged; external-provider
+validation receives the context while retaining its pinned provider facts.
+
+The first red run reproduced the review case: both `outer-execveat` and
+`host-context-entry` failed rehydration at `SemanticFixupMalformed @0x1D8`.
+After threading the tail dependencies, the HostContext profile exposed the
+same missing context in GLOB_DAT owner analysis
+(`IndirectTargetUnresolved` at `0x1F0`); context is now forwarded through the
+other owner and completeness passes as well. `SemanticStaticFunctionPointerCallContract` also now rejects
+`analysis.IsComplete == false` directly in both source reanalysis loops and
+preserves an explicitly supplied indirect-call provider when unwind evidence
+is null. The incomplete analysis remains an `IndirectTargetUnresolved`
+failure.
+
+Red-first regression coverage includes an untouched positive no-return
+rehydration before source tampering; a GLOB_DAT-only fixture with one external
+Branch26 tail and no RELATIVE row under both profiles; a HostContext case whose
+injected owner provider refuses closed-entry evidence, requiring the real
+source-bound HostContext proof context; and static-call completeness with an
+incomplete CFG plus a provider-only/no-unwind success case. The initial
+focused run failed the new HostContext and static-provider expectations; after
+the fix, Release build passed with zero warnings/errors and the focused direct
+invocation passed 18/18 cases. VSTest was not run for this checkpoint, so no
+full-suite result is claimed.
+
+Fixture documentation records the checked-in DSO SHA-256 and its GLOB_DAT-only
+relocation shape. Root README, fixture README, quality guidelines, and this
+plan now identify hosted run
+[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+at `fb4f379` as green: `managed-tests`, `real-sample-matrix`, and every
+non-skipped job passed; the artifact confirms 18 validated positives / 16
+rejections and no new positive. That run includes review-1 changes but predates
+this re-review-2 fix. Slice 11 remains in progress: apache2, neovim, and nginx
+remain local fail-closed rows, apache2's hosted projection remains `Unknown` /
+`ProducerOutcomeUnavailable`, and no support claim is promoted. The local
+formal-review-2 change remains open for hosted verification; nothing was
+pushed.

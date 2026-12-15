@@ -1217,23 +1217,24 @@ starting without reporting discovery or results and is not counted as a suite
 pass.
 
 Hosted run
-[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
-completed successfully at exact code head `fc7823d`; `managed-tests` and
+[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+completed successfully at exact code head `fb4f379`; `managed-tests` and
 `real-sample-matrix` passed, as did every non-skipped job. Its artifact
 confirms 18 existing positives and no new positives. This is the latest fully
-green hosted row-count observation recorded here. It predates local formal
-review-1 fix `ff214e1` and does not verify that rehydration correction. No
-selector broadening, positive or support promotion, or impossibility finding
-is claimed. The Git RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's
-vtable and cpio/gnu-tar parser callback sets remain unbounded by retained
-evidence. Caddy and Git-LFS retain their exact `runtime.rt0_go` owners, and
+green hosted row-count observation recorded here. It includes formal review-1
+fix `ff214e1`, but predates the local formal re-review-2 changes documented in
+the root README. No selector broadening, positive or support promotion, or
+impossibility finding is claimed. The Git RELATIVE slot remains outside
+`PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
+unbounded by retained evidence. Caddy and Git-LFS retain their exact
+`runtime.rt0_go` owners, and
 `child.general-ownership` remains open.
 
 The latest hosted artifact retains **18 validated positives / 16 rejections**
 and records no new positive at run
-[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
-(`fc7823d`). The row-level disposition history remains attributed to director-verified
-[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+(`fb4f379`). The row-level disposition history remains attributed to
+director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
 `perl` all pass candidate, protected-image, rehydration, and behavioral-oracle
