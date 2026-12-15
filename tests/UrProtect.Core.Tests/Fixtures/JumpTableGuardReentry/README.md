@@ -4,9 +4,8 @@
 resolver. Its `main` uses `CMP`/`B.LS`; the out-of-range fallthrough calls the
 bounded `guard_noreturn` function, whose exact local `STT_FUNC` body loops
 without returning. A second conditional branch enters that same terminal path
-inside the guarded interval. The in-range cases return through an exact
-stack-saved X30 restore, and one case calls a local returning helper before the
-restore. The managed workflow regression checks analysis and Protected Image
+inside the guarded interval. The in-range cases return through the original
+X30 value. The managed workflow regression checks analysis and Protected Image
 publication, including source revalidation. A bounded hidden object symbol
 retains the exact table range in section-linked relocation evidence. The
 fixture is test input and does not establish runtime support.

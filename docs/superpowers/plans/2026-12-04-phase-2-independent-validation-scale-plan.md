@@ -2506,7 +2506,7 @@ hosted 18 validated positives / 16 rejections or claim row-level validation.
 | Row | Guard and selected BR | Exact out-of-range edge | Proof needed |
 |---|---|---|---|
 | apache2 | `CMP` `0x3fa28`; `B.HI` `0x3fa2c`; selected `BR` `0x3fa40` | The taken `B.HI` edge reaches the loop head at `0x3fa08`. That path calls `apr_getopt@plt` at `0x3fa18`, reloads the option byte at `0x3fa20`, and executes the same `CMP/B.HI` pair before the indexed `LDRH` at `0x3fa34`. | Follow an external direct call only through its in-function return continuation; then require the exact compare and guard to execute again before the load. The checked index is reloaded after the call. |
-| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Several table defaults also target `0x875b8`, which reaches the same terminal call before table-base setup or `LDRH` at `0x875d0`. | Re-derive exact source-bound no-return call evidence; only that proved call may terminate the edge. An unproved or returning call before `LDRH` remains a rejection. |
+| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Separately, `CBNZ` at `0x89fe8` branches directly to `0x875b8`, the start of the B.LS fallthrough interval, and must prove the same terminal call before table-base setup or `LDRH` at `0x875d0`. | Re-derive exact source-bound no-return call evidence; only that proved call may terminate the edge. An unproved or returning call before `LDRH` remains a rejection. |
 | nginx | `CMP` `0x255fc`; `B.LS` `0x25600`; selected `BR` `0x25634` | The in-range taken edge reaches the indexed `LDRH` at `0x25628`. The out-of-range fallthrough calls `ngx_log_stderr` at `0x25610`, then branches at `0x25624` to `0x25578`, the function's stack-check/return path. | Continue through the returning external call to the exact following instruction; prove the subsequent direct branch and all its successors exit without reaching the indexed load or re-entering the guard without a fresh compare. |
 
 ### Enumerated sibling proof surface
@@ -2517,19 +2517,26 @@ bounded signed-16x4 resolver:
 - `TryGetBoundedRelativeJumpTable` distinguishes taken out-of-range `B.HI`
   from taken in-range `B.LS`, constrains the successful straight-line edge,
   and binds the table-base producer to the appropriate side of the guard.
-- `TryFindOutOfRangeContinuation` is bounded to 16 instructions and currently
-  stops at every direct call; it chooses only an in-function direct branch or
-  return as the default continuation.
-- `CanReachOnlyAfterRechecking` explores direct in-function calls and
-  continuations, but currently treats an external call target as unresolved;
-  reaching the conditional without its compare is rejected.
-- `HasUnexpectedJumpTableEntry` rejects direct branch/call entries into the
-  guarded interval and direct re-entry at the conditional itself.
-- `TryBuildJumpTableControlFlowGraph`,
-  `EveryDispatchRoutePassesFreshBoundsGuard`, and producer-dominance checks
-  cover every decoded table target and default target, call clobbers, NZCV and
-  index invalidation, unknown edges, returns through non-X30, table-base
-  rebuilding, and cycles back to the indexed load.
+- `TryFindOutOfRangeContinuation` is bounded to 16 instructions; it follows
+  returning external direct calls through their exact in-function continuation,
+  and accepts a call site as a terminal default only after exact no-return
+  evidence. A local call without that evidence remains unresolved.
+- `CanReachOnlyAfterRechecking` explores local direct-call targets and their
+  continuations, follows external direct calls only through the continuation,
+  and removes the continuation only for an exact no-return proof. Reaching the
+  conditional without its compare or encountering an unresolved indirect edge
+  is rejected.
+- `HasUnexpectedJumpTableEntry` permits an interior direct-branch entry only
+  when the bounded route terminates or reaches the exact compare before the
+  load; direct calls into the guarded interval and direct re-entry at the
+  conditional remain rejected.
+- `TryBuildJumpTableControlFlowGraph` models an external direct call through
+  its in-function continuation and keeps both the local call target and
+  continuation for local calls. `EveryDispatchRoutePassesFreshBoundsGuard`,
+  `TryGetExternalLinkRegisterStateAtFunctionInstructions`, and producer-
+  dominance checks cover every decoded table target and default target, call
+  clobbers, NZCV and index invalidation, unknown edges, returns through non-X30,
+  table-base rebuilding, and cycles back to the indexed load.
 - Existing regressions in `DirectCallRouteTests` and
   `FunctionProtectionTests` cover call-entry bypass, direct load bypass,
   flag clobber, missing continuation, indexed-load fallthrough, dispatch
@@ -2564,16 +2571,24 @@ rederive the same guard and no-return facts.
   `CBNZ` entry at `0x89fe8 -> 0x875b8`; direct focused invocation observed the
   publication regression fail at `IndirectTargetUnresolved @0x1c0` because
   that branch enters the B.LS interval before its exact no-return helper. The
-  fixture now also models the nginx return route: a saved X30 survives a
-  returning local call and is restored before `RET`. Direct invocation against
-  the current resolver fails at `IndirectTargetUnresolved @0x1c4` because X30
-  provenance is lost after the call. The rebuilt fixture SHA-256 is
-  `6a63d1d32daba9724a713d0802fd8ee78cae6d479da0085e95d5441476629140`.
-- [ ] Extend the resolver through an explicit source-bound no-return provider;
-  model ordinary external calls only through their continuation, retain local
-  call-target exploration, and terminate only calls independently proved
-  non-returning. Revalidate the same facts at Protected Image publication.
-  Run the focused managed tests and commit the verified implementation.
+  An exploratory fixture that saved/restored X30 around a returning local
+  helper failed later at `IndirectTargetUnresolved @0x1c4`: the bounded proof
+  cannot establish that stack restore, and extending it would require broader
+  stack-write/effect evidence. That trial is removed from the retained fixture;
+  nginx remains fail-closed at its corresponding return-provenance gate. The
+  retained fixture exercises only the proved no-return branch-entry shape and
+  has SHA-256
+  `d6b0bcf32636b66ae5db42f4a686114ee94569cf69f2f18eccce849a756d90f9`.
+- [x] Extend the resolver through an explicit source-bound no-return provider;
+  model ordinary external calls only through their in-function continuation,
+  retain local call-target exploration, and terminate only calls independently
+  proved non-returning. Source rehydration independently constructs the same
+  evidence provider and reruns jump-table resolution. Core and test projects
+  build with zero warnings/errors. Direct focused invocation passes the two
+  returning-call positives, fail-closed call/continuation negatives, and the
+  no-return fixture publication/revalidation workflow. VSTest remains blocked
+  before discovery because its testhost connection does not complete. The
+  verified implementation checkpoint is committed separately from docs.
 - [ ] Replay the three exact locked rows locally through the Release CLI and
   publication/rehydration checks. Record each terminal classification and
   diagnostic. These local checks do not count as hosted behavior validation.

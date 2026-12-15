@@ -758,6 +758,10 @@ public static class GenericRehydrationEngine
             .GroupBy(instruction => instruction.SourceVirtualAddress.Value)
             .ToDictionary(group => group.Key, group => group.ToArray());
         var decoder = new AsmStoneAdapter();
+        var nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
+            source,
+            decoder,
+            new UnwindFdeOwnerEvidenceProvider(source));
         ulong decodedInstructionCount = 0;
         ulong validatedEntryCount = 0;
         ulong validatedOwnerReferenceCount = 0;
@@ -933,6 +937,7 @@ public static class GenericRehydrationEngine
                     snapshot,
                     table,
                     decoder,
+                    nonReturningCallEvidenceProvider,
                     decodedFunctions,
                     semanticInstructionsByAddress,
                     sourceFunctionSymbols,
@@ -952,6 +957,7 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         SemanticJumpTableExtension table,
         AsmStoneAdapter decoder,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
         Dictionary<(ulong Start, ulong Size), RevalidatedJumpTableFunction> decodedFunctions,
         Dictionary<ulong, SemanticInstruction[]> semanticInstructionsByAddress,
         IReadOnlyDictionary<(string Name, ulong Value, ulong Size, ushort SectionIndex), ElfFunctionSymbol> sourceFunctionSymbols,
@@ -1136,7 +1142,8 @@ public static class GenericRehydrationEngine
                 source,
                 out var resolved,
                 out var resolutionFailure,
-                out _)
+                out _,
+                nonReturningCallEvidenceProvider)
             || resolved is null)
         {
             diagnostics.Error(
