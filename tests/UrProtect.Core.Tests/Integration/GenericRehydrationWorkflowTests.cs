@@ -1211,7 +1211,7 @@ public sealed class GenericRehydrationTests
         var result = GenericRehydrationEngine.Rehydrate(source, emitted.ArtifactBytes!, options);
 
         Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
-        Assert.Equal(1, contextFactoryCalls);
+        Assert.Equal(profile == ProtectedImageProfile.HostContextEntry ? 1 : 0, contextFactoryCalls);
         Assert.NotNull(result.NativeImage);
         Assert.Equal(RehydrationRecord.PassedStatus, result.Record.Status);
         Assert.True(ElfParser.Parse(result.NativeImage!.Bytes).IsSuccess);
