@@ -2490,3 +2490,500 @@ parser callback sets remain unbounded by retained evidence, with no
 impossibility claim. Caddy and Git-LFS retain their exact `runtime.rt0_go`
 owners. No fresh six-row replay, selector broadening, new positive, or support
 promotion is claimed, and `child.general-ownership` remains open.
+
+## Elimination Slice 11 — jump-table guard re-entry edges
+
+**Status:** in progress (2026-12-15). Scope is the three existing glibc
+`main` jump-table rows: apache2 `dynsym:3347` (BR file offset 260,672),
+neovim `dynsym:2543` (BR file offset 554,460), and nginx `dynsym:1073` (BR
+file offset 153,140). The Debian package bytes were reacquired and matched the
+locked archive SHA-256 values in `fixtures/real-samples/protection-policy.json`.
+The local source inspection is diagnostic evidence only; it does not change the
+hosted 18 validated positives / 16 rejections or claim row-level validation.
+
+### Locked guard-edge diagnosis
+
+| Row | Guard and selected BR | Exact out-of-range edge | Proof needed |
+|---|---|---|---|
+| apache2 | `CMP` `0x3fa28`; `B.HI` `0x3fa2c`; selected `BR` `0x3fa40` | The taken `B.HI` edge reaches loop head `0x3fa08`, calls `apr_getopt@plt` at `0x3fa18`, and returns to `CBNZ W0` at `0x3fa1c`. Its taken edge to `0x3fc84` bypasses the option reload and repeated `CMP/B.HI`; that route can reach unresolved `BLR X2` at `0x3ffa0`. Only the zero-return edge reloads at `0x3fa20` and rechecks at `0x3fa28/0x3fa2c` before `LDRH` `0x3fa34`. | The resolver follows the external call continuation and explores both `CBNZ` routes. It cannot prove the indirect-call route safe because the source-bound closed-entry inventory is unavailable (`function-owner-data-pointer-or-loader-mutation`); preserve `IndirectTargetUnresolved`. |
+| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Separately, `CBNZ` at `0x89fe8` branches directly to `0x875b8`, the start of the B.LS fallthrough interval, and reaches that same terminal call. The indexed `LDRH` is at `0x875d0`. | The exact source-bound no-return proof discharges both guard paths. The later dispatch-return route still fails closed at `RET X30` `0x88974`; the bounded jump-table proof does not establish the stack restore after `ADD SP,SP,#0x410`. |
+| nginx | `CMP` `0x255fc`; `B.LS` `0x25600`; selected `BR` `0x25634` | The in-range taken edge reaches the indexed `LDRH` at `0x25628`. The out-of-range fallthrough calls returning `ngx_log_stderr` at `0x25610`, then branches at `0x25624` to `0x25578`, the function's stack-check/return path. | Continue through the returning external call and direct branch. The route reaches `RET X30` `0x255a8` after stack adjustment and `LDP X29,X30`; the current bounded proof cannot establish restored entry-X30 provenance and preserves `IndirectTargetUnresolved`. |
+
+### Enumerated sibling proof surface
+
+Before implementation, the related surface was enumerated across the complete
+bounded signed32 and signed-16x4 relative jump-table resolver:
+
+- `TryGetBoundedRelativeJumpTable` distinguishes taken out-of-range `B.HI`
+  from taken in-range `B.LS`, constrains the successful straight-line edge,
+  and binds the table-base producer to the appropriate side of the guard.
+- `TryFindOutOfRangeContinuation` is bounded to 16 instructions; it follows
+  returning external direct calls through their exact in-function continuation,
+  and accepts a call site as a terminal default only after exact no-return
+  evidence. A local call without that evidence remains unresolved.
+- `CanReachOnlyAfterRechecking` explores local direct-call targets and their
+  continuations, follows external direct calls only through the continuation,
+  and removes the continuation only for an exact no-return proof. Reaching the
+  conditional without its compare or encountering an unresolved indirect edge
+  is rejected.
+- `HasUnexpectedJumpTableEntry` permits an interior direct-branch entry only
+  when the bounded route terminates or reaches the exact compare before the
+  load; direct calls into the guarded interval and direct re-entry at the
+  conditional remain rejected.
+- `TryBuildJumpTableControlFlowGraph` models an external direct call through
+  its in-function continuation and keeps both the local call target and
+  continuation for local calls. `EveryDispatchRoutePassesFreshBoundsGuard`,
+  `TryGetExternalLinkRegisterStateAtFunctionInstructions`, and producer-
+  dominance checks cover every decoded table target and default target, call
+  clobbers, NZCV and index invalidation, unknown edges, returns through non-X30,
+  table-base rebuilding, and cycles back to the indexed load.
+- Existing regressions in `DirectCallRouteTests` and
+  `FunctionProtectionTests` cover call-entry bypass, direct load bypass,
+  flag clobber, missing continuation, indexed-load fallthrough, dispatch
+  cycles, and no-publication on rejected proofs. Keep these negatives intact.
+
+### Rehydration source-analysis siblings
+
+Formal review 1 traced every source re-analysis that can encounter a bounded
+jump table. The exact sibling paths are RELATIVE relocation-owner validation
+(triggered by any `R_AARCH64_RELATIVE` row), GLOB_DAT object-owner validation
+(any `R_AARCH64_GLOB_DAT` row), external `Branch26` tail-fixup validation,
+static function-pointer owner reconstruction, static-call ownership
+completeness, in-image indirect-call owner reconstruction, and HostContext
+callback owner reconstruction. Rehydration now creates one source-bound
+`IAarch64NonReturningCallEvidenceProvider` and passes it through all seven
+paths, as well as jump-table owner-reference and terminal-call revalidation.
+The static-call completeness path was found by enumerating all analyzer
+factories; it was an additional sibling beyond the six listed in the review.
+
+Two provider-free analyses remain intentional: `NonReturningCallEvidenceProvider`
+does not pass itself into its own bounded target analysis, and the external
+jump-table publication validator retains its strict straight-line provider
+consumer. Neither path participates in production Slice 11 jump-table
+`Analyze()` rehydration.
+
+The retained fixture includes both dynamic relocation triggers and a selected
+external `Branch26` tail fixup. Its red-first publication test failed before
+the provider plumbing with `IndirectTargetUnresolved` followed by
+`SemanticPlanMalformed` at RELATIVE-owner revalidation; it passes after the
+fix. A source-mutation rehydration regression changes the helper loop to `RET`
+and confirms the no-return fact is rederived and rejected. The standalone
+`CanReachOnlyAfterRechecking` contract is documented as guard-recurrence only;
+full resolver acceptance still depends on dispatch-route and entry-X30 checks.
+
+The latest hosted run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+passed at `b6edb07`; `managed-tests`, `real-sample-matrix`, and every
+non-skipped job passed. Its artifact retains **18 validated positives / 16
+rejections** among 34 selected projects, with the other 66 ineligible; the
+retained-evidence checker passed all 100 projects, and no new positive was
+added. This run includes the formal-review-2 changes and records all three
+Slice 11 rows as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+candidate generation. No Protected Image or rehydration stage ran for these
+rows. `Unknown` / `ProducerOutcomeUnavailable` is the Graphviz result, not
+apache2. The local review-3 changes below postdate this hosted run.
+
+### Acceptance and steps
+
+The extension must keep bounded decoding and fail closed: ordinary direct calls
+have only their decoded in-function continuation in this proof; local call
+targets remain separately explored; an exact source-bound no-return proof may
+terminate a call edge; unknown indirect calls, missing continuations, unproved
+no-return claims, stale NZCV, changed index, and paths to the indexed load
+without a fresh guard remain rejected. Source rehydration must independently
+rederive the same guard and no-return facts.
+
+### Post-extension local replay
+
+Release `protect` and `protect-image` replay used the exact selected dynamic
+symbol indices and source bytes whose SHA-256 values match the policy:
+apache2 `e3e2ccf3248791b8541a0913b16d2ca7ea49bff634d319133225868182a44887`,
+neovim `4f350bd91187b9ba4392cb48c8bc8f9d33bdba96e357540c2eb9e2032ff90ba4`,
+and nginx `0d4a817a083056083c1edd2e349312820a78f7ea5aa0d14b2e1d5509f34d67fb`.
+All three remain local
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` rows:
+
+| Row | Local diagnostic offset | Terminal proof blocker |
+|---|---:|---|
+| apache2 `dynsym:3347` | 260,672 | The B.HI proof rejects the alternate `apr_getopt` return route through `CBNZ W0` and unresolved `BLR X2` `0x3ffa0`; closed-entry inventory is unavailable. |
+| neovim `dynsym:2543` | 554,460 | Dispatch route reaches `RET X30` `0x88974` without proven entry-X30 restoration. |
+| nginx `dynsym:1073` | 153,140 | Dispatch route reaches `RET X30` `0x255a8` without proven entry-X30 restoration. |
+
+Each `protect-image` stage failed at `protected-image-producer` with
+`publicationComplete=false`; no Protected Image, role, or evidence manifest
+was emitted. Rehydration was not run because there is no Protected Image
+artifact to consume. The retained no-return fixture workflow independently
+passes Protected Image publication and source revalidation. These local
+results do not alter the hosted total of 18 validated positives / 16
+rejections. Hosted run #49472328039 at `b6edb07` records apache2, neovim, and
+nginx as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their
+reviewed offsets; each stopped at candidate generation with
+`CandidateUnavailable`, and Protected Image, rehydration, and behavior stages
+are `not-run`. In both the current and preceding artifacts, `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz. No new positive or support
+claim is made.
+
+- [x] Reacquire the three locked Debian packages, verify their locked archive
+  digests, disassemble the exact selected `main` BR and predecessor guard, and
+  enumerate the resolver/test sibling surface above.
+- [x] Add red-first regressions for a returning external call followed by a
+  fresh compare (`B.HI` re-entry), a proved no-return `B.LS` fallthrough, and a
+  returning call followed by a branch to the function exit. Preserve negatives
+  for an unproved call-to-load edge, a local call bypass, and call/index/NZCV
+  clobbers. The two returning-call positives and the fixture-level no-return
+  publication case were run red against the current resolver; the call-to-load,
+  local-call-bypass, missing-continuation, and existing clobber negatives were
+  observed passing. The test-project build passed with zero warnings/errors.
+  VSTest did not connect to its testhost before discovery; these focused methods
+  were invoked directly as the existing plan workaround.
+  The fixture source and linked AArch64 ELF are retained under
+  `tests/UrProtect.Core.Tests/Fixtures/JumpTableGuardReentry/`. Commit the
+  verified test-only checkpoint. A follow-up fixture edge reproduces neovim's
+  `CBNZ` entry at `0x89fe8 -> 0x875b8`; direct focused invocation observed the
+  publication regression fail at `IndirectTargetUnresolved @0x1c0` because
+  that branch enters the B.LS interval before its exact no-return helper. The
+  exploratory fixture that saved/restored X30 around a returning local
+  helper failed later at `IndirectTargetUnresolved @0x1c4`: the bounded proof
+  cannot establish that stack restore, and extending it would require broader
+  stack-write/effect evidence. That trial is removed from the retained fixture;
+  nginx remains fail-closed at its corresponding return-provenance gate. The
+  retained fixture exercises only the proved no-return branch-entry shape and
+  has SHA-256
+  `1abcc003ec3ae68b7d42024bbb227c337bd1f6a042f9b84fbc87131145e4d132`.
+- [x] Extend the resolver through an explicit source-bound no-return provider;
+  model ordinary external calls only through their in-function continuation,
+  retain local call-target exploration, and terminate only calls independently
+  proved non-returning. Source rehydration independently constructs the same
+  evidence provider and reruns jump-table resolution. Formal review 1 then
+  threaded one source-bound provider through every sibling source-reanalysis
+  path, including relocation owners, tail fixups, static and runtime call
+  owners, and HostContext callbacks. Core and test projects
+  build with zero warnings/errors. Direct focused invocation passes the two
+  returning-call positives, fail-closed call/continuation negatives, and the
+  no-return fixture publication/revalidation workflow. VSTest remains blocked
+  before discovery because its testhost connection does not complete. The
+  verified implementation checkpoint is commit `9c6eeb9`, separate from docs.
+- [x] Replay the three exact locked rows locally through the Release CLI and
+  Protected Image producer boundary. Record each terminal classification and
+  diagnostic above. All three fail before publication, so a row-level
+  rehydration invocation is inapplicable; the accepted fixture separately
+  passes source revalidation. These local checks do not count as hosted
+  behavior validation.
+- [x] Update root README, `fixtures/real-samples/README.md`, backend quality
+  guidelines, and this plan with exact local/hosted provenance and unchanged
+  hosted totals until complete row-level validation is retained. The new local
+  outcomes remain separate from run #48914386014's hosted 18/16 totals. The
+  retained fixture digest matches its README/plan record, focused source-
+  revalidation coverage passes, and `git diff --check` is clean. Commit the
+  verified documentation checkpoint.
+- [x] Broad managed and real-sample verification of formal-review-1 fix
+  `ff214e1` completed in hosted run
+  [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+  at `fb4f379`: `managed-tests`, `real-sample-matrix`, and every non-skipped
+  job passed. The artifact retains 18 validated positives / 16 rejections and
+  no new positive. This historical run does not record Slice 11 row results.
+- [x] Hosted verification of formal-review-2 fix completed in run
+  [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+  at `b6edb07`: every non-skipped job passed; the artifact retains 18 validated
+  positives / 16 rejections and no new positive. It records apache2, neovim,
+  and nginx as candidate-stage `CandidateNeedsValidation` /
+  `IndirectTargetUnresolved` rejections. No Protected Image or rehydration
+  stage ran. The local formal-review-3 changes remain outside this hosted run.
+  Do not push or promote runtime/support claims from resolver-only results.
+
+## Hosted PR #64 failure follow-up
+
+Hosted run [#49437534702](https://github.com/SMlc666/urprotect/actions/runs/49437534702),
+at head `8c32d401ada4669dc9d09e40a450f9192694cc16`, failed only `managed-tests`
+and `real-sample-matrix` among the reviewed jobs. The managed lane had 1,494
+passes and one failed row: `OutOfRangeWalkRequiresBothCallEdges` expected
+`false` for `BL` word `0x94000005`. That call target is exactly the function
+end; the resolver follows the in-function continuation, which is `RET`. The
+expectation was stale after the external-call continuation contract. The test
+now expects `true` and names both local-target and external-continuation paths
+(checkpoint `8ca1ba0`). The C# projects compiled locally, but the focused VSTest
+host timed out connecting before discovery. The hosted assertion is
+deterministic; neither the failed test nor its log shows a FIFO symptom. A
+temporary direct invocation of the updated theory passed all four rows; this
+does not count as a VSTest-suite result.
+
+The real-sample job's first failures were acquisition 404s for `nodejs`,
+`alpine-apk-tools`, and `alpine-openssh`; missing runtime closures and aggregate
+evidence errors for these rows were downstream. The original mirrors no longer
+serve the exact locked filenames. Verified TUNA and Huawei Cloud mirrors serve
+identical bytes: Node.js 26.14.0 (10,598,752 bytes; SHA-256
+`04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c`), apk-tools
+2.14.13-r0 (35,821 bytes; SHA-256
+`d10c8d46cec91a67fbfec3f28bf4b3a7edcc6b9b0c479df5bdaa560719a0bf3f`), and
+OpenSSH 10.0_p1-r11 (368,797 bytes; SHA-256
+`8df7c09e340fefe4c0e46a9af5eb41be6f40fff7eb35906d8e0258b477f50063`). Bounded
+extraction reproduced each already-locked member SHA-256. Only archive URLs and
+their current digest owners changed; project identities, package hashes,
+source-index provenance, selectors, and execution expectations remain intact.
+
+- [x] Correct the stale external-call test expectation, compile the managed
+  test project, and directly invoke all four rows in the updated theory (4/4).
+  VSTest remains blocked by its local testhost connection failure.
+- [x] Replace the three dead archive URLs with verified mirror locations;
+  synchronize the candidate ledger, Node.js source lock, runtime-lock digest,
+  manifest digest, tests, and fixture README. No raw archive was added to the
+  repository. Bounded archive extraction and all three locked member hashes
+  matched. Focused validation passed 27 real-sample manifest tests and 17
+  Node.js runtime-lock tests; the real-sample registry, runtime-closure, and
+  Bionic-lock validators also passed.
+- [x] Re-run the focused managed test and complete real-sample matrix in
+  hosted CI. Run
+  [#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+  completed successfully at code head `fc7823d`; `managed-tests` and
+  `real-sample-matrix` passed, as did every non-skipped job. The artifact
+  retains 18 existing positives and no new positives (18 validated positives
+  / 16 rejections). This verifies the recovery from the earlier hosted
+  failures at that code head; it predates local formal-review-1 fix
+  `ff214e1`. No FIFO failure was observed in the two failed job logs, no
+  runtime result is inferred from source reacquisition, and no changes were
+  pushed.
+
+## PR #64 formal review 1 — rehydration proof propagation and documentation
+
+The review was read in full. Its six reported rehydration analyzer siblings
+were traced, and a seventh sibling was found in
+`ValidateSourceCallOwnershipCompleteness`. Commit `ff214e1` creates one
+source-scoped non-returning-call provider in `GenericRehydrationEngine` and
+passes it into RELATIVE and GLOB_DAT owner checks, external `Branch26` tail
+fixup revalidation, both static function-pointer reanalysis paths, in-image
+owner revalidation, HostContext callback revalidation, jump-table owner
+revalidation, and terminal-call revalidation. The provider-free no-return
+provider self-analysis and strict external-provider-table validator remain
+unchanged.
+
+The fixture and regression now cover `R_AARCH64_RELATIVE`,
+`R_AARCH64_GLOB_DAT`, and an external `Branch26` tail fixup in the same selected
+function. Before the fix, the Protected Image publication regression failed at
+rehydration with `IndirectTargetUnresolved` and `SemanticPlanMalformed` during
+RELATIVE-owner validation. After the fix, publication and rehydration pass. A
+negative test changes the source-proved no-return loop into `RET`, refreshes
+the Protected Image source binding, and verifies that rehydration rejects the
+changed control flow. The narrow guard-recurrence helper contract is documented
+and its test name no longer implies full jump-table safety.
+
+The local Release test-project build passed with zero warnings/errors. Focused
+direct invocation passed 15 cases across 12 methods, including the new
+publication/tamper regressions, HostContext and in-image owner revalidation,
+static function-pointer revalidation, and direct-call route tests. A fresh
+filtered VSTest run timed out at 60 seconds after `Starting test execution`
+without reporting discovery or test results; it is not counted as a pass.
+
+Documentation at that checkpoint recorded hosted run #49459153597 at
+`fb4f379` as green with 18 existing positives, 16 rejections, and no new
+positives; that run included `ff214e1` but had no hosted Slice 11 row result.
+Run #49472328039 at `b6edb07` later confirms the formal-review-2 changes and
+records the hosted Slice 11 candidate-stage outcomes below. The real-sample
+registry-only aggregate was regenerated to match the current manifest,
+including the `alpine-7zip` accepted-and-runs expectation and the updated
+environment failure count. README Slice 11 scope names both
+`relative-signed32` and `relative-signed16-scaled4`. The README also documents
+all five CLI commands, the legal program-header-table relocation path, and a
+verified Protected Image-to-Native Image example; the related Phase 5 README
+acceptance is complete.
+
+## PR #64 formal re-review 2 — closed-entry proof context propagation
+
+The complete review was read. Before editing, every source-analysis sibling
+that can reanalyze selected functions was enumerated: RELATIVE relocation
+owners, GLOB_DAT object owners, in-image indirect-call owners, static owner
+reconstruction, static-call completeness, HostContext callback owners,
+external jump-table consumers, and external `Branch26` tail fixups. The
+review's false rejection came from `RevalidateExternalTailFixups` dropping the
+source-bound indirect-call owner provider and HostContext proof context. The
+same source-bound provider and context are now created once in
+`GenericRehydrationEngine` and forwarded through each applicable analyzer.
+Provider-free no-return self-analysis remains unchanged; external-provider
+validation receives the context while retaining its pinned provider facts.
+
+The first red run reproduced the review case: both `outer-execveat` and
+`host-context-entry` failed rehydration at `SemanticFixupMalformed @0x1D8`.
+After threading the tail dependencies, the HostContext profile exposed the
+same missing context in GLOB_DAT owner analysis
+(`IndirectTargetUnresolved` at `0x1F0`); context is now forwarded through the
+other owner and completeness passes as well. `SemanticStaticFunctionPointerCallContract` also now rejects
+`analysis.IsComplete == false` directly in both source reanalysis loops and
+preserves an explicitly supplied indirect-call provider when unwind evidence
+is null. The incomplete analysis remains an `IndirectTargetUnresolved`
+failure.
+
+Red-first regression coverage includes an untouched positive no-return
+rehydration before source tampering; a GLOB_DAT-only fixture with one external
+Branch26 tail and no RELATIVE row under both profiles; a HostContext case whose
+injected owner provider refuses closed-entry evidence, requiring the real
+source-bound HostContext proof context; and static-call completeness with an
+incomplete CFG plus a provider-only/no-unwind success case. The initial
+focused run failed the new HostContext and static-provider expectations; after
+the fix, Release build passed with zero warnings/errors and the focused direct
+invocation passed 18/18 cases. VSTest was not run for this checkpoint, so no
+full-suite result is claimed.
+
+Fixture documentation records the checked-in DSO SHA-256 and its GLOB_DAT-only
+relocation shape. Root README, fixture README, quality guidelines, and this
+plan now identify hosted run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` as green: `managed-tests`, `real-sample-matrix`, and every
+non-skipped job passed; the artifact confirms 18 validated positives / 16
+rejections and no new positive. It includes review-1 and review-2 changes.
+Slice 11 remains in progress: apache2, neovim, and nginx are hosted
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` candidate-stage
+rejections with no Protected Image or rehydration stage. `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz. No support claim is
+promoted; nothing was pushed.
+
+## PR #64 Sol re-review 3 — pinned external-table tail revalidation
+
+The complete review was read. Before editing, sibling source-analysis paths
+were enumerated: producer analysis already receives provider facts derived from
+the pinned provider; RELATIVE, GLOB_DAT, in-image, static-call, and HostContext
+rehydration validators receive the review-2 source-bound evidence; the pinned
+external-consumer validator alone rebuilt its analyzer without unwind/owner
+evidence; and `RevalidateExternalTailFixups` reran plain analysis even though
+the earlier pinned-consumer validator had already produced a complete,
+source-derived analysis. The demand-driven sibling search found that
+`GenericRehydrationEngine` constructed source proof providers and the
+HostContext whole-image inventory before checking whether artifact decoding,
+identity validation, and source parsing had succeeded, while
+`HostContextCallbackOwnerValidator` could retry that inventory when passed a
+null context.
+
+Red-first regressions reproduce both review cases through successful producer
+emission. Symbol-owned tail rehydration fails with
+`SemanticFixupMalformed` because plain analysis loses the external table facts;
+FDE-owned tail rehydration fails with `AddressUnmapped` because the pinned
+consumer analysis lacks unwind ownership. Valid-artifact source-digest mismatch
+and malformed-artifact requests both invoke the source-proof provider factory
+before the fix. The rehydrator now supplies unwind, indirect-owner, and
+non-returning-call providers to pinned-consumer analysis and carries its exact
+complete validated result into matching tail-fixup revalidation. Proof-provider
+and HostContext inventory construction now waits until the artifact is decoded,
+identity-bound, and the bounded source ELF parses without errors; callback
+validation no longer retries HostContext inventory construction without the
+validated context.
+
+After the fix, the Release test-project build passed with zero warnings/errors.
+Eight focused direct invocations passed: symbol- and FDE-owned tails, pinned
+provider positive/missing/mismatched controls, digest/artifact rejection gates,
+and the GLOB_DAT external-tail control under both profiles. The HostContext
+entry without a selected BLR also passes without requiring callback inventory.
+Verified code checkpoint `501f653` contains these fixes and tests. These are
+focused local results; no full VSTest suite pass is claimed.
+
+Documentation in the root README, real-samples fixture README, backend quality
+guidelines, and this plan retains run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` as the historical review-2 baseline: green with 18 validated
+positives / 16 rejections, no new positive, and all non-skipped jobs passed.
+Its artifact records apache2
+`dynsym:3347`, neovim `dynsym:2543`, and nginx `dynsym:1073` as
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`; each first failed at
+candidate generation with `CandidateUnavailable`, so no candidate, Protected
+Image, Native Image, rehydration, or behavior stage exists. Graphviz owns the
+artifact's `Unknown` / `ProducerOutcomeUnavailable` result. This hosted run
+predates the local re-review-3 code fixes. No row becomes a positive, and no
+support claim is promoted.
+
+- [x] Enumerate every sibling proof path, add red regressions for symbol/FDE
+  owned tails and rejected-request proof work, and observe the named failure
+  modes before changing production code.
+- [x] Preserve pinned provider facts and unwind ownership across selected
+  consumer and external-tail revalidation; defer source proof construction
+  until artifact, identity, and source gates pass.
+- [x] Build Release and run focused direct invocations for both new tail
+  variants plus adjacent provider, GLOB_DAT-tail, and HostContext controls.
+- [x] Refresh all four documents to the verified hosted baseline and preserve
+  the distinction between candidate-stage hosted outcomes and local review-3
+  verification.
+- [x] Hosted verification of the review-3 code checkpoint is complete through
+  run [#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+  at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+  Every non-skipped job passed, including 1,503/1,503 managed tests; the
+  artifact retains 18 validated positives / 16 rejections among 34 selected
+  projects, 66 ineligible projects, and no new positive. All three Slice 11
+  rows remain candidate-stage rejections, so their tail paths were not hosted
+  exercised. This closes only the review-3 hosted-verification item; Slice 11
+  remains in progress. Do not promote runtime/support claims.
+
+## PR #64 hosted run 49504125985 — managed FIFO promptness timeout
+
+Read the failed `managed-tests` log from run
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+at code head `9648867`. It failed exactly one of 1,503 managed tests:
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` expired
+at its two-second wait. The other managed tests passed; all other required
+validation lanes passed, including `real-sample-matrix`.
+
+This is the known FIFO timing flake, supported by the same assertion timing
+out in runs #47267103195 and #48735300773 and earlier isolated passes (three
+replays and 100/100 invocations). The product path passes Linux `O_NONBLOCK`
+to `open` before descriptor-type validation. The test used `Task.Run`, making
+its deadline include ThreadPool queue latency along with the file operation.
+Checkpoint `7c1997a` moves the operation to a dedicated long-running worker
+while preserving the two-second bound, FIFO rejection, empty-byte, and
+redacted-diagnostic assertions.
+
+The Release test project built, but filtered VSTest could not connect to
+testhost within 90 seconds, so no VSTest-suite pass is claimed. A temporary
+direct invoker ran the exact FIFO test method 100/100 times successfully; this
+is focused method evidence. Run #49504125985 predates `7c1997a`; its matrix
+artifact confirms the same 18 validated positives / 16 rejections among 34
+selected projects and no new positive. The later green run #49515641337
+verifies `7c1997a` at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`; every non-skipped job passed,
+including 1,503/1,503 managed tests. Apache2, Neovim, and Nginx remain
+candidate-stage `CandidateNeedsValidation` / `IndirectTargetUnresolved`
+rejections. Do not push.
+
+## PR #64 Luna re-review 4 — demand-gated HostContext inventory
+
+The complete review was read. The sibling production paths were enumerated:
+rehydration builds HostContext proof context before semantic snapshot/profile
+rejection and passes that context to closed-entry, callback, RELATIVE, GLOB_DAT,
+in-image, static-call, external-provider, and materialization checks; producer
+planning also built the same full-image context before selector resolution.
+Rehydration now runs source profile validation first, decodes and validates the
+canonical semantic snapshot before any lazy context request, and constructs the
+whole-image inventory only when a selected HostContext entry has an indirect
+call needing closed-entry evidence. Callback validation checks call
+applicability before asking for the context. Producer planning resolves
+selectors and validates ranges before its selected-entry call-demand gate.
+Unavailable proof remains fail-closed.
+
+Red-first regression evidence reproduced a factory call for a snapshotless
+artifact and a no-indirect-call selected entry under the reviewed eager
+ordering; both now make zero calls. A selected HostContext indirect-call path
+constructs its context once. Release build passed with zero warnings/errors.
+The local Rehydration-category fallback directly invoked all 24 cases from 21
+methods successfully. Standard VSTest could not connect to testhost within 90
+seconds, so no VSTest-suite pass is claimed. Code checkpoints are `daa9fff`,
+`1386b1c`, and `631863f`.
+
+Latest green hosted evidence is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Every non-skipped job passed, including 1,503/1,503 managed tests. Its
+real-sample artifact records 18 validated positives / 16 rejections among 34
+selected projects, 66 ineligible projects, and no new positive versus run
+#49472328039. Apache2, Neovim, and Nginx remain candidate-stage
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
+554,460, and 153,140, with no candidate or later stage. This run predates the
+review-4 code checkpoints, so hosted verification of those follow-up changes
+remains open. Slice 11 remains in progress; no support promotion or claim
+change is made.
+
+- [x] Enumerate both proof-context factory paths and every rehydration consumer;
+  add red-first demand and rejection-order regressions.
+- [x] Gate rehydration and producer inventory construction on source/profile,
+  semantic snapshot, selector/range, and selected-entry call demand; preserve
+  fail-closed results when proof is absent.
+- [x] Build Release and directly execute all 24 Rehydration-category cases
+  from 21 methods; record VSTest's testhost connection failure separately.
+- [x] Refresh the four documentation sources to the latest green hosted
+  run/head while preserving the open Slice 11 status and no-promotion rule.
+- [ ] Hosted verification of code checkpoints `daa9fff`, `1386b1c`, and
+  `631863f` remains open. Run #49515641337 verifies only
+  `f33db58976f80788e44c28d5d788dcab5de94fcc`; do not attribute it to later code.

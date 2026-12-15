@@ -18,6 +18,9 @@ namespace UrProtect.Core.Tests.Integration;
 public sealed class GenericRehydrationTests
 {
     private const string FixturePath = "Fixtures/SymbolVersions/liburp-versioned.so";
+    private const string JumpTableGuardReentryFixturePath = "Fixtures/JumpTableGuardReentry/no-return-fallthrough.so";
+    private const string GlobDatIndirectTailFixturePath = "Fixtures/DynamicImports/liburp-glob-dat-indirect-tail.so";
+    private const string HostContextDynamicImportFixturePath = "Fixtures/DynamicImports/liburp-glob-dat-indirect.so";
     private const string UnitId = "compat.protection-symbolized-fixture.glibc.outer-execveat";
     private const string ProducerId = "gcc-c-protection-fixture";
     private const string ConsumerId = "urprotect.rehydrator.v1";
@@ -224,6 +227,7 @@ public sealed class GenericRehydrationTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producerContextFactoryCalls = 0;
         var producer = new ProtectedImageProducer(new ProtectionWorkflow(
             new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
             source,
@@ -235,8 +239,16 @@ public sealed class GenericRehydrationTests
                 ProducerBuild,
                 ConsumerId,
                 sourceHash,
-                requestHash));
+                requestHash)
+            {
+                HostContextProofContextProviderFactory = (file, profile, entrySymbol) =>
+                {
+                    producerContextFactoryCalls++;
+                    return HostContextProofContextFactory.TryCreate(file, profile, entrySymbol);
+                },
+            });
         Assert.False(producer.IsSuccess);
+        Assert.Equal(1, producerContextFactoryCalls);
         Assert.Null(producer.ArtifactBytes);
         Assert.Contains(producer.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
@@ -349,6 +361,7 @@ public sealed class GenericRehydrationTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producerContextFactoryCalls = 0;
         var producer = new ProtectedImageProducer(new ProtectionWorkflow(
             new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
             source,
@@ -360,8 +373,16 @@ public sealed class GenericRehydrationTests
                 ProducerBuild,
                 ConsumerId,
                 sourceHash,
-                requestHash));
+                requestHash)
+            {
+                HostContextProofContextProviderFactory = (_, _, _) =>
+                {
+                    producerContextFactoryCalls++;
+                    return null;
+                },
+            });
         Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+        Assert.Equal(0, producerContextFactoryCalls);
         var decodedImage = ProtectedImageCodec.Decode(
             producer.ArtifactBytes!,
             sourceHash,
@@ -373,6 +394,30 @@ public sealed class GenericRehydrationTests
         Assert.True(decodedSnapshot.IsSuccess, string.Join(Environment.NewLine, decodedSnapshot.Diagnostics));
         Assert.DoesNotContain(decodedSnapshot.Snapshot!.Extensions.OfType<SemanticIndirectTargetExtension>(), extension =>
             extension.Target.RuntimeBinding?.StartsWith("aarch64:host-context:", StringComparison.Ordinal) == true);
+
+        var rehydrationContextFactoryCalls = 0;
+        var rehydrated = GenericRehydrationEngine.Rehydrate(
+            source,
+            producer.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceHash,
+                producer.Role.RequestSha256,
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+            {
+                HostContextProofContextProviderFactory = (_, _, _) =>
+                {
+                    rehydrationContextFactoryCalls++;
+                    return null;
+                },
+            });
+        Assert.True(rehydrated.IsSuccess, string.Join(Environment.NewLine, rehydrated.Diagnostics));
+        Assert.Equal(0, rehydrationContextFactoryCalls);
 
         var validatorDiagnostics = new DiagnosticBag();
         Assert.True(HostContextCallbackOwnerValidator.ValidateSourceElf(
@@ -975,6 +1020,282 @@ public sealed class GenericRehydrationTests
 
     [Fact]
     [Trait("Category", "Rehydration")]
+    public void RehydrationReprovesNoReturnGuardFallthroughFromSourceBytes()
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, JumpTableGuardReentryFixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.Contains(parsed.File!.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64Relative);
+        Assert.Contains(parsed.File.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64GlobDat);
+        var main = Assert.Single(parsed.File.FunctionSymbols, function => function.IsDynamic && function.Name == "main");
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(main.Table, main.TableIndex, main.Name, main.Value) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var emitted = new ProtectedImageProducer().Emit(
+            source,
+            request,
+            new ProtectedImageProducerOptions(
+                UnitId,
+                ProtectedImageProfile.OuterExecveat,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                Sha256(source),
+                requestHash));
+        Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+
+        var decoded = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, Sha256(source), requestHash);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var snapshotOperation = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes).Snapshot!;
+        Assert.Contains(snapshot.Plan.Fixups, fixup =>
+            fixup.Kind == SemanticFixupKind.Branch26
+            && fixup.Target.SourceAddress is { } target
+            && (target.Value < main.Value || target.Value >= main.Value + main.Size));
+
+        var intactResult = GenericRehydrationEngine.Rehydrate(
+            source,
+            emitted.ArtifactBytes!,
+            Options(source, requestHash));
+        Assert.True(intactResult.IsSuccess, string.Join(Environment.NewLine, intactResult.Diagnostics));
+        Assert.NotNull(intactResult.NativeImage);
+        Assert.Equal(RehydrationRecord.PassedStatus, intactResult.Record.Status);
+
+        var guard = Assert.Single(parsed.File.FunctionSymbols, function => function.Name == "guard_noreturn");
+        Assert.True(parsed.File.LoadMap.TryVirtualAddressToFileOffset(
+            new VirtualAddress(guard.Value),
+            sizeof(uint),
+            out var guardFileOffset));
+        var changedSource = source.ToArray();
+        BinaryPrimitives.WriteUInt32LittleEndian(
+            changedSource.AsSpan(checked((int)guardFileOffset.Value), sizeof(uint)),
+            0xd65f03c0u); // RET replaces the source-proved local no-return loop.
+        var reboundArtifact = ProtectedImageCodec.Encode(decoded.Image with { SourceSha256 = Sha256(changedSource) });
+        Assert.True(reboundArtifact.IsSuccess, string.Join(Environment.NewLine, reboundArtifact.Diagnostics));
+
+        var result = GenericRehydrationEngine.Rehydrate(
+            changedSource,
+            reboundArtifact.ArtifactBytes!,
+            Options(changedSource, requestHash));
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Contains(result.Diagnostics, diagnostic =>
+            diagnostic.Code == DiagnosticCode.SemanticPlanMalformed
+            && diagnostic.Message.Contains("reanalyzed for RELATIVE relocation ownership", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(ProtectedImageProfile.OuterExecveat)]
+    [InlineData(ProtectedImageProfile.HostContextEntry)]
+    [Trait("Category", "Rehydration")]
+    public void RehydrationRevalidatesGlobDatIndirectCallWithExternalTailFixup(ProtectedImageProfile profile)
+    {
+        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, GlobDatIndirectTailFixturePath));
+        var parsed = ElfParser.Parse(source);
+        Assert.True(parsed.IsSuccess, string.Join(Environment.NewLine, parsed.Diagnostics));
+        Assert.DoesNotContain(parsed.File!.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64Relative);
+        Assert.Single(parsed.File.RelaRelocations, relocation => relocation.Type == ElfConstants.RArm64GlobDat);
+        var entry = Assert.Single(parsed.File.FunctionSymbols, function =>
+            function.IsDynamic && function.Name == HostContextContract.EntrySymbol);
+        if (profile == ProtectedImageProfile.HostContextEntry)
+        {
+            var proofContext = HostContextProofContextFactory.TryCreate(parsed.File, profile, entry.Name);
+            Assert.True(
+                proofContext?.ClosedEntryEvidence is not null,
+                proofContext?.ClosedEntryFailureDiagnostic?.Message);
+        }
+        var request = new FunctionProtectionOptions(
+            new[] { FunctionSelector.ByIdentity(entry.Table, entry.TableIndex, entry.Name, entry.Value) },
+            new[] { ProtectionPass.ControlFlowFlattening });
+        var sourceSha256 = Sha256(source);
+        var requestSha256 = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var unitId = profile == ProtectedImageProfile.HostContextEntry
+            ? "dynamic-import.tail-fixup.glibc.host-context-entry"
+            : "dynamic-import.tail-fixup.glibc.outer-execveat";
+        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider> providerFactory =
+            profile == ProtectedImageProfile.HostContextEntry
+                ? HostContextOnlyClosedEntryEvidenceProvider.CreateFactory()
+                : SyntheticClosedEntryEvidenceProvider.CreateFactory();
+        var producerContextFactoryCalls = 0;
+        var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
+                new FunctionProtectionService(providerFactory)))
+            .Emit(
+                source,
+                request,
+                new ProtectedImageProducerOptions(
+                    unitId,
+                    profile,
+                    ProducerId,
+                    ProducerBuild,
+                    ConsumerId,
+                    sourceSha256,
+                    requestSha256)
+                {
+                    HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+                    {
+                        producerContextFactoryCalls++;
+                        return HostContextProofContextFactory.TryCreate(file, expectedProfile, entrySymbol);
+                    },
+                });
+        Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+        Assert.Equal(profile == ProtectedImageProfile.HostContextEntry ? 1 : 0, producerContextFactoryCalls);
+
+        var decoded = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, sourceSha256, requestSha256);
+        Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
+        var snapshotOperation = Assert.Single(decoded.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        Assert.Contains(snapshot.Snapshot!.Plan.Fixups, fixup =>
+            fixup.Kind == SemanticFixupKind.Branch26
+            && fixup.SourceAddress.Value >= entry.Value
+            && fixup.SourceAddress.Value < entry.Value + entry.Size
+            && fixup.Target.SourceAddress is { } target
+            && (target.Value < entry.Value || target.Value >= entry.Value + entry.Size));
+
+        var snapshotlessArtifact = ProtectedImageCodec.Encode(decoded.Image with
+        {
+            Operations = decoded.Image.Operations
+                .Where(operation => operation is not ProtectedImageSemanticPlanSnapshot)
+                .ToArray(),
+        });
+        Assert.True(snapshotlessArtifact.IsSuccess, string.Join(Environment.NewLine, snapshotlessArtifact.Diagnostics));
+        var rejectedContextFactoryCalls = 0;
+        var rejected = GenericRehydrationEngine.Rehydrate(
+            source,
+            snapshotlessArtifact.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceSha256,
+                requestSha256,
+                unitId,
+                profile,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+            {
+                HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+                {
+                    rejectedContextFactoryCalls++;
+                    return null;
+                },
+            });
+        Assert.False(rejected.IsSuccess);
+        Assert.Null(rejected.NativeImage);
+        Assert.Equal(0, rejectedContextFactoryCalls);
+        Assert.Contains(rejected.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
+
+        var contextFactoryCalls = 0;
+        var options = new RehydrationOptions(
+            sourceSha256,
+            requestSha256,
+            unitId,
+            profile,
+            ProducerId,
+            ProducerBuild,
+            ConsumerId,
+            ConsumerBuild,
+            ExpectedEntrySymbol: profile == ProtectedImageProfile.HostContextEntry
+                ? HostContextContract.EntrySymbol
+                : null)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = providerFactory,
+            HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+            {
+                contextFactoryCalls++;
+                return HostContextProofContextFactory.TryCreate(file, expectedProfile, entrySymbol);
+            },
+        };
+        var result = GenericRehydrationEngine.Rehydrate(source, emitted.ArtifactBytes!, options);
+
+        Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(profile == ProtectedImageProfile.HostContextEntry ? 1 : 0, contextFactoryCalls);
+        Assert.NotNull(result.NativeImage);
+        Assert.Equal(RehydrationRecord.PassedStatus, result.Record.Status);
+        Assert.True(ElfParser.Parse(result.NativeImage!.Bytes).IsSuccess);
+    }
+
+    [Theory]
+    [InlineData("source-digest")]
+    [InlineData("artifact-decode")]
+    [InlineData("source-profile")]
+    [Trait("Category", "Rehydration")]
+    public void RejectedHostContextRehydrationDoesNotConstructSourceProofProviders(string rejection)
+    {
+        var source = rejection == "source-profile"
+            ? ElfFixture.TlsStaticRelocationPie()
+            : File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, HostContextDynamicImportFixturePath));
+        var sourceSha256 = Sha256(source);
+        var providerFactoryCalls = 0;
+        var hostContextFactoryCalls = 0;
+        var unitId = "rejected-host-context-proof-work";
+        var selectors = new[] { "rejected-entry-a", "rejected-entry-b" };
+        var passes = new[] { ProtectionPass.ControlFlowFlattening };
+        var requestSha256 = ProtectedImageCodec.ComputeRequestSha256(selectors, passes);
+        var encodedArtifact = ProtectedImageCodec.Encode(new ProtectedImageDocument(
+            unitId,
+            ProtectedImageProfile.HostContextEntry,
+            sourceSha256,
+            ProducerId,
+            ProducerBuild,
+            ConsumerId,
+            requestSha256,
+            selectors,
+            passes,
+            new ProtectedImageOperation[]
+            {
+                new ProtectedImageEmitRegion(1, new VirtualAddress(0x1000), sizeof(uint), new byte[sizeof(uint)]),
+                new ProtectedImageEntryBranchFixup(1, 1, new VirtualAddress(0x1000), 0, 0, ProtectedImageFixupKind.Aarch64Branch26),
+                new ProtectedImageEmitRegion(2, new VirtualAddress(0x2000), sizeof(uint), new byte[sizeof(uint)]),
+                new ProtectedImageEntryBranchFixup(2, 2, new VirtualAddress(0x2000), 0, 0, ProtectedImageFixupKind.Aarch64Branch26),
+            }));
+        Assert.True(encodedArtifact.IsSuccess, string.Join(Environment.NewLine, encodedArtifact.Diagnostics));
+        var expectedSourceSha256 = rejection == "source-digest"
+            ? new string('0', sourceSha256.Length)
+            : sourceSha256;
+        var options = new RehydrationOptions(
+            expectedSourceSha256,
+            requestSha256,
+            unitId,
+            ProtectedImageProfile.HostContextEntry,
+            ProducerId,
+            ProducerBuild,
+            ConsumerId,
+            ConsumerBuild,
+            ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+        {
+            IndirectCallOwnerEvidenceProviderFactory = file =>
+            {
+                providerFactoryCalls++;
+                return new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
+            },
+            HostContextProofContextProviderFactory = (_, _, _) =>
+            {
+                hostContextFactoryCalls++;
+                return null;
+            },
+        };
+
+        var artifactBytes = rejection == "artifact-decode"
+            ? new byte[128]
+            : encodedArtifact.ArtifactBytes!;
+        var result = GenericRehydrationEngine.Rehydrate(source, artifactBytes, options);
+
+        Assert.False(result.IsSuccess);
+        Assert.Null(result.NativeImage);
+        Assert.Equal(0, providerFactoryCalls);
+        Assert.Equal(0, hostContextFactoryCalls);
+        Assert.Contains(result.Diagnostics, diagnostic => rejection == "source-digest"
+            ? diagnostic.Code == DiagnosticCode.ProtectedImageSourceMismatch
+            : rejection == "source-profile"
+                ? diagnostic.Code == DiagnosticCode.UnsupportedPackInput
+                : diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
+    }
+
+    [Fact]
+    [Trait("Category", "Rehydration")]
     public void RejectsTransformedTlsRelocationWhenSemanticSnapshotIsMissing()
     {
         var source = ElfFixture.TlsStaticRelocationPie();
@@ -1322,6 +1643,43 @@ public sealed class GenericRehydrationTests
     }
 
     private static string Sha256(ReadOnlySpan<byte> bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
+
+    private sealed class HostContextOnlyClosedEntryEvidenceProvider : IAarch64IndirectCallFunctionOwnerEvidenceProvider
+    {
+        private readonly IndirectCallFunctionOwnerEvidenceProvider ownerProvider;
+
+        private HostContextOnlyClosedEntryEvidenceProvider(ElfFile source)
+        {
+            ownerProvider = new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(source));
+        }
+
+        public static Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider> CreateFactory() =>
+            file => new HostContextOnlyClosedEntryEvidenceProvider(file);
+
+        public bool TryResolveFunctionOwner(
+            ElfFile file,
+            ulong targetAddress,
+            out Aarch64IndirectCallFunctionOwnerEvidence? evidence) =>
+            ownerProvider.TryResolveFunctionOwner(file, targetAddress, out evidence);
+
+        public bool TryResolveRelativeFunctionPointerOwner(
+            ElfFile file,
+            ulong slotAddress,
+            RelaRelocation relocation,
+            out Aarch64RelativeFunctionPointerOwnerEvidence? evidence) =>
+            ownerProvider.TryResolveRelativeFunctionPointerOwner(file, slotAddress, relocation, out evidence);
+
+        public bool TryProveClosedFunctionEntry(
+            ElfFile file,
+            ElfFunctionSymbol selectedFunction,
+            ulong functionStart,
+            ulong functionEnd,
+            out Aarch64IndirectCallClosedEntryEvidence? evidence)
+        {
+            evidence = null;
+            return false;
+        }
+    }
 
     private sealed class SyntheticClosedEntryEvidenceProvider : IAarch64IndirectCallFunctionOwnerEvidenceProvider
     {

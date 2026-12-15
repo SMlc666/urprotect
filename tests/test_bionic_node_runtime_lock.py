@@ -55,7 +55,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
 
     def test_node_source_archive_url_is_synchronized_without_changing_package_identity(self) -> None:
         source_url = (
-            "https://mirror.iscas.ac.cn/termux/apt/termux-main/"
+            "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main/"
             "pool/main/n/nodejs/nodejs_26.14.0_aarch64.deb"
         )
         source_identity = {
@@ -88,7 +88,7 @@ class BionicNodeRuntimeLockTests(unittest.TestCase):
 
         # Runtime installation URLs and package policy remain pinned to the
         # configured Termux package repository; only the source archive URL is
-        # redirected to the verified official-roster mirror.
+        # redirected to the byte-verified TUNA mirror.
         self.assertEqual(
             self.module.PACKAGE_REPOSITORY,
             "https://packages-cf.termux.dev/apt/termux-main",

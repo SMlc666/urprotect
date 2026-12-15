@@ -16,7 +16,7 @@
     {
       "registryId": "public-real-sample-corpus",
       "path": "fixtures/real-samples/manifest.json",
-      "sha256": "8668a707d37b48eacde618924a8257258d0182f2058d917d365da06714595be9",
+      "sha256": "a327f31ca34a2a04af49c1d2367acf0c13f508445d0aa045be1e0605acac54f3",
       "role": "auxiliary-not-strict-chain"
     },
     {

@@ -65,9 +65,11 @@ Protection is opt-in: no function is transformed unless it is selected and at
 least one pass is named. Exact symbol names use `STT_FUNC` entries from both
 `.symtab` and `.dynsym`; an ambiguous name must be disambiguated with a table
 identity or address selector. The initial writer requires a symbol-bounded,
-instruction-aligned function, a complete supported AArch64 CFG, and a spare
-program-header slot. A failed selected function aborts the complete operation
-and publishes no protected output.
+instruction-aligned function, a complete supported AArch64 CFG, and a legal
+bounded output layout. A spare program-header slot is not required: when the
+existing table is full, the layout planner may relocate it if the checked ELF
+layout permits. A failed selected function aborts the complete operation and
+publishes no protected output.
 
 ```sh
 urprotect protect ./program \
@@ -1238,21 +1240,58 @@ again. Authenticated indirect calls stay inventoried and fail closed. The
 Debug test-project build passed with zero warnings/errors; focused direct
 invocation passed 16 cases across 12 methods. This is local verification.
 
-Hosted run
-[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
-completed with CI green at `c7a0a9f`; its real-samples artifact verifies 18
-existing positives and no new positives. It is the latest fully green hosted
-row-count observation recorded here. Its head includes predecessor checkpoint
-`a67cc38` but predates local checkpoint `63a1c7b`, so it does not verify the
-review-9 correction. No fresh six-row replay,
-selector broadening, positive or support promotion, or impossibility finding is
-claimed. The Git RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable
-and cpio/gnu-tar parser callback sets remain unbounded by retained evidence.
-Caddy and Git-LFS retain their exact `runtime.rt0_go` owners, and
-`child.general-ownership` remains open.
+Formal review-1 checkpoint `ff214e1` carries one source-bound no-return
+evidence provider through all seven production rehydration source-reanalysis
+siblings. The retained fixture covers RELATIVE and GLOB_DAT owner validation
+and an external Branch26 tail fixup; a source-mutation regression confirms
+rehydration rejects the changed no-return loop. The Release test-project and
+full solution builds passed with zero warnings/errors, and focused direct
+invocation passed 15 cases across 12 methods. Filtered VSTest timed out after
+starting without reporting discovery or results, so it is not counted as a
+suite pass.
 
-The row-level **18 validated positives / 16 rejections** outcome remains
-attributed to director-verified
+Hosted run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+completed successfully at exact code head `b6edb07`; `managed-tests`,
+`real-sample-matrix`, and every other non-skipped job passed. Its artifact
+records 18 validated positives and 16 rejections among 34 selected projects;
+the other 66 are ineligible, the retained-evidence checker passed all 100
+projects, and no new positive was added. It includes the formal re-review-2
+fixes. It was superseded as the latest fully green run by
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337),
+which passed every non-skipped job at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`; `managed-tests` passed 1,503/1,503.
+Run #49504125985 remains the intervening matrix-pass / known FIFO timeout
+record described below. No selector broadening, support promotion, or
+impossibility finding is claimed. The Git RELATIVE slot remains outside
+`PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
+unbounded by retained evidence. Caddy and Git-LFS retain their exact
+`runtime.rt0_go` owners, and `child.general-ownership` remains open.
+
+Formal re-review 2 found that external-tail rehydration and sibling selected-
+function reanalysis could omit the source-bound indirect-call owner provider or
+HostContext proof context. Rehydration now constructs each source-bound proof
+once and passes it through all relevant owner and tail analyzers. Static-call
+revalidation also rejects incomplete CFG analysis explicitly and preserves an
+indirect-call owner provider when no unwind provider is supplied. Red-first
+regressions cover an untouched positive rehydration, a GLOB_DAT-only import
+followed by an external Branch26 tail under both profiles, and incomplete
+static-call analysis with and without owner evidence. The Release test-project
+build passed with zero warnings/errors; 18 focused direct invocations passed.
+Hosted run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` confirms these review-2 changes.
+
+The latest fully green hosted artifact is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Every non-skipped job passed, including `managed-tests` (1,503/1,503) and
+`real-sample-matrix`. The artifact retains **18 validated positives / 16
+rejections** among 34 selected projects, with 66 ineligible, and the same 18
+positive projects as run #49472328039. No new positive was added. Its Slice 11
+records remain candidate-stage rejections. The local Luna re-review-4 code
+checkpoints described below postdate this hosted head and are not verified by
+this run.
+The row-level disposition history remains attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost. **Lua** passed candidate,
@@ -1270,6 +1309,108 @@ rejections** record remains at
 (`a424d30`). Nightly, release, and support promotion remain open; no support
 classification is promoted by these PR-tier records.
 
+### Elimination Slice 11: jump-table guard re-entry
+
+The bounded signed32 and signed-16x4 relative jump-table resolver now follows
+returning external direct calls through their exact in-function continuation,
+keeps local call targets in the proof, and uses an exact source-bound no-return
+result only to remove that call's return edge. The same evidence provider is
+used during source rehydration. Direct branch entry into a guarded interval is
+accepted only when the bounded route reaches a fresh compare or terminates
+before the indexed load. Unknown indirect calls and unproven X30 restoration
+remain fail-closed.
+
+Release `protect` and `protect-image` replay used the three policy-locked
+members and exact selectors. Apache2 `dynsym:3347` remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offset 260,672: its
+B.HI edge reaches loop head `0x3fa08`, and the returning `apr_getopt` route can
+take `CBNZ W0` at `0x3fa1c` to `0x3fc84` and reach unresolved `BLR X2` at
+`0x3ffa0` before the repeated compare. Neovim `dynsym:2543` remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460 because a
+dispatch route reaches `RET X30` at `0x88974` without proven entry-X30
+restoration. Nginx `dynsym:1073` remains `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 because its B.LS return route reaches
+`RET X30` at `0x255a8` without proven entry-X30 restoration. Each Protected
+Image producer failed with `publicationComplete=false`; no Protected Image was
+emitted, so row-level rehydration was not run. The retained no-return fixture
+does pass publication and source revalidation.
+
+These local producer observations are not behavior validations. The latest
+hosted real-sample artifact, from run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`,
+records all three rows as `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`: apache2 at 260,672, neovim at 554,460, and nginx
+at 153,140. Each stopped at candidate generation with `CandidateUnavailable`;
+no candidate, Protected Image, or Native Image was produced, so rehydration and
+behavior validation did not run. In both the current and preceding hosted
+artifacts, `Unknown` / `ProducerOutcomeUnavailable` belongs to Graphviz, not
+apache2. The hosted total remains **18 validated positives / 16 rejections**
+with no new positive or support claim.
+
+Sol re-review 3 found that pinned external-table consumer reanalysis dropped
+unwind evidence for FDE-owned tails, external-tail revalidation discarded the
+already validated pinned-table analysis, and rejected requests could still
+construct source-wide HostContext proofs. The rehydrator now carries the pinned
+consumer analysis through tail-fixup validation, rederives it with the source
+owner evidence providers, and defers proof construction until artifact identity
+and source parsing pass. Red-first regressions reproduced both symbol- and
+FDE-owned tail failures and verified digest/artifact rejection gates. The
+Release test-project build passed with zero warnings/errors and eight focused
+direct invocations passed. Run #49504125985 at `9648867` includes these
+changes and its real-sample matrix passed, but all three rows remained
+candidate-stage rejections; their rehydration-tail paths were not exercised.
+
+The same hosted run's only failed lane was `managed-tests`: the existing
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` assertion
+timed out at exactly two seconds. This is the previously observed FIFO timing
+flake: the same assertion failed in runs #47267103195 and #48735300773, while
+prior isolated executions passed three replays and 100/100 invocations. The
+bounded open already uses Linux `O_NONBLOCK`; its test previously included
+ThreadPool scheduling in the measured interval. Checkpoint `7c1997a` runs the
+same bounded assertion on a dedicated long-running worker. The Release test
+project built, but filtered VSTest could not connect to testhost within 90
+seconds. A temporary direct invoker executed the exact FIFO test method 100/100
+times successfully; this is focused method evidence, not a VSTest-suite pass.
+Run #49515641337 at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc` supersedes that status and verifies
+`7c1997a`; all non-skipped jobs passed. The local re-review-4 code checkpoints
+postdate that run and remain pending hosted verification. No push was performed.
+
+## Luna re-review 4 — demand-gated HostContext inventory
+
+The review's eager-inventory finding was traced across both production factory
+call sites and the rehydration consumers. Rehydration now validates the source
+profile before building source proof providers, decodes and validates the
+canonical semantic snapshot before requesting HostContext proof, and constructs
+the whole-image inventory only when a selected HostContext entry has an
+indirect call requiring closed-entry evidence. The callback validator checks
+call applicability before requesting that context. Producer planning now
+resolves and validates selectors/ranges before applying the same selected-entry
+call-demand gate. Missing proof still fails closed; no candidate or support
+claim is inferred from absent evidence.
+
+Red-first regressions observed one factory call under emulated eager ordering
+for a snapshotless artifact and for a selected entry with no BLR; after the fix,
+those cases make zero calls, while a selected HostContext indirect-call case
+constructs the context once. The Release test-project build passed with zero
+warnings/errors. The full local Rehydration-category fallback directly invoked
+all 24 cases from 21 methods successfully. Standard VSTest could not connect
+to testhost within 90 seconds, so this is not reported as a VSTest-suite pass.
+Code checkpoints are `daa9fff`, `1386b1c`, and `631863f`.
+
+The latest green hosted evidence remains run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Its artifact records 18 validated positives / 16 rejections among 34 selected
+projects and 66 ineligible projects, with no new positive versus run
+#49472328039. Apache2, Neovim, and Nginx remain candidate-stage
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` failures at offsets
+260,672, 554,460, and 153,140; no candidate, Protected Image, Native Image,
+rehydration, or behavior result exists for those rows. The run predates the
+three local review-4 code checkpoints, so hosted verification of those changes
+remains open. Slice 11 remains in progress; no support promotion is claimed.
+
 ## CI Cache Policy
 
 CI caches NuGet packages from the pinned project lock files, while
@@ -1285,6 +1426,11 @@ this avoids tar permission failures during cache restore.
 
 ## CLI
 
+The CLI exposes five commands: `validate`, `pack`, `protect`, `protect-image`,
+and `rehydrate-image`. `protect` writes a selected-function output directly.
+`protect-image` publishes a layout-neutral protected artifact; `rehydrate-image`
+independently validates it and materializes a Native Image.
+
 ```sh
 dotnet run --project src/UrProtect.Cli -- validate ./program --copy ./program.checked
 ```
@@ -1293,6 +1439,79 @@ dotnet run --project src/UrProtect.Cli -- validate ./program --copy ./program.ch
 native launcher. For `pack`, pass the static ARM64 launcher with `--launcher`;
 a framework host such as `dotnet` and the C# packer itself are never used as
 the wrapper launcher.
+
+### Protected Image production and rehydration
+
+This managed example uses the checked-in `liburp-versioned.so` fixture,
+`symtab:23`, and `control-flow-flattening`. Run it from the repository root:
+
+```sh
+dotnet build UrProtect.sln --configuration Release
+
+source=tests/UrProtect.Core.Tests/Fixtures/SymbolVersions/liburp-versioned.so
+mkdir -p ./artifacts
+example_root="$(mktemp -d ./artifacts/rehydration-example.XXXXXX)"
+source_sha256="$(sha256sum "$source" | cut -d' ' -f1)"
+request_sha256="$(python3 scripts/compute-protected-image-request-sha256.py \
+  --selector symtab:23 --pass control-flow-flattening)"
+consumer_build_sha256="$(sha256sum \
+  src/UrProtect.Core/bin/Release/net8.0/UrProtect.Core.dll | cut -d' ' -f1)"
+
+dotnet run --project src/UrProtect.Cli --configuration Release --no-build \
+  --no-restore -- protect-image "$source" \
+  --artifact "$example_root/protected-image.bin" \
+  --role "$example_root/protected-image.json" \
+  --manifest "$example_root/SHA256SUMS" \
+  --stage "$example_root/producer-stage.json" \
+  --unit compat.protection-symbolized-fixture.glibc.outer-execveat \
+  --profile outer-execveat \
+  --producer-id gcc-c-protection-fixture \
+  --rehydrator urprotect.rehydrator.v1 \
+  --source-sha256 "$source_sha256" \
+  --request-sha256 "$request_sha256" \
+  --function-id symtab:23 \
+  --pass control-flow-flattening \
+  --json "$example_root/producer-report.json"
+
+role="$example_root/protected-image.json"
+unit_id="$(jq -r '.unitId' "$role")"
+profile="$(jq -r '.profile' "$role")"
+source_sha256="$(jq -r '.sourceSha256' "$role")"
+request_sha256="$(jq -r '.requestSha256' "$role")"
+producer_id="$(jq -r '.producerId' "$role")"
+producer_build_sha256="$(jq -r '.producerBuildSha256' "$role")"
+consumer_id="$(jq -r '.rehydratorConsumerId' "$role")"
+
+dotnet run --project src/UrProtect.Cli --configuration Release --no-build \
+  --no-restore -- rehydrate-image "$source" \
+  --artifact "$example_root/protected-image.bin" \
+  --native-image "$example_root/native-image.elf" \
+  --role "$example_root/native-image.json" \
+  --record "$example_root/rehydration.json" \
+  --unit "$unit_id" \
+  --profile "$profile" \
+  --source-sha256 "$source_sha256" \
+  --request-sha256 "$request_sha256" \
+  --producer-id "$producer_id" \
+  --producer-build-sha256 "$producer_build_sha256" \
+  --consumer-id "$consumer_id" \
+  --consumer-build-sha256 "$consumer_build_sha256" \
+  --json "$example_root/rehydration-report.json"
+```
+
+The producer writes the Protected Image, its role record, a closed `SHA256SUMS`
+manifest, and the producer-stage record. The role binds the unit, profile,
+source and request digests, producer ID/build digest, and rehydrator consumer
+ID. Rehydration takes those bindings from the role and the consumer build SHA-256
+from the built Core assembly; it writes the Native Image, native-image role,
+and rehydration record. A failed producer or rehydration does not publish its
+success artifact. This command materializes bytes and validates their bindings;
+it does not load or execute the image. Native handoff is a separate step.
+
+| Profile | Input | Execution boundary |
+| --- | --- | --- |
+| `outer-execveat` | Linux AArch64 `ET_DYN` PIE with `PT_INTERP` | A separate static ARM64 launcher hands the wrapped image to the kernel through `execveat`. |
+| `host-context-entry` | Declared AArch64 `ET_DYN` image exposing `urp_entry` | The profile-matched HostContext launcher uses the sealed-memfd adapter; the first production slice is native AArch64 glibc. |
 
 The copy path is published only after the output bytes have been compared with
 the input. Unknown or unsupported data is never rebuilt by the no-op pipeline.

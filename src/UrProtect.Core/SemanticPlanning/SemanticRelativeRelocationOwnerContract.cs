@@ -111,7 +111,9 @@ internal static class SemanticRelativeRelocationOwnerContract
         SemanticPlanSnapshot snapshot,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         DiagnosticBag diagnostics,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? hostContextProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -177,7 +179,8 @@ internal static class SemanticRelativeRelocationOwnerContract
             var analyzer = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider);
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider);
             Aarch64FunctionAnalysis analysis;
             if (externalProviderProofsByFunction.TryGetValue(key, out var externalProofs))
             {
@@ -194,11 +197,12 @@ internal static class SemanticRelativeRelocationOwnerContract
                 analysis = analyzer.AnalyzeWithExternalProvider(
                     source,
                     sourceFunction,
-                    externalProofs[0].ConsumerProof.ProviderFacts);
+                    externalProofs[0].ConsumerProof.ProviderFacts,
+                    hostContextProofContext);
             }
             else
             {
-                analysis = analyzer.Analyze(source, sourceFunction);
+                analysis = analyzer.Analyze(source, sourceFunction, hostContextProofContext);
             }
             if (!analysis.IsComplete)
             {

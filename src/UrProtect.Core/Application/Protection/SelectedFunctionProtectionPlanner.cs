@@ -124,7 +124,8 @@ internal sealed class SelectedFunctionProtectionPlanner
             var analyzer = new Aarch64FunctionAnalyzer(
                 decoder,
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider);
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider);
             var analysis = externalProviderFacts is null
                 ? analyzer.Analyze(parsed.File, function, functionProofContext)
                 : analyzer.AnalyzeWithExternalProvider(parsed.File, function, externalProviderFacts, functionProofContext);

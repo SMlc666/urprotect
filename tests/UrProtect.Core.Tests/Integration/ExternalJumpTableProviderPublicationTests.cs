@@ -16,6 +16,8 @@ namespace UrProtect.Core.Tests.Integration;
 public sealed class ExternalJumpTableProviderPublicationTests
 {
     private const string ConsumerFixture = "Fixtures/ExternalJumpTable/liburprotect-external-table-consumer.so";
+    private const string SymbolTailConsumerFixture = "Fixtures/ExternalJumpTable/liburprotect-external-table-symbol-tail.so";
+    private const string FdeTailConsumerFixture = "Fixtures/ExternalJumpTable/liburprotect-external-table-fde-tail.so";
     private const string ProviderFixture = "Fixtures/ExternalJumpTable/liburprotect-jump-table-provider.so.1";
     private const string ProviderSoname = "liburprotect-jump-table-provider.so.1";
     private const string ProviderBuildId = "99ed42afaf9f2a6b87adebeffecb0ad95d4b5f66";
@@ -97,6 +99,76 @@ public sealed class ExternalJumpTableProviderPublicationTests
         Assert.Null(mismatchedProvider.NativeImage);
         Assert.Contains(mismatchedProvider.Diagnostics, diagnostic =>
             diagnostic.Code is DiagnosticCode.OutputIdentityMismatch or DiagnosticCode.SemanticPlanSnapshotMalformed);
+    }
+
+    [Theory]
+    [InlineData("symbol")]
+    [InlineData("fde")]
+    public void RehydrationRevalidatesPinnedExternalConsumerWithOwnedTailBranch(string ownerKind)
+    {
+        var fixture = ownerKind == "symbol" ? SymbolTailConsumerFixture : FdeTailConsumerFixture;
+        var source = File.ReadAllBytes(FixturePath(fixture));
+        var providerBytes = File.ReadAllBytes(FixturePath(ProviderFixture));
+        using var directory = new TemporaryDirectory();
+        var providerPath = directory.Path("operator-provider.so");
+        File.WriteAllBytes(providerPath, providerBytes);
+        var providerInput = CreateProviderInput(providerPath, providerBytes);
+        var request = Request();
+        var emission = new ProtectedImageProducer().Emit(
+            source,
+            request,
+            ProducerOptions(source, request) with { ExternalJumpTableProviderInput = providerInput });
+        Assert.True(emission.IsSuccess, string.Join(Environment.NewLine, emission.Diagnostics));
+
+        var decodedArtifact = ProtectedImageCodec.Decode(
+            emission.ArtifactBytes!,
+            emission.Role!.SourceSha256,
+            emission.Role.RequestSha256);
+        Assert.True(decodedArtifact.IsSuccess, string.Join(Environment.NewLine, decodedArtifact.Diagnostics));
+        var snapshotOperation = Assert.Single(
+            decodedArtifact.Image!.Operations.OfType<ProtectedImageSemanticPlanSnapshot>());
+        var snapshot = SemanticPlanSnapshotCodec.Decode(snapshotOperation.CanonicalBytes);
+        Assert.True(snapshot.IsSuccess, string.Join(Environment.NewLine, snapshot.Diagnostics));
+        var consumer = Assert.Single(
+            snapshot.Snapshot!.Extensions.OfType<SemanticExternalJumpTableConsumerExtension>()).ConsumerProof;
+        Assert.Equal("urp_entry", consumer.SelectedFunction.Name);
+
+        var tailFixup = Assert.Single(snapshot.Snapshot.Plan.Fixups, fixup =>
+            fixup.Kind == SemanticFixupKind.Branch26
+            && fixup.SourceAddress.Value >= consumer.SelectedFunction.Value
+            && fixup.SourceAddress.Value < consumer.SelectedFunction.Value + consumer.SelectedFunction.Size
+            && fixup.Target.SourceAddress is { } target
+            && (target.Value < consumer.SelectedFunction.Value
+                || target.Value >= consumer.SelectedFunction.Value + consumer.SelectedFunction.Size));
+        var parsedSource = ElfParser.Parse(source);
+        Assert.True(parsedSource.IsSuccess, string.Join(Environment.NewLine, parsedSource.Diagnostics));
+        if (ownerKind == "symbol")
+        {
+            Assert.Single(parsedSource.File!.FunctionSymbols, symbol =>
+                symbol.Name == "guard_tail_target"
+                && symbol.Value == tailFixup.Target.SourceAddress!.Value.Value);
+        }
+        else
+        {
+            Assert.DoesNotContain(parsedSource.File!.FunctionSymbols, symbol =>
+                symbol.Value == tailFixup.Target.SourceAddress!.Value.Value);
+            Assert.True(new UnwindFdeOwnerEvidenceProvider(parsedSource.File).TryResolve(
+                tailFixup.Target.SourceAddress!.Value.Value,
+                out var fde));
+            Assert.Equal(tailFixup.Target.SourceAddress.Value.Value, fde!.InitialLocation);
+        }
+
+        var rehydrated = GenericRehydrationEngine.Rehydrate(
+            source,
+            emission.ArtifactBytes!,
+            RehydrationOptions(source, emission.Role.RequestSha256) with
+            {
+                ExternalJumpTableProviderInput = providerInput,
+            });
+
+        Assert.True(rehydrated.IsSuccess, string.Join(Environment.NewLine, rehydrated.Diagnostics));
+        Assert.NotNull(rehydrated.NativeImage);
+        Assert.Equal(RehydrationRecord.PassedStatus, rehydrated.Record.Status);
     }
 
     [Theory]

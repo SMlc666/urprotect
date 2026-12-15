@@ -216,6 +216,14 @@ reviews `dynsym:6681` → `main` (`0x249a278`, size 8) against ELF SHA-256
 Release CLI static validation passes. The function-protection CLI stops at
 exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no
 candidate was published and no transformed-function acceptance is claimed.
+On 2026-12-15, the original pool URLs for this Node.js archive, Alpine
+`apk-tools 2.14.13-r0`, and Alpine OpenSSH `10.0_p1-r11` returned 404. The
+manifest and Node.js lock now use TUNA and Huawei Cloud mirror URLs for those
+same archives. Each mirror copy was downloaded, checked against the existing
+archive size and full SHA-256, and safely extracted; the declared member hashes
+also matched. This is an archive-availability repair only: package identities,
+source-index provenance, expected results, selectors, and runtime claims are
+unchanged.
 Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
 recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
 #48059085142 then recorded the libc++ 29/30 symbol mismatch. Run
@@ -1198,21 +1206,40 @@ owner-proof boundaries. Focused direct invocation passed 16 cases across 12
 methods, and the Debug test-project build passed with zero warnings/errors.
 Those are local results; they do not include a fresh six-row locked replay.
 
-Hosted run
-[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
-completed with CI green at `c7a0a9f`. Its real-samples artifact verifies 18
-existing positives and no new positives. It is the latest fully green hosted
-row-count observation recorded here. Its head includes predecessor checkpoint
-`a67cc38` but predates `63a1c7b`, so it does not verify the review-9 local fix.
-No selector broadening, new positive,
-support promotion, or impossibility finding is claimed. The Git RELATIVE slot
-remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback
-sets remain unbounded by retained evidence. Caddy and Git-LFS retain their
-exact `runtime.rt0_go` owners, and `child.general-ownership` remains open.
+Formal review-1 checkpoint `ff214e1` passes one source-bound no-return evidence
+provider through all seven production rehydration source-reanalysis siblings.
+The retained fixture covers RELATIVE and GLOB_DAT owner validation and an
+external Branch26 tail fixup; a source-mutation regression confirms
+rehydration rejects the changed no-return loop. The Release test-project and
+full solution builds passed with zero warnings/errors. Focused direct
+invocation passed 15 cases across 12 methods. Filtered VSTest timed out after
+starting without reporting discovery or results and is not counted as a suite
+pass.
 
-The row-level **18 validated positives / 16 rejections** result remains
-attributed to director-verified
-[run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+Hosted run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+passed every non-skipped job at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`, including `managed-tests`
+(1,503/1,503) and `real-sample-matrix`. Its artifact confirms 18 validated
+positives / 16 rejections among 34 selected projects; the other 66 are
+ineligible, the retained-evidence checker passed all 100 projects, and the
+same 18 projects remain positive as in run #49472328039. No new positive was
+added. Apache2, Neovim, and Nginx remain candidate-stage rejections; no row
+reached rehydration. This run is the latest green hosted observation for code
+through `f33db589`; the local review-4 commits below postdate it.
+No selector broadening, support promotion, or impossibility finding is claimed.
+The Git RELATIVE slot remains outside
+`PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
+unbounded by retained evidence. Caddy and Git-LFS retain their exact
+`runtime.rt0_go` owners, and
+`child.general-ownership` remains open.
+
+The latest hosted artifact retains **18 validated positives / 16 rejections**
+and records no new positive at run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+(`f33db58976f80788e44c28d5d788dcab5de94fcc`). The row-level disposition
+history remains attributed to
+director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
 `perl` all pass candidate, protected-image, rehydration, and behavioral-oracle
@@ -1231,3 +1258,72 @@ on `986bec0` and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 on `a424d30`. Nightly, release, and support promotion remain open; these
 PR-tier records do not promote support classifications.
+
+### Elimination Slice 11 — local jump-table guard re-entry replay
+
+The exact policy-locked source members were replayed with the Release CLI and
+their selected `dynsym` indices. The source SHA-256 values match
+`protection-policy.json`: apache2 `e3e2ccf3248791b8541a0913b16d2ca7ea49bff634d319133225868182a44887`,
+neovim `4f350bd91187b9ba4392cb48c8bc8f9d33bdba96e357540c2eb9e2032ff90ba4`,
+and nginx `0d4a817a083056083c1edd2e349312820a78f7ea5aa0d14b2e1d5509f34d67fb`.
+
+| Project | Selector | Local `protect` / `protect-image` result |
+|---|---|---|
+| apache2 | `dynsym:3347` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672. The B.HI route through `apr_getopt` can take `CBNZ W0` at `0x3fa1c` to `0x3fc84` and reach unresolved `BLR X2` at `0x3ffa0` before the repeated compare; the closed-entry inventory is unavailable. |
+| neovim | `dynsym:2543` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460. The guard re-entry path is proven through the exact no-return helper; a later dispatch route reaches `RET X30` at `0x88974` without proven entry-X30 restoration. |
+| nginx | `dynsym:1073` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 153,140. The B.LS return path passes through the returning log call and exit branch, then reaches `RET X30` at `0x255a8` without proven entry-X30 restoration. |
+
+All three Protected Image producer stages failed with
+`publicationComplete=false`; no Protected Image, role, or raw evidence
+manifest was emitted. Row-level rehydration was not run because no Protected
+Image artifact exists. The retained no-return fixture does pass publication
+and source revalidation. These local results do not change the hosted
+**18 validated positives / 16 rejections** total, whose row-count evidence
+is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`. Its
+artifact records apache2, neovim, and nginx as
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
+554,460, and 153,140 respectively. Each stopped at candidate generation with
+`CandidateUnavailable`; no candidate, Protected Image, or Native Image exists,
+so rehydration and behavior validation did not run. `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz in both the current and
+preceding hosted artifacts. No new positive or support promotion is claimed.
+
+Sol re-review 3 found pinned external-table tail revalidation omitted owner
+evidence and rejected requests could construct HostContext source proofs. The
+rehydrator now carries validated pinned-consumer analysis into tail validation
+and gates proof construction on successful artifact identity and source
+parsing. Red-first symbol/FDE tail and rejected-request regressions pass after
+the fix; the Release test-project build passed with zero warnings/errors and
+eight focused direct invocations passed. Run #49504125985 includes these code
+changes and the matrix passed; all three Slice 11 rows remained candidate-stage
+rejections, so their rehydration-tail paths were not exercised.
+
+Run #49504125985 failed `managed-tests` only because
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` timed out
+at its two-second bound. This is the known timing flake: the same assertion
+failed in runs #47267103195 and #48735300773, while earlier isolated runs
+passed three times and 100/100 times. The production open already uses Linux
+`O_NONBLOCK`; checkpoint `7c1997a` changes the test to a dedicated long-running
+worker so ThreadPool queue latency is outside the timed interval. The Release
+test project built, but filtered VSTest could not connect to testhost within
+90 seconds. A temporary direct invoker ran the exact test method 100/100 times
+successfully; this is focused method evidence, not a VSTest-suite pass. Run
+#49515641337 at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc` supersedes that status and verifies
+`7c1997a`; all non-skipped jobs passed. The review-4 local code commits
+postdate this run and await hosted verification.
+
+Luna re-review 4 found eager HostContext inventory construction before source
+profile/snapshot rejection and before selected-entry demand. The rehydrator
+now checks profile and canonical snapshot validity before lazily constructing
+the inventory for an exact selected HostContext indirect call. Producer
+planning resolves and validates selection/ranges before the same demand gate.
+Unavailable proof remains fail-closed. Release build passed with zero
+warnings/errors, and direct invocation passed all 24 Rehydration-category
+cases from 21 methods. VSTest still could not connect to testhost within 90
+seconds; no VSTest-suite pass is claimed. Local code checkpoints `daa9fff`,
+`1386b1c`, and `631863f` postdate hosted run #49515641337. Slice 11 remains
+in progress; its three candidate-stage rows remain unchanged, with no new
+positive and no support promotion.

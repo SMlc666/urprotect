@@ -24,7 +24,10 @@ internal static class HostContextCallbackOwnerValidator
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         DiagnosticBag diagnostics,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? functionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? sourceProofContext = null,
+        Func<Aarch64HostContextProofContext?>? sourceProofContextProvider = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -95,30 +98,36 @@ internal static class HostContextCallbackOwnerValidator
             return false;
         }
 
-        if (claims.Length == 0)
+        if (!TryContainsNonTlsDescIndirectCall(source, snapshot, entry, out var containsIndirectCall))
         {
-            if (!TryContainsNonTlsDescIndirectCall(source, snapshot, entry, out var containsIndirectCall))
-            {
-                diagnostics.Error(
-                    DiagnosticCode.SemanticPlanMalformed,
-                    "The exact selected HostContext entry cannot be decoded to determine callback applicability.",
-                    entry.Value);
-                return false;
-            }
+            diagnostics.Error(
+                DiagnosticCode.SemanticPlanMalformed,
+                "The exact selected HostContext entry cannot be decoded to determine callback applicability.",
+                entry.Value);
+            return false;
+        }
 
-            if (!containsIndirectCall)
+        if (!containsIndirectCall)
+        {
+            if (claims.Length == 0)
             {
                 // An entry without indirect calls cannot carry a HostContext callback claim. The
                 // general publication validators still check any other owner kind.
                 return true;
             }
+
+            diagnostics.Error(
+                DiagnosticCode.SemanticPlanMalformed,
+                "A retained HostContext callback claim has no source indirect call in the exact selected entry.",
+                claims[0].SourceAddress.Value);
+            return false;
         }
 
-        var proofContext = HostContextProofContextFactory.TryCreate(
-            source,
-            ProtectedImageProfile.HostContextEntry,
-            entrySymbol);
-        if (proofContext is null || proofContext.ClosedEntryEvidence is null)
+        var proofContext = sourceProofContext ?? sourceProofContextProvider?.Invoke();
+        if (proofContext is null
+            || proofContext.ClosedEntryEvidence is null
+            || !proofContext.MatchesSource(source)
+            || !entrySymbols.Any(proofContext.MatchesEntry))
         {
             diagnostics.Error(
                 DiagnosticCode.SemanticPlanMalformed,
@@ -132,7 +141,8 @@ internal static class HostContextCallbackOwnerValidator
         var analysis = new Aarch64FunctionAnalyzer(
                 new AsmStoneAdapter(),
                 unwindProvider,
-                ownerProvider)
+                ownerProvider,
+                nonReturningCallEvidenceProvider)
             .Analyze(source, proofContext.EntryFunction, proofContext);
         if (!analysis.IsComplete)
         {

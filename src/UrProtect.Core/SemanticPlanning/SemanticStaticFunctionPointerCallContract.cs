@@ -187,7 +187,7 @@ public static class SemanticStaticFunctionPointerCallContract
         }
     }
 
-    public static bool ValidateSourceElf(
+    internal static bool ValidateSourceElf(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics) =>
@@ -196,14 +196,18 @@ public static class SemanticStaticFunctionPointerCallContract
             snapshot,
             diagnostics,
             unwindFdeOwnerEvidenceProvider: null,
-            indirectCallFunctionOwnerEvidenceProvider: null);
+            indirectCallFunctionOwnerEvidenceProvider: null,
+            nonReturningCallEvidenceProvider: null,
+            hostContextProofContext: null);
 
     internal static bool ValidateSourceElf(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? hostContextProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -230,8 +234,16 @@ public static class SemanticStaticFunctionPointerCallContract
 
             var analysis = CreateAnalyzer(
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
-                .Analyze(source, sourceRows[0]);
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider)
+                .Analyze(source, sourceRows[0], hostContextProofContext);
+            if (!analysis.IsComplete)
+            {
+                Error(diagnostics, "Static function-pointer source CFG analysis is incomplete during owner revalidation.", ownerFunction.Value);
+                valid = false;
+                continue;
+            }
+
             var expected = analysis.StaticFunctionPointerCallResolutions
                 .OrderBy(resolution => resolution.SourceAddress)
                 .ToArray();
@@ -256,7 +268,7 @@ public static class SemanticStaticFunctionPointerCallContract
         return valid && !diagnostics.HasErrors;
     }
 
-    public static bool ValidateSourceCallOwnershipCompleteness(
+    internal static bool ValidateSourceCallOwnershipCompleteness(
         ElfFile source,
         SemanticPlanSnapshot snapshot,
         IReadOnlyList<SemanticSourceRange> selectedRanges,
@@ -269,7 +281,9 @@ public static class SemanticStaticFunctionPointerCallContract
             sourceInstructions,
             diagnostics,
             unwindFdeOwnerEvidenceProvider: null,
-            indirectCallFunctionOwnerEvidenceProvider: null);
+            indirectCallFunctionOwnerEvidenceProvider: null,
+            nonReturningCallEvidenceProvider: null,
+            hostContextProofContext: null);
 
     internal static bool ValidateSourceCallOwnershipCompleteness(
         ElfFile source,
@@ -278,7 +292,9 @@ public static class SemanticStaticFunctionPointerCallContract
         IReadOnlyList<Aarch64FunctionInstruction> sourceInstructions,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null,
+        Aarch64HostContextProofContext? hostContextProofContext = null)
     {
         ArgumentNullException.ThrowIfNull(source);
         ArgumentNullException.ThrowIfNull(snapshot);
@@ -364,8 +380,19 @@ public static class SemanticStaticFunctionPointerCallContract
             validatedInstructionBudget += functionEntry.SourceRange.Size / sizeof(uint);
             var analysis = CreateAnalyzer(
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
-                .Analyze(source, functionSymbols[0]);
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider)
+                .Analyze(source, functionSymbols[0], hostContextProofContext);
+            if (!analysis.IsComplete)
+            {
+                Error(
+                    diagnostics,
+                    "Static function-pointer source CFG analysis is incomplete during source-call completeness revalidation.",
+                    functionEntry.SourceRange.VirtualAddress.Value);
+                valid = false;
+                continue;
+            }
+
             foreach (var resolution in analysis.StaticFunctionPointerCallResolutions)
             {
                 if (selectedCallAddressSet.Contains(resolution.SourceAddress))
@@ -431,17 +458,14 @@ public static class SemanticStaticFunctionPointerCallContract
 
     private static Aarch64FunctionAnalyzer CreateAnalyzer(
         IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider)
     {
-        if (unwindFdeOwnerEvidenceProvider is null)
-        {
-            return new Aarch64FunctionAnalyzer();
-        }
-
         return new Aarch64FunctionAnalyzer(
             new AsmStoneAdapter(),
             unwindFdeOwnerEvidenceProvider,
-            indirectCallFunctionOwnerEvidenceProvider);
+            indirectCallFunctionOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider);
     }
 
     private static bool MatchesSourceResolution(

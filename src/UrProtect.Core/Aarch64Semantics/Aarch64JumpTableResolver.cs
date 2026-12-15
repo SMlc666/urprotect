@@ -166,6 +166,7 @@ public static class Aarch64JumpTableResolver
     private const int MaximumExternalProofStringTableBytes = 8 * 1024 * 1024;
     private const int MaximumSafeDefaultInstructions = 16;
     private const int MaximumJumpTableControlFlowProofInstructions = 65536;
+    private const int MaximumNonReturningCallProofAttempts = 64;
     private static readonly int[] RequiredProviderEntryIndices = { 0, 1, 2, 3 };
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
 
@@ -174,6 +175,50 @@ public static class Aarch64JumpTableResolver
         bool[] HasUnresolvedControlFlowEdge,
         bool[] HasExternalDirectBranchExit,
         Dictionary<ulong, int> InstructionIndicesByAddress);
+
+    private sealed class JumpTableCallProofContext
+    {
+        private readonly IAarch64NonReturningCallEvidenceProvider? evidenceProvider;
+        private readonly Dictionary<ulong, bool> resultsByCallAddress = new();
+        private int proofAttempts;
+
+        public JumpTableCallProofContext(IAarch64NonReturningCallEvidenceProvider? evidenceProvider)
+        {
+            this.evidenceProvider = evidenceProvider;
+        }
+
+        public bool IsProvenNonReturning(Aarch64FunctionInstruction instruction)
+        {
+            if (instruction.Decode.Instruction is not
+                    { ControlFlow: Aarch64ControlFlowKind.DirectCall, DirectTarget: { } target }
+                || evidenceProvider is null)
+            {
+                return false;
+            }
+
+            if (resultsByCallAddress.TryGetValue(instruction.Address, out var cached))
+            {
+                return cached;
+            }
+
+            if (proofAttempts >= MaximumNonReturningCallProofAttempts)
+            {
+                return false;
+            }
+
+            proofAttempts++;
+            var proven = evidenceProvider.TryResolveCall(
+                    instruction.Address,
+                    target,
+                    out var resolution)
+                && resolution is not null
+                && resolution.SourceAddress == instruction.Address
+                && resolution.TargetAddress == target
+                && !string.IsNullOrWhiteSpace(resolution.Evidence);
+            resultsByCallAddress[instruction.Address] = proven;
+            return proven;
+        }
+    }
 
     public static bool TryResolve(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
@@ -184,11 +229,36 @@ public static class Aarch64JumpTableResolver
         ElfFile file,
         out Aarch64JumpTableResolution? resolution,
         out string failure,
-        out bool recognized)
+        out bool recognized) =>
+        TryResolve(
+            instructions,
+            branchIndex,
+            functionStart,
+            functionEnd,
+            instructionsByAddress,
+            file,
+            out resolution,
+            out failure,
+            out recognized,
+            nonReturningCallEvidenceProvider: null);
+
+    internal static bool TryResolve(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int branchIndex,
+        ulong functionStart,
+        ulong functionEnd,
+        IReadOnlyDictionary<ulong, Aarch64FunctionInstruction> instructionsByAddress,
+        ElfFile file,
+        out Aarch64JumpTableResolution? resolution,
+        out string failure,
+        out bool recognized,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider)
     {
         ArgumentNullException.ThrowIfNull(instructions);
         ArgumentNullException.ThrowIfNull(instructionsByAddress);
         ArgumentNullException.ThrowIfNull(file);
+
+        var callProofContext = new JumpTableCallProofContext(nonReturningCallEvidenceProvider);
 
         resolution = null;
         failure = "The selected instruction does not match the promoted relative jump-table family.";
@@ -257,6 +327,7 @@ public static class Aarch64JumpTableResolver
                 indexRegister,
                 functionStart,
                 functionEnd,
+                callProofContext,
                 out var lowerBound,
                 out var upperBound,
                 out var defaultTarget,
@@ -373,6 +444,7 @@ public static class Aarch64JumpTableResolver
                 tableAddressProducerIndices,
                 compareIndex,
                 indexRegister,
+                callProofContext,
                 out failure))
         {
             return false;
@@ -1755,6 +1827,7 @@ public static class Aarch64JumpTableResolver
         Aarch64RegisterView indexRegister,
         ulong functionStart,
         ulong functionEnd,
+        JumpTableCallProofContext callProofContext,
         out int lowerBound,
         out int upperBound,
         out ulong defaultTarget,
@@ -1811,12 +1884,18 @@ public static class Aarch64JumpTableResolver
                         instructions[candidateIndex].Address,
                         conditional.Address,
                         functionStart,
-                        functionEnd)
-                    || HasUnexpectedJumpTableEntry(
+                        functionEnd,
+                        callProofContext)
+                    || HasUnexpectedJumpTableEntryThroughSafeExits(
                         instructions,
                         candidateIndex + 1,
                         indexedLoadIndex,
-                        allowedGuardBranchIndex: -1))
+                        -1,
+                        candidateIndex,
+                        functionStart,
+                        functionEnd,
+                        instructionIndices,
+                        callProofContext))
                 {
                     proof = "The out-of-range B.HI edge can reach the indexed load without passing through the unsigned guard again.";
                     continue;
@@ -1844,7 +1923,8 @@ public static class Aarch64JumpTableResolver
                         indexedLoadIndex,
                         functionStart,
                         functionEnd,
-                        out candidateDefaultTarget))
+                        out candidateDefaultTarget,
+                        callProofContext))
                 {
                     proof = "The out-of-range B.LS fallthrough reaches the indexed load before an explicit branch, return, or revalidated unsigned guard.";
                     continue;
@@ -1858,17 +1938,23 @@ public static class Aarch64JumpTableResolver
                         instructions[candidateIndex].Address,
                         conditional.Address,
                         functionStart,
-                        functionEnd))
+                        functionEnd,
+                        callProofContext))
                 {
                     proof = "The out-of-range B.LS continuation can reenter the conditional guard without re-executing its comparison.";
                     continue;
                 }
 
-                if (HasUnexpectedJumpTableEntry(
+                if (HasUnexpectedJumpTableEntryThroughSafeExits(
                         instructions,
                         candidateIndex + 1,
                         indexedLoadIndex,
-                        allowedGuardBranchIndex: candidateIndex + 1))
+                    candidateIndex + 1,
+                    candidateIndex,
+                    functionStart,
+                    functionEnd,
+                    instructionIndices,
+                    callProofContext))
                 {
                     proof = "A direct transfer enters the B.LS guarded interval without a fresh bounds guard.";
                     continue;
@@ -2001,6 +2087,23 @@ public static class Aarch64JumpTableResolver
         ulong functionStart,
         ulong functionEnd,
         out ulong defaultTarget)
+        => TryFindOutOfRangeContinuation(
+            instructions,
+            startIndex,
+            loadIndex,
+            functionStart,
+            functionEnd,
+            out defaultTarget,
+            callProofContext: null);
+
+    private static bool TryFindOutOfRangeContinuation(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int startIndex,
+        int loadIndex,
+        ulong functionStart,
+        ulong functionEnd,
+        out ulong defaultTarget,
+        JumpTableCallProofContext? callProofContext)
     {
         defaultTarget = default;
         var maximumInstructions = Math.Min(loadIndex, startIndex + MaximumSafeDefaultInstructions);
@@ -2012,9 +2115,35 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
-            // Skipping a BL would hide its target from the default-path walk.
             if (instruction.ControlFlow == Aarch64ControlFlowKind.None)
             {
+                continue;
+            }
+
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+            {
+                if (callProofContext?.IsProvenNonReturning(instructions[index]) == true)
+                {
+                    defaultTarget = instructions[index].Address;
+                    return true;
+                }
+
+                if (instruction.DirectTarget is not { } callTarget
+                    || Aarch64FunctionAnalysis.IsLocalTarget(callTarget, functionStart, functionEnd)
+                    || index + 1 >= loadIndex
+                    || index + 1 >= instructions.Count
+                    || instructions[index + 1].Address != instructions[index].Address + InstructionSize
+                    || instructions[index + 1].Address >= functionEnd)
+                {
+                    // A local call target is explored only when the call has
+                    // its own exact no-return proof; otherwise this bounded
+                    // prefix cannot skip the callee body.
+                    return false;
+                }
+
+                // A returning external call has only its decoded in-function
+                // return continuation in this proof. Its target is outside the
+                // bounded selected-function instruction map.
                 continue;
             }
 
@@ -2044,7 +2173,43 @@ public static class Aarch64JumpTableResolver
         int guardBranchIndex,
         int indexedLoadIndex,
         int allowedGuardBranchIndex)
+        => HasUnexpectedJumpTableEntryThroughSafeExits(
+            instructions,
+            guardBranchIndex,
+            indexedLoadIndex,
+            allowedGuardBranchIndex,
+            guardBranchIndex - 1,
+            instructions.Count == 0 ? 0 : instructions[0].Address,
+            instructions.Count == 0 || instructions[^1].Address > ulong.MaxValue - InstructionSize
+                ? 0
+                : instructions[^1].Address + InstructionSize,
+            instructions.Select((instruction, index) => (instruction.Address, index))
+                .ToDictionary(pair => pair.Address, pair => pair.index),
+            new JumpTableCallProofContext(evidenceProvider: null));
+
+    private static bool HasUnexpectedJumpTableEntryThroughSafeExits(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        int guardBranchIndex,
+        int indexedLoadIndex,
+        int allowedGuardBranchIndex,
+        int compareIndex,
+        ulong functionStart,
+        ulong functionEnd,
+        Dictionary<ulong, int> instructionIndices,
+        JumpTableCallProofContext callProofContext)
     {
+        if (instructions.Count == 0
+            || guardBranchIndex < 0
+            || guardBranchIndex >= instructions.Count
+            || indexedLoadIndex < guardBranchIndex
+            || indexedLoadIndex >= instructions.Count
+            || compareIndex < 0
+            || compareIndex >= instructions.Count
+            || functionEnd <= functionStart)
+        {
+            return true;
+        }
+
         var startAddress = instructions[guardBranchIndex].Address;
         var endAddress = instructions[indexedLoadIndex].Address;
         for (var index = 0; index < instructions.Count; index++)
@@ -2074,12 +2239,40 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
+            // A call into an interior address has both the callee route and
+            // its return continuation. This edge-only walk cannot discharge
+            // that paired route, so retain the fail-closed rejection.
+            if (instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall)
+            {
+                return true;
+            }
+
+            if (CanReachOnlyAfterRechecking(
+                    instructions,
+                    instructionIndices,
+                    target,
+                    endAddress,
+                    instructions[compareIndex].Address,
+                    startAddress,
+                    functionStart,
+                    functionEnd,
+                    callProofContext))
+            {
+                continue;
+            }
+
             return true;
         }
 
         return false;
     }
 
+    /// <summary>
+    /// Checks only whether bounded routes avoid the indexed load and re-enter
+    /// through the exact compare. It does not prove link-register preservation
+    /// or accept the table by itself; the full resolver must also validate
+    /// every dispatch route and its entry-X30 state.
+    /// </summary>
     internal static bool CanReachOnlyAfterRechecking(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         Dictionary<ulong, int> instructionIndices,
@@ -2089,6 +2282,27 @@ public static class Aarch64JumpTableResolver
         ulong conditionalAddress,
         ulong functionStart,
         ulong functionEnd)
+        => CanReachOnlyAfterRechecking(
+            instructions,
+            instructionIndices,
+            startAddress,
+            indexedLoadAddress,
+            compareAddress,
+            conditionalAddress,
+            functionStart,
+            functionEnd,
+            callProofContext: null);
+
+    private static bool CanReachOnlyAfterRechecking(
+        IReadOnlyList<Aarch64FunctionInstruction> instructions,
+        Dictionary<ulong, int> instructionIndices,
+        ulong startAddress,
+        ulong indexedLoadAddress,
+        ulong compareAddress,
+        ulong conditionalAddress,
+        ulong functionStart,
+        ulong functionEnd,
+        JumpTableCallProofContext? callProofContext)
     {
         var pending = new Queue<ulong>();
         var visited = new HashSet<ulong>();
@@ -2134,14 +2348,43 @@ public static class Aarch64JumpTableResolver
             switch (instruction.ControlFlow)
             {
                 case Aarch64ControlFlowKind.DirectCall:
-                    if (instruction.DirectTarget is not { } callTarget
-                        || !Aarch64FunctionAnalysis.IsLocalTarget(callTarget, functionStart, functionEnd))
+                    if (instruction.DirectTarget is not { } callTarget)
                     {
                         return false;
                     }
 
-                    pending.Enqueue(callTarget);
-                    goto case Aarch64ControlFlowKind.None;
+                    var isLocalCall = Aarch64FunctionAnalysis.IsLocalTarget(
+                        callTarget,
+                        functionStart,
+                        functionEnd);
+                    var isProvenNonReturning = callProofContext?.IsProvenNonReturning(
+                        instructions[index]) == true;
+                    if (isLocalCall)
+                    {
+                        if (!instructionIndices.ContainsKey(callTarget))
+                        {
+                            return false;
+                        }
+
+                        // Keep the local callee target as an independent
+                        // route. Only an exact no-return proof removes its
+                        // call-return continuation.
+                        pending.Enqueue(callTarget);
+                    }
+
+                    if (!isProvenNonReturning)
+                    {
+                        if (next >= functionEnd || !instructionIndices.ContainsKey(next))
+                        {
+                            return false;
+                        }
+
+                        // External calls contribute only their decoded
+                        // in-function return continuation.
+                        pending.Enqueue(next);
+                    }
+
+                    break;
                 case Aarch64ControlFlowKind.None:
                     if (next >= functionEnd)
                     {
@@ -2602,6 +2845,7 @@ public static class Aarch64JumpTableResolver
         IReadOnlyList<int> producerIndices,
         int checkedIndexCompareIndex,
         Aarch64RegisterView checkedIndexRegister,
+        JumpTableCallProofContext callProofContext,
         out string failure)
     {
         failure = "The indexed jump-table load does not have a proven ADRP/ADD producer on every function CFG path.";
@@ -2651,6 +2895,7 @@ public static class Aarch64JumpTableResolver
                 graph,
                 instructions,
                 functionStart,
+                callProofContext,
                 out var externalLinkRegisterAtInstruction))
         {
             failure = "X30 provenance cannot be derived from the function-entry control-flow routes.";
@@ -2664,9 +2909,11 @@ public static class Aarch64JumpTableResolver
                 instructions,
                 checkedIndexCompareIndex,
                 indexedLoadIndex,
-                checkedIndexRegister))
+                checkedIndexRegister,
+                callProofContext,
+                out var routeFailure))
         {
-            failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard.";
+            failure = routeFailure;
             return false;
         }
 
@@ -2683,7 +2930,12 @@ public static class Aarch64JumpTableResolver
                 return false;
             }
 
-            if (!DominatesEveryModeledPathTo(graph, instructions, producerIndex, dependentIndex))
+            if (!DominatesEveryModeledPathTo(
+                    graph,
+                    instructions,
+                    producerIndex,
+                    dependentIndex,
+                    callProofContext))
             {
                 failure = "The ADRP/ADD table-base producer does not dominate every path to the indexed load in the function CFG.";
                 return false;
@@ -2694,7 +2946,8 @@ public static class Aarch64JumpTableResolver
                     instructions,
                     producerIndex,
                     dependentIndex,
-                    externalLinkRegisterAtInstruction[producerIndex]))
+                    externalLinkRegisterAtInstruction,
+                    callProofContext))
             {
                 failure = "A call or alternate register/stack write can invalidate the ADRP/ADD table-base producer before the indexed load.";
                 return false;
@@ -2706,7 +2959,8 @@ public static class Aarch64JumpTableResolver
                     externalLinkRegisterAtInstruction,
                     instructions,
                     producerIndex,
-                    dependentIndex))
+                    dependentIndex,
+                    callProofContext))
             {
                 failure = "A resolved dispatch target can reach the indexed load without rebuilding the table-base producer.";
                 return false;
@@ -2720,12 +2974,15 @@ public static class Aarch64JumpTableResolver
     private static bool EveryDispatchRoutePassesFreshBoundsGuard(
         JumpTableControlFlowGraph graph,
         IReadOnlyList<int> dispatchTargetIndices,
-        IReadOnlyList<bool> externalLinkRegisterAtDispatchTarget,
+        IReadOnlyList<bool> externalLinkRegisterAtInstruction,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int compareIndex,
         int indexedLoadIndex,
-        Aarch64RegisterView indexRegister)
+        Aarch64RegisterView indexRegister,
+        JumpTableCallProofContext callProofContext,
+        out string failure)
     {
+        failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard.";
         const byte Unchecked = 0;
         const byte FreshCompare = 1;
         const byte GuardPassed = 2;
@@ -2746,6 +3003,7 @@ public static class Aarch64JumpTableResolver
             || !graph.InstructionIndicesByAddress.TryGetValue(takenTarget, out var takenIndex)
             || guardIndex + 1 >= graph.Successors.Length)
         {
+            failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard; the CFG guard state is incomplete.";
             return false;
         }
 
@@ -2756,11 +3014,13 @@ public static class Aarch64JumpTableResolver
             || !graph.Successors[guardIndex].Contains(inRangeIndex)
             || !graph.Successors[guardIndex].Contains(outOfRangeIndex))
         {
+            failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard; the guard successors are not mapped.";
             return false;
         }
 
-        if (externalLinkRegisterAtDispatchTarget.Count != instructions.Count)
+        if (externalLinkRegisterAtInstruction.Count != instructions.Count)
         {
+            failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard; X30 state is incomplete.";
             return false;
         }
 
@@ -2770,7 +3030,7 @@ public static class Aarch64JumpTableResolver
             pending.Push((
                 dispatchTargetIndex,
                 Unchecked,
-                externalLinkRegisterAtDispatchTarget[dispatchTargetIndex]));
+                externalLinkRegisterAtInstruction[dispatchTargetIndex]));
         }
 
         var visited = new HashSet<(int InstructionIndex, byte GuardState, bool ExternalLinkRegister)>();
@@ -2779,6 +3039,7 @@ public static class Aarch64JumpTableResolver
             var (instructionIndex, guardState, externalLinkRegister) = pending.Pop();
             if (instructionIndex < 0 || instructionIndex >= instructions.Count)
             {
+                failure = "A resolved dispatch destination can reach the indexed load without a fresh bounds guard; a CFG successor is outside the decoded range.";
                 return false;
             }
 
@@ -2786,6 +3047,7 @@ public static class Aarch64JumpTableResolver
             {
                 if (guardState != GuardPassed)
                 {
+                    failure = $"A resolved dispatch destination can reach the indexed load without a fresh bounds guard; route reaches load at 0x{instructions[indexedLoadIndex].Address:X} with guard state {guardState}.";
                     return false;
                 }
 
@@ -2799,13 +3061,22 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (IsUnknownControlFlowAtLinkRegisterState(
+            if (instructions[instructionIndex].Decode.Instruction is not { } instruction)
+            {
+                failure = $"A resolved dispatch destination can reach the indexed load without a fresh bounds guard; instruction at 0x{instructions[instructionIndex].Address:X} is undecoded.";
+                return false;
+            }
+
+            var provenNonReturningCall = instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && callProofContext.IsProvenNonReturning(instructions[instructionIndex]);
+            if (!provenNonReturningCall
+                && IsUnknownControlFlowAtLinkRegisterState(
                     graph,
                     instructions,
                     instructionIndex,
-                    externalLinkRegister)
-                || instructions[instructionIndex].Decode.Instruction is not { } instruction)
+                    externalLinkRegister))
             {
+                failure = $"A resolved dispatch destination can reach the indexed load without a fresh bounds guard; route at 0x{instructions[instructionIndex].Address:X} has unresolved control flow or X30 provenance.";
                 return false;
             }
 
@@ -2816,6 +3087,7 @@ public static class Aarch64JumpTableResolver
                 // still authorize the branch.
                 if (guardState != FreshCompare)
                 {
+                    failure = $"A resolved dispatch destination can reach the indexed load without a fresh bounds guard; branch at 0x{instructions[instructionIndex].Address:X} is re-entered without its compare.";
                     return false;
                 }
 
@@ -2855,8 +3127,24 @@ public static class Aarch64JumpTableResolver
                 nextGuardState = Unchecked;
             }
 
-            var nextExternalLinkRegister = externalLinkRegister
-                && !WritesLinkRegister(instruction);
+            var nextExternalLinkRegister = externalLinkRegister && !WritesLinkRegister(instruction);
+
+            if (provenNonReturningCall)
+            {
+                // A local call still contributes its callee route. The exact
+                // no-return proof removes only the call-return continuation;
+                // an external target has no selected-function edge to visit.
+                if (instruction.DirectTarget is { } callTarget
+                    && graph.InstructionIndicesByAddress.TryGetValue(callTarget, out var localTargetIndex))
+                {
+                    pending.Push((
+                        localTargetIndex,
+                        nextGuardState,
+                        nextExternalLinkRegister));
+                }
+
+                continue;
+            }
 
             foreach (var successor in graph.Successors[instructionIndex])
             {
@@ -2871,6 +3159,7 @@ public static class Aarch64JumpTableResolver
         JumpTableControlFlowGraph graph,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         ulong functionStart,
+        JumpTableCallProofContext callProofContext,
         out bool[] externalLinkRegisterAtInstruction)
     {
         externalLinkRegisterAtInstruction = new bool[instructions.Count];
@@ -2902,17 +3191,6 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (IsUnknownControlFlowAtLinkRegisterState(
-                    graph,
-                    instructions,
-                    instructionIndex,
-                    externalLinkRegister))
-            {
-                // An unknown edge or clobbered LR exit prevents proving
-                // external X30 provenance at downstream instructions.
-                hasUnknownEntryRoute = true;
-            }
-
             if (externalLinkRegister)
             {
                 reachedWithExternalLinkRegister[instructionIndex] = true;
@@ -2925,6 +3203,30 @@ public static class Aarch64JumpTableResolver
             if (instructions[instructionIndex].Decode.Instruction is not { } instruction)
             {
                 return false;
+            }
+
+            var provenNonReturningCall = instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && callProofContext.IsProvenNonReturning(instructions[instructionIndex]);
+            if (provenNonReturningCall)
+            {
+                if (instruction.DirectTarget is { } callTarget
+                    && graph.InstructionIndicesByAddress.TryGetValue(callTarget, out var localTargetIndex))
+                {
+                    pending.Push((localTargetIndex, false));
+                }
+
+                continue;
+            }
+
+            if (IsUnknownControlFlowAtLinkRegisterState(
+                    graph,
+                    instructions,
+                    instructionIndex,
+                    externalLinkRegister))
+            {
+                // An unknown edge or clobbered LR exit prevents proving
+                // external X30 provenance at downstream instructions.
+                hasUnknownEntryRoute = true;
             }
 
             var successorLinkRegister = externalLinkRegister && !WritesLinkRegister(instruction);
@@ -3055,13 +3357,6 @@ public static class Aarch64JumpTableResolver
                         // load must establish a fresh guard itself.
                         edges.Add(callTargetIndex);
                     }
-                    else
-                    {
-                        // The target body is outside this bounded CFG, so its
-                        // ability to return without entering the indexed load
-                        // cannot be established here.
-                        unresolvedControlFlowEdges[index] = true;
-                    }
 
                     if (hasFallthrough)
                     {
@@ -3069,9 +3364,9 @@ public static class Aarch64JumpTableResolver
                     }
                     else
                     {
-                        // Without a decoded continuation, a returning call
-                        // can leave this bounded proof. No non-return proof is
-                        // available for this call, so fail closed.
+                        // A returning call without a decoded continuation
+                        // leaves this bounded proof. Only an exact no-return
+                        // proof can discharge this edge at the callsite walk.
                         unresolvedControlFlowEdges[index] = true;
                     }
 
@@ -3196,7 +3491,8 @@ public static class Aarch64JumpTableResolver
         IReadOnlyList<bool> externalLinkRegisterAtInstruction,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int producerIndex,
-        int dependentIndex)
+        int dependentIndex,
+        JumpTableCallProofContext callProofContext)
     {
         if (externalLinkRegisterAtInstruction.Count != instructions.Count)
         {
@@ -3213,7 +3509,8 @@ public static class Aarch64JumpTableResolver
                 dependentIndex,
                 blockedIndex: -1,
                 out var dependentReachable,
-                out var unknownBeforeDependent)
+                out var unknownBeforeDependent,
+                callProofContext)
             || unknownBeforeDependent)
         {
             return false;
@@ -3231,7 +3528,8 @@ public static class Aarch64JumpTableResolver
                 dependentIndex,
                 producerIndex,
                 out var reachableWithoutProducer,
-                out var unknownWithoutProducer))
+                out var unknownWithoutProducer,
+                callProofContext))
         {
             return false;
         }
@@ -3243,7 +3541,8 @@ public static class Aarch64JumpTableResolver
         JumpTableControlFlowGraph graph,
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int dominatorIndex,
-        int targetIndex)
+        int targetIndex,
+        JumpTableCallProofContext callProofContext)
     {
         if (dominatorIndex < 0
             || targetIndex < 0
@@ -3261,7 +3560,8 @@ public static class Aarch64JumpTableResolver
                 targetIndex,
                 blockedIndex: -1,
                 out var targetReachable,
-                out var unknownBeforeTarget)
+                out var unknownBeforeTarget,
+                callProofContext)
             || !targetReachable
             || unknownBeforeTarget)
         {
@@ -3275,7 +3575,8 @@ public static class Aarch64JumpTableResolver
                 targetIndex,
                 blockedIndex: dominatorIndex,
                 out var reachableWithoutProducer,
-                out var unknownWithoutProducer))
+                out var unknownWithoutProducer,
+                callProofContext))
         {
             return false;
         }
@@ -3290,7 +3591,8 @@ public static class Aarch64JumpTableResolver
         int targetIndex,
         int blockedIndex,
         out bool targetReachable,
-        out bool unknownBeforeTarget)
+        out bool unknownBeforeTarget,
+        JumpTableCallProofContext callProofContext)
         => TryReachAnyInstruction(
             graph,
             instructions,
@@ -3298,7 +3600,8 @@ public static class Aarch64JumpTableResolver
             targetIndex,
             blockedIndex,
             out targetReachable,
-            out unknownBeforeTarget);
+            out unknownBeforeTarget,
+            callProofContext);
 
     private static bool TryReachAnyInstruction(
         JumpTableControlFlowGraph graph,
@@ -3307,7 +3610,8 @@ public static class Aarch64JumpTableResolver
         int targetIndex,
         int blockedIndex,
         out bool targetReachable,
-        out bool unknownBeforeTarget)
+        out bool unknownBeforeTarget,
+        JumpTableCallProofContext callProofContext)
     {
         targetReachable = false;
         unknownBeforeTarget = false;
@@ -3342,12 +3646,6 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            if (IsUnknownControlFlowAtLinkRegisterState(graph, instructions, index, externalLinkRegister))
-            {
-                unknownBeforeTarget = true;
-                continue;
-            }
-
             var instruction = instructions[index].Decode.Instruction;
             if (instruction is null)
             {
@@ -3355,10 +3653,28 @@ public static class Aarch64JumpTableResolver
                 continue;
             }
 
-            var successorLinkRegister = externalLinkRegister && !WritesLinkRegister(instruction);
+            var provenNonReturningCall = instruction.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && callProofContext.IsProvenNonReturning(instructions[index]);
+            if (provenNonReturningCall)
+            {
+                if (instruction.DirectTarget is { } callTarget
+                    && graph.InstructionIndicesByAddress.TryGetValue(callTarget, out var localTargetIndex))
+                {
+                    pending.Push((localTargetIndex, ExternalLinkRegister: false));
+                }
+
+                continue;
+            }
+
+            if (IsUnknownControlFlowAtLinkRegisterState(graph, instructions, index, externalLinkRegister))
+            {
+                unknownBeforeTarget = true;
+                continue;
+            }
+
             foreach (var successor in graph.Successors[index])
             {
-                pending.Push((successor, successorLinkRegister));
+                pending.Push((successor, externalLinkRegister && !WritesLinkRegister(instruction)));
             }
         }
 
@@ -3370,11 +3686,14 @@ public static class Aarch64JumpTableResolver
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int producerIndex,
         int dependentIndex,
-        bool externalLinkRegisterAtProducer)
+        IReadOnlyList<bool> externalLinkRegisterAtInstruction,
+        JumpTableCallProofContext callProofContext)
     {
         var producer = instructions[producerIndex].Decode.Instruction;
         var dependent = instructions[dependentIndex].Decode.Instruction;
-        if (producer is null || dependent is null)
+        if (producer is null
+            || dependent is null
+            || externalLinkRegisterAtInstruction.Count != instructions.Count)
         {
             return true;
         }
@@ -3407,7 +3726,7 @@ public static class Aarch64JumpTableResolver
         // clobbered-X30 exits before this helper is reached.
         var pending = new Queue<(int Index, bool HazardSeen, bool ExternalLinkRegister)>();
         var visited = new HashSet<(int Index, bool HazardSeen, bool ExternalLinkRegister)>();
-        pending.Enqueue((producerIndex, false, externalLinkRegisterAtProducer));
+        pending.Enqueue((producerIndex, false, externalLinkRegisterAtInstruction[producerIndex]));
         while (pending.Count > 0)
         {
             var (index, hazardSeen, externalLinkRegister) = pending.Dequeue();
@@ -3416,6 +3735,36 @@ public static class Aarch64JumpTableResolver
                 if (hazardSeen)
                 {
                     return true;
+                }
+
+                continue;
+            }
+
+            if (!visited.Add((index, hazardSeen, externalLinkRegister)))
+            {
+                continue;
+            }
+
+            var instructionAtIndex = instructions[index].Decode.Instruction;
+            if (instructionAtIndex is null)
+            {
+                return true;
+            }
+
+            var provenNonReturningCall = instructionAtIndex.ControlFlow == Aarch64ControlFlowKind.DirectCall
+                && callProofContext.IsProvenNonReturning(instructions[index]);
+            if (provenNonReturningCall)
+            {
+                // Calls still clobber the protected state on an explored local
+                // callee route. A proved external no-return call has no
+                // return edge that could reach the dependent producer use.
+                if (instructionAtIndex.DirectTarget is { } callTarget
+                    && graph.InstructionIndicesByAddress.TryGetValue(callTarget, out var localTargetIndex))
+                {
+                    pending.Enqueue((
+                        localTargetIndex,
+                        true,
+                        ExternalLinkRegister: false));
                 }
 
                 continue;
@@ -3430,18 +3779,6 @@ public static class Aarch64JumpTableResolver
                 return true;
             }
 
-            if (!visited.Add((index, hazardSeen, externalLinkRegister)))
-            {
-                continue;
-            }
-
-            var instructionAtIndex = instructions[index].Decode.Instruction;
-            if (instructionAtIndex is null)
-            {
-                return true;
-            }
-
-            var successorLinkRegister = externalLinkRegister && !WritesLinkRegister(instructionAtIndex);
             foreach (var successor in graph.Successors[index])
             {
                 if (successor == dependentIndex)
@@ -3467,10 +3804,12 @@ public static class Aarch64JumpTableResolver
                 var stackClobber = stackSlot is { } offset
                     && (MayWriteTrackedStackSlot(instruction, offset)
                         || WritesRegister(instruction, stackPointer));
+                var successorExternalLinkRegister = externalLinkRegister
+                    && !WritesLinkRegister(instructionAtIndex);
                 pending.Enqueue((
                     successor,
                     hazardSeen || callClobber || registerClobber || stackClobber,
-                    successorLinkRegister));
+                    successorExternalLinkRegister));
             }
         }
 
@@ -3791,6 +4130,22 @@ public static class Aarch64JumpTableResolver
         }
 
         target = new VirtualAddress(direct);
+        return true;
+    }
+
+    private static bool TryAddSigned(
+        long value,
+        long delta,
+        out long result)
+    {
+        if (delta > 0 && value > long.MaxValue - delta
+            || delta < 0 && value < long.MinValue - delta)
+        {
+            result = default;
+            return false;
+        }
+
+        result = value + delta;
         return true;
     }
 

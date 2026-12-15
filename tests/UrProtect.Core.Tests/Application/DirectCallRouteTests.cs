@@ -22,12 +22,58 @@ public sealed class DirectCallRouteTests
     [InlineData(0x94000002u, true)]  // fresh CMP
     [InlineData(0x94000003u, false)] // bypass CMP
     [InlineData(0x94000004u, false)] // load directly
-    [InlineData(0x94000005u, false)] // outside the proof
-    public void OutOfRangeWalkRequiresBothCallEdges(uint call, bool safe)
+    [InlineData(0x94000005u, true)]  // narrow guard check; TryResolve separately validates X30
+    public void OutOfRangeWalkChecksGuardRecurrenceAcrossCalls(uint call, bool safe)
     {
         var words = Decode(call, Return, 0x7100041f, 0x54000048, Nop);
         Assert.Equal(safe, Aarch64JumpTableResolver.CanReachOnlyAfterRechecking(
             words, Index(words), 0, 16, 8, 12, 0, 20));
+    }
+
+    [Fact]
+    public void OutOfRangeWalkFollowsExternalCallContinuationToFreshCompare()
+    {
+        var words = Decode(0x94000100u, 0x7100041f, 0x54000040, Nop, Nop);
+
+        Assert.True(Aarch64JumpTableResolver.CanReachOnlyAfterRechecking(
+            words, Index(words), 0, 16, 4, 8, 0, 20));
+    }
+
+    [Fact]
+    public void OutOfRangeContinuationFindsExitBranchAfterReturningExternalCall()
+    {
+        var words = Decode(0x94000100u, Nop, 0x14000003u, Nop, Nop, Return, Nop);
+
+        Assert.True(Aarch64JumpTableResolver.TryFindOutOfRangeContinuation(
+            words, 0, 6, 0, 28, out var defaultTarget));
+        Assert.Equal(20UL, defaultTarget);
+    }
+
+    [Fact]
+    public void OutOfRangeWalkRejectsExternalCallToIndexedLoadWithoutNoReturnProof()
+    {
+        var words = Decode(0x94000100u, Nop, Nop, Nop, Nop);
+
+        Assert.False(Aarch64JumpTableResolver.CanReachOnlyAfterRechecking(
+            words, Index(words), 0, 4, 12, 16, 0, 20));
+    }
+
+    [Fact]
+    public void OutOfRangeWalkStillExploresLocalCallTargetThatBypassesTheLoadGuard()
+    {
+        var words = Decode(0x94000002u, Nop, Nop, 0x7100041f, 0x54000040);
+
+        Assert.False(Aarch64JumpTableResolver.CanReachOnlyAfterRechecking(
+            words, Index(words), 0, 8, 12, 16, 0, 20));
+    }
+
+    [Fact]
+    public void OutOfRangeContinuationCannotTreatUnprovedExternalCallAsTerminal()
+    {
+        var words = Decode(0x94000100u, Nop, Nop);
+
+        Assert.False(Aarch64JumpTableResolver.TryFindOutOfRangeContinuation(
+            words, 0, 1, 0, 12, out _));
     }
 
     [Fact]

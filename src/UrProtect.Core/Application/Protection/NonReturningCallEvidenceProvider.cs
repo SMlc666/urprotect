@@ -9,7 +9,7 @@ namespace UrProtect.Core.Application.Protection;
 /// bounded CFG whose executable extent is owned by a function symbol or FDE.
 /// Names alone never establish a non-returning call.
 /// </summary>
-internal sealed class NonReturningCallEvidenceProvider
+internal sealed class NonReturningCallEvidenceProvider : IAarch64NonReturningCallEvidenceProvider
 {
     private const byte GlobalBinding = 1;
     private const byte FunctionType = ElfConstants.SttFunc;

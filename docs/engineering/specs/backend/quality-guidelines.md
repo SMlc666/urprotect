@@ -228,6 +228,19 @@ tests plus the relevant malformed-input path:
   that forge owner, relocation, GOT, instruction-link, diagnostic, or stage
   facts. This negative establishes fail-closed behavior only and does not claim
   external-table support or widen indirect-call admission.
+- Bounded jump-table guard re-entry proofs may follow a returning external
+  direct call only through its decoded in-function continuation. A local call
+  keeps its bounded callee route; an exact source-bound no-return proof may
+  remove only the call-return continuation. A direct branch entry into the
+  guarded interval is safe only when every modeled route reaches the exact
+  compare and guard again or terminates before the indexed load. Calls
+  invalidate checked index, NZCV, table-base, and X30 provenance as required
+  by their contracts. Unknown indirect calls, missing continuations, stale
+  guard state, and unproven X30 restoration remain fail-closed. Source
+  rehydration must independently rederive the same jump-table and no-return
+  facts. A local resolver result does not count as a validated positive or
+  promote runtime support; a new positive or support claim requires complete
+  retained publication, rehydration, and behavior evidence.
 - Generic BLR target provenance requires source-digest-bound closed-entry
   evidence covering incoming direct-control-flow, call/return, lifecycle, and
   exception/unwind landing-pad routes; symbol extents, FDE ownership, and
@@ -599,18 +612,103 @@ tests plus the relevant malformed-input path:
   remain inventoried but do not pass the canonical-BLR owner gate or the
   consumer's independent gate. The Debug test-project build passed with zero
   warnings/errors and focused direct invocation passed 16 cases across 12
-  methods. Hosted run
-  [#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
-  completed with CI green at `c7a0a9f`; its artifact verifies 18 existing
-  positives and no new positives. It is the latest fully green hosted
-  row-count observation recorded here. Its head includes predecessor
-  checkpoint `a67cc38` but predates `63a1c7b`, so it does not verify the local
-  review-9 correction. No fresh six-row replay, selector
-  broadening, support promotion, or impossibility finding is claimed. The Git
-  RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar
-  parser callback sets remain unbounded by retained evidence. Caddy and
-  Git-LFS retain their exact `runtime.rt0_go` owners, and
-  `child.general-ownership` remains open.
+  methods. Formal review-1 checkpoint `ff214e1` then threaded a single
+  source-bound non-returning-call provider through all seven production
+  rehydration source-reanalysis siblings. Its RELATIVE/GLOB_DAT/Branch26
+  fixture and source-tamper rejection regression passed through direct
+  invocation. The Release test-project and full solution builds passed with
+  zero warnings/errors; 15 focused cases across 12 methods passed. Filtered
+  VSTest timed out after starting without reporting discovery or results and
+  is not counted as a suite pass. Hosted run
+  [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
+  completed successfully at exact code head `fb4f379`; `managed-tests` and
+  `real-sample-matrix` passed. Its artifact confirmed 18 existing positives
+  and no new positives. It included formal review-1 fix `ff214e1`; the
+  subsequent hosted run #49472328039 below supersedes its row-count and review
+  currency. No fresh six-row replay, selector broadening, support promotion,
+  or impossibility finding is claimed. The Git RELATIVE
+  slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser
+  callback sets remain unbounded by retained evidence. Caddy and Git-LFS retain
+  their exact `runtime.rt0_go` owners, and `child.general-ownership` remains
+  open.
+- Formal re-review 2 found that rehydration's external-tail analysis and other
+  selected-function proof passes could omit the indirect-call owner provider or
+  HostContext proof context. The rehydrator now constructs source-bound owner
+  evidence and HostContext context once and forwards them through RELATIVE,
+  GLOB_DAT, in-image, static-call, external-provider, HostContext callback, and
+  external-tail reanalysis. Static-call source analysis explicitly rejects an
+  incomplete CFG, and its analyzer preserves owner evidence when no unwind
+  provider is available. Red-first regressions cover a positive untouched
+  rehydration, GLOB_DAT-only plus external-tail revalidation in both profiles,
+  and incomplete static analysis with and without owner evidence. The Release
+  test-project build passed with zero warnings/errors and 18 focused direct
+  invocations passed. Hosted run
+  [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+  completed successfully at exact code head `b6edb07`; every non-skipped job
+  passed. Its artifact retains 18 validated positives / 16 rejections among
+  34 selected projects, with the other 66 ineligible, retained evidence
+  checked for all 100 projects, and no new positive. It confirms the review-2
+  fixes and records apache2, neovim, and nginx as candidate-stage
+  `CandidateNeedsValidation` / `IndirectTargetUnresolved` rejections; all
+  stopped before Protected Image and rehydration. `Unknown` /
+  `ProducerOutcomeUnavailable` is the Graphviz result in both the current and
+  preceding artifacts. No support promotion is claimed.
+- Sol re-review 3 found pinned external-table consumers with owned tail
+  branches failed rehydration: the pinned-consumer analyzer omitted unwind
+  evidence and tail revalidation discarded its independently validated
+  provider facts. It also found HostContext whole-image instruction analysis
+  ran after artifact or source-digest rejection. Red-first symbol-owned and
+  FDE-owned tail tests reproduced `SemanticFixupMalformed` and
+  `AddressUnmapped`; digest-mismatch and malformed-artifact cases observed
+  source-proof provider construction before the fix. Rehydration now derives
+  pinned consumer analysis with the same source owner providers and carries its
+  exact result into tail validation. HostContext proof construction now runs
+  only after artifact decoding, identity checks, and source parsing succeed;
+  callback validation no longer retries the whole-image scan. Release build
+  passed with zero warnings/errors, and eight focused direct invocations
+  passed. Hosted run
+  [#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+  at `9648867` passed `real-sample-matrix` and every lane except
+  `managed-tests`; the quality gate failed only because of that managed-test
+  result. Its artifact retains the same 18 validated positives / 16 rejections
+  among 34 selected projects, the same 18 positive projects as run
+  #49472328039, and 66 ineligible projects. The hosted evidence gate checked
+  all 100 projects and all layers. The three Slice 11 rows remain
+  candidate-stage `IndirectTargetUnresolved` rejections. The sole managed-test
+  failure was `RejectsFifoPromptlyWithoutAnExternalWriter` expiring at its
+  two-second bound. The same assertion timed out in runs #47267103195 and
+  #48735300773; prior isolated runs passed three times and 100/100 times.
+  `LinuxSafeFileInput.OpenReadOnly` already passes Linux `O_NONBLOCK`; the
+  timed `Task.Run` also included ThreadPool queue latency. Checkpoint `7c1997a`
+  moves the test to a dedicated long-running worker while preserving its bound
+  and rejection assertions. The Release test project built, but filtered
+  VSTest could not connect to testhost within 90 seconds. A temporary direct
+  invoker ran the exact test method 100/100 times successfully; this is focused
+  method evidence, not a VSTest-suite pass. Run #49504125985 predates `7c1997a`;
+  the later fully green hosted run #49515641337 at exact code/evidence head
+  `f33db58976f80788e44c28d5d788dcab5de94fcc` verifies the harness change.
+  Every non-skipped job passed, including 1,503/1,503 managed tests. Its
+  artifact retains 18 validated positives / 16 rejections among 34 selected
+  projects, 66 ineligible projects, and no new positive. It records the same
+  three Slice 11 candidate-stage rejections. No support promotion is claimed.
+- Luna re-review 4 found HostContext inventory construction ran before source
+  profile/snapshot rejection and before selected-entry demand. Rehydration now
+  validates source profile and canonical semantic snapshot before lazily
+  constructing the whole-image inventory for a selected HostContext indirect
+  call requiring closed-entry evidence. The callback validator determines
+  call applicability before requesting that context. Producer planning also
+  resolves selectors and validates selected ranges before applying the
+  selected-entry call gate. Missing or unavailable proof remains fail-closed.
+  Red-first regressions reproduce factory invocation under eager ordering for a
+  snapshotless artifact and a selected entry with no indirect call; after the
+  fix those paths make zero factory calls, while a demanded callback path makes
+  one. Release build passed with zero warnings/errors, and direct invocation
+  passed all 24 Rehydration-category cases from 21 methods. VSTest could not
+  connect to testhost within 90 seconds, so no VSTest-suite pass is claimed.
+  Local code checkpoints `daa9fff`, `1386b1c`, and `631863f` postdate run
+  #49515641337 at `f33db58976f80788e44c28d5d788dcab5de94fcc`; hosted
+  verification of those follow-up changes remains open. Slice 11 remains in
+  progress, and no support promotion is claimed.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
@@ -1417,7 +1515,8 @@ internal static FileSnapshot ReadFromOpenedHandle(
 - `LinuxSafeFileInputTests.ReadsRegularFileWithinExactLimitAndRejectsMaximumPlusOne`
   asserts exact bytes versus limit diagnostic/empty failure bytes.
 - `RejectsDirectoryAndFinalSymlinkWithoutFollowingTheSymlink`,
-  `RejectsFifoPromptlyWithoutAnExternalWriter` (two-second bound) and
+  `RejectsFifoPromptlyWithoutAnExternalWriter` (two-second bound on a dedicated
+  worker thread, excluding ThreadPool queue latency) and
   `RejectsCharacterDeviceInput` assert `InputIoFailure` and path-redacted messages.
 - `DescriptorRemainsBoundToOriginalRegularFileIfPathIsReplaced` replaces the
   path at `afterInitialSizeValidation`; assert original snapshot and distinct

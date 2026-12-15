@@ -43,6 +43,8 @@ public sealed record RehydrationOptions(
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
 
     internal Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? IndirectCallOwnerEvidenceProviderFactory { get; init; }
+
+    internal Func<ElfFile, ProtectedImageProfile, string, Aarch64HostContextProofContext?>? HostContextProofContextProviderFactory { get; init; }
 }
 
 public sealed record NativeImageDescriptor(
@@ -251,33 +253,85 @@ public static class GenericRehydrationEngine
         var terminalCalls = new List<TerminalCallSite>();
         SemanticPlanSnapshot? semanticSnapshot = null;
         Aarch64FunctionAnalysis? externalConsumerAnalysis = null;
-        if (document is not null && sourceFile is not null)
+        IAarch64UnwindFdeOwnerEvidenceProvider? sourceUnwindFdeOwnerEvidenceProvider = null;
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null;
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null;
+        Aarch64HostContextProofContext? hostContextProofContext = null;
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy = null;
+        var sourceProfileValid = false;
+        if (document is not null && sourceFile is not null && profilePolicy is not null && !diagnostics.HasErrors)
         {
-            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
-                sourceFile,
-                document,
-                diagnostics,
-                options.IndirectCallOwnerEvidenceProviderFactory,
-                options.ExpectedProfile,
-                options.ExpectedEntrySymbol);
-            if (semanticSnapshot is not null && !diagnostics.HasErrors
-                && ValidateTerminalCalls(sourceFile, document, semanticSnapshot, terminalCalls, diagnostics))
+            sourceProfileValid = profilePolicy.ValidateSource(sourceFile, options, diagnostics);
+            if (sourceProfileValid && options.ExpectedProfile == ProtectedImageProfile.HostContextEntry)
             {
-                SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
+                var factory = options.HostContextProofContextProviderFactory
+                    ?? HostContextProofContextFactory.TryCreate;
+                hostContextProofContextLazy = new Lazy<Aarch64HostContextProofContext?>(() => factory(
+                    sourceFile,
+                    options.ExpectedProfile,
+                    options.ExpectedEntrySymbol ?? HostContextContract.EntrySymbol));
+            }
+
+            if (sourceProfileValid)
+            {
+                sourceUnwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(sourceFile);
+                nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
+                    sourceFile,
+                    new AsmStoneAdapter(),
+                    sourceUnwindFdeOwnerEvidenceProvider);
+                indirectCallFunctionOwnerEvidenceProvider = options.IndirectCallOwnerEvidenceProviderFactory?.Invoke(sourceFile)
+                    ?? new IndirectCallFunctionOwnerEvidenceProvider(sourceUnwindFdeOwnerEvidenceProvider);
+
+                semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
                     sourceFile,
                     document,
-                    semanticSnapshot,
-                    options.ExternalJumpTableProviderInput,
                     diagnostics,
-                    out externalConsumerAnalysis);
+                    sourceUnwindFdeOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider,
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    hostContextProofContextLazy,
+                    options.ExpectedProfile,
+                    options.ExpectedEntrySymbol);
+                hostContextProofContext = GetCachedHostContextProofContext(hostContextProofContextLazy);
+                if (semanticSnapshot is not null && !diagnostics.HasErrors
+                    && ValidateTerminalCalls(
+                        sourceFile,
+                        document,
+                        semanticSnapshot,
+                        terminalCalls,
+                        diagnostics,
+                        nonReturningCallEvidenceProvider!))
+                {
+                    SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
+                        sourceFile,
+                        document,
+                        semanticSnapshot,
+                        options.ExternalJumpTableProviderInput,
+                        diagnostics,
+                        out externalConsumerAnalysis,
+                        hostContextProofContext,
+                        sourceUnwindFdeOwnerEvidenceProvider,
+                        indirectCallFunctionOwnerEvidenceProvider,
+                        nonReturningCallEvidenceProvider);
+                }
             }
         }
 
         if (document is not null && sourceFile is not null && profilePolicy is not null && !diagnostics.HasErrors)
         {
-            var sourceValid = profilePolicy.ValidateSource(sourceFile, options, diagnostics);
-            var layoutResult = sourceValid
-                ? Materialize(sourceBytes, sourceFile, document, profilePolicy, diagnostics, semanticSnapshot)
+            var layoutResult = sourceProfileValid
+                ? Materialize(
+                    sourceBytes,
+                    sourceFile,
+                    document,
+                    profilePolicy,
+                    diagnostics,
+                    semanticSnapshot,
+                    sourceUnwindFdeOwnerEvidenceProvider!,
+                    nonReturningCallEvidenceProvider!,
+                    indirectCallFunctionOwnerEvidenceProvider!,
+                    hostContextProofContext,
+                    externalConsumerAnalysis)
                 : null;
             layoutEvidence = layoutResult?.Evidence;
             layoutStrategy = layoutResult?.Plan?.Strategy;
@@ -388,7 +442,10 @@ public static class GenericRehydrationEngine
         ElfFile source,
         ProtectedImageDocument document,
         DiagnosticBag diagnostics,
-        Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? indirectCallOwnerEvidenceProviderFactory,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol)
     {
@@ -439,9 +496,6 @@ public static class GenericRehydrationEngine
             return null;
         }
 
-        var unwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(source);
-        var indirectCallFunctionOwnerEvidenceProvider = indirectCallOwnerEvidenceProviderFactory?.Invoke(source)
-            ?? new IndirectCallFunctionOwnerEvidenceProvider(unwindFdeOwnerEvidenceProvider);
         if (!ValidateRetainedIndirectCallOwnerDispatch(source, decoded.Snapshot, diagnostics)
             || !ValidateClosedEntryForSelectedIndirectCalls(
                 source,
@@ -450,6 +504,7 @@ public static class GenericRehydrationEngine
                 expectedProfile,
                 expectedEntrySymbol,
                 indirectCallFunctionOwnerEvidenceProvider,
+                hostContextProofContextLazy,
                 diagnostics)
             || !HostContextCallbackOwnerValidator.ValidateSourceElf(
                 source,
@@ -457,19 +512,26 @@ public static class GenericRehydrationEngine
                 expectedProfile,
                 expectedEntrySymbol,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                GetCachedHostContextProofContext(hostContextProofContextLazy),
+                hostContextProofContextLazy is null ? null : () => hostContextProofContextLazy.Value)
             || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 unwindFdeOwnerEvidenceProvider,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -478,18 +540,27 @@ public static class GenericRehydrationEngine
                 source,
                 decoded.Snapshot,
                 diagnostics,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider)
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
                 diagnostics)
-            || !ValidateJumpTableOwnerReferences(source, document, decoded.Snapshot, diagnostics))
+            || !ValidateJumpTableOwnerReferences(
+                source,
+                document,
+                decoded.Snapshot,
+                diagnostics,
+                nonReturningCallEvidenceProvider))
         {
             return null;
         }
@@ -510,7 +581,9 @@ public static class GenericRehydrationEngine
                     decoded.Snapshot,
                     diagnostics,
                     unwindFdeOwnerEvidenceProvider,
-                    indirectCallFunctionOwnerEvidenceProvider)
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider,
+                    GetCachedHostContextProofContext(hostContextProofContextLazy))
                 ? decoded.Snapshot : null;
         }
 
@@ -726,15 +799,24 @@ public static class GenericRehydrationEngine
             decoded.Snapshot,
             diagnostics,
             unwindFdeOwnerEvidenceProvider,
-            indirectCallFunctionOwnerEvidenceProvider)
+            indirectCallFunctionOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider,
+            GetCachedHostContextProofContext(hostContextProofContextLazy))
             ? decoded.Snapshot : null;
+    }
+
+    private static Aarch64HostContextProofContext? GetCachedHostContextProofContext(
+        Lazy<Aarch64HostContextProofContext?>? proofContext)
+    {
+        return proofContext is { IsValueCreated: true } ? proofContext.Value : null;
     }
 
     private static bool ValidateJumpTableOwnerReferences(
         ElfFile source,
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider)
     {
         var selectedRegions = document.Operations.OfType<ProtectedImageEmitRegion>().ToArray();
         var selectedRegionKeys = selectedRegions
@@ -933,6 +1015,7 @@ public static class GenericRehydrationEngine
                     snapshot,
                     table,
                     decoder,
+                    nonReturningCallEvidenceProvider,
                     decodedFunctions,
                     semanticInstructionsByAddress,
                     sourceFunctionSymbols,
@@ -952,6 +1035,7 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         SemanticJumpTableExtension table,
         AsmStoneAdapter decoder,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
         Dictionary<(ulong Start, ulong Size), RevalidatedJumpTableFunction> decodedFunctions,
         Dictionary<ulong, SemanticInstruction[]> semanticInstructionsByAddress,
         IReadOnlyDictionary<(string Name, ulong Value, ulong Size, ushort SectionIndex), ElfFunctionSymbol> sourceFunctionSymbols,
@@ -1136,7 +1220,8 @@ public static class GenericRehydrationEngine
                 source,
                 out var resolved,
                 out var resolutionFailure,
-                out _)
+                out _,
+                nonReturningCallEvidenceProvider)
             || resolved is null)
         {
             diagnostics.Error(
@@ -1261,7 +1346,9 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         DiagnosticBag diagnostics,
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext)
     {
         var functionsByAddress = snapshot.AddressMap.Functions
             .OrderBy(function => function.SourceRange.VirtualAddress.Value)
@@ -1464,7 +1551,9 @@ public static class GenericRehydrationEngine
                 sourceInstructionsForImportValidation,
                 diagnostics,
                 unwindFdeOwnerEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider))
+                indirectCallFunctionOwnerEvidenceProvider,
+                nonReturningCallEvidenceProvider,
+                hostContextProofContext))
         {
             valid = false;
         }
@@ -1580,10 +1669,10 @@ public static class GenericRehydrationEngine
         ProtectedImageDocument document,
         SemanticPlanSnapshot snapshot,
         List<TerminalCallSite> terminalCalls,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64NonReturningCallEvidenceProvider proof)
     {
         var decoder = new AsmStoneAdapter();
-        var proof = new NonReturningCallEvidenceProvider(source, decoder, new UnwindFdeOwnerEvidenceProvider(source));
         var instructions = snapshot.Plan.Instructions.ToLookup(instruction => instruction.SourceVirtualAddress);
         var functions = snapshot.AddressMap.Functions.ToLookup(function => function.SourceAddress);
         var fixups = snapshot.Plan.Fixups.ToLookup(fixup => fixup.SourceAddress);
@@ -1735,6 +1824,7 @@ public static class GenericRehydrationEngine
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy,
         DiagnosticBag diagnostics)
     {
         var selectedRanges = new List<SemanticSourceRange>();
@@ -1803,7 +1893,8 @@ public static class GenericRehydrationEngine
             diagnostics,
             expectedProfile,
             expectedEntrySymbol,
-            indirectCallFunctionOwnerEvidenceProvider);
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContextLazy);
     }
 
     private static bool ValidateClosedEntryForSelectedIndirectCalls(
@@ -1814,7 +1905,8 @@ public static class GenericRehydrationEngine
         DiagnosticBag diagnostics,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider)
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy)
     {
         var functionEntries = snapshot.AddressMap.Functions
             .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
@@ -1886,11 +1978,14 @@ public static class GenericRehydrationEngine
             var isExactHostContextEntry = expectedProfile == ProtectedImageProfile.HostContextEntry
                 && sourceSymbols.Any(symbol => symbol.IsDynamic
                     && string.Equals(symbol.Name, hostContextEntrySymbol, StringComparison.Ordinal));
+            var hostContextProofContext = isExactHostContextEntry
+                ? hostContextProofContextLazy?.Value
+                : null;
             var hostContextEntryEvidence = isExactHostContextEntry
-                ? HostContextProofContextFactory.TryCreate(
-                    source,
-                    expectedProfile,
-                    hostContextEntrySymbol)?.ClosedEntryEvidence
+                && hostContextProofContext is { } context
+                && context.MatchesSource(source)
+                && sourceSymbols.Any(context.MatchesEntry)
+                ? context.ClosedEntryEvidence
                 : null;
             var evidenceRows = new List<Aarch64IndirectCallClosedEntryEvidence>();
             foreach (var sourceSymbol in sourceSymbols)
@@ -2140,7 +2235,12 @@ public static class GenericRehydrationEngine
         ProtectedImageDocument image,
         IProfileMaterializationPolicy profilePolicy,
         DiagnosticBag diagnostics,
-        SemanticPlanSnapshot? semanticSnapshot)
+        SemanticPlanSnapshot? semanticSnapshot,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext,
+        Aarch64FunctionAnalysis? externalConsumerAnalysis)
     {
         if (image.Profile != profilePolicy.Profile)
         {
@@ -2220,7 +2320,12 @@ public static class GenericRehydrationEngine
             sourceFile,
             initialPlanning.Plan,
             regionRequests,
-            diagnostics);
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContext,
+            externalConsumerAnalysis);
         instructionFixedRegions = BuildJumpTableReferenceFixupRegions(
             semanticSnapshot,
             image,
@@ -2489,7 +2594,12 @@ public static class GenericRehydrationEngine
         ElfFile sourceFile,
         ElfLayoutPlan layoutPlan,
         IReadOnlyList<ElfLayoutRegionRequest> regions,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext,
+        Aarch64FunctionAnalysis? externalConsumerAnalysis)
     {
         if (snapshot is null)
         {
@@ -2506,7 +2616,12 @@ public static class GenericRehydrationEngine
             snapshot,
             image,
             sourceFile,
-            diagnostics);
+            diagnostics,
+            unwindFdeOwnerEvidenceProvider,
+            nonReturningCallEvidenceProvider,
+            indirectCallFunctionOwnerEvidenceProvider,
+            hostContextProofContext,
+            externalConsumerAnalysis);
         if (diagnostics.HasErrors)
         {
             return regions;
@@ -2644,13 +2759,17 @@ public static class GenericRehydrationEngine
         SemanticPlanSnapshot snapshot,
         ProtectedImageDocument image,
         ElfFile sourceFile,
-        DiagnosticBag diagnostics)
+        DiagnosticBag diagnostics,
+        IAarch64UnwindFdeOwnerEvidenceProvider unwindOwnerEvidence,
+        IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
+        Aarch64HostContextProofContext? hostContextProofContext,
+        Aarch64FunctionAnalysis? externalConsumerAnalysis)
     {
         var sourceBranchFixups = snapshot.Plan.Fixups
             .Where(fixup => fixup.Kind == SemanticFixupKind.Branch26)
             .ToArray();
         var externalTailFixupTargets = new Dictionary<ulong, ulong>();
-        var unwindOwnerEvidence = new UnwindFdeOwnerEvidenceProvider(sourceFile);
 
         foreach (var region in image.Operations.OfType<ProtectedImageEmitRegion>())
         {
@@ -2686,9 +2805,18 @@ public static class GenericRehydrationEngine
                 continue;
             }
 
-            var analysis = new Aarch64FunctionAnalyzer(
-                new AsmStoneAdapter(),
-                unwindOwnerEvidence).Analyze(sourceFile, sourceFunctions[0]);
+            var matchingPinnedConsumers = externalConsumerAnalysis?.ExternalJumpTableConsumerProofs
+                .Where(proof => proof.SelectedFunction == sourceFunctions[0])
+                .ToArray() ?? Array.Empty<Aarch64ExternalJumpTableConsumerProof>();
+            var analysis = externalConsumerAnalysis is { IsComplete: true }
+                && matchingPinnedConsumers.Length == 1
+                ? externalConsumerAnalysis
+                : new Aarch64FunctionAnalyzer(
+                    new AsmStoneAdapter(),
+                    unwindOwnerEvidence,
+                    indirectCallFunctionOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider: nonReturningCallEvidenceProvider)
+                    .Analyze(sourceFile, sourceFunctions[0], hostContextProofContext);
             if (!analysis.IsComplete)
             {
                 diagnostics.Error(

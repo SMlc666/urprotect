@@ -61,6 +61,14 @@ public sealed record Aarch64NonReturningCallResolution(
     ulong TargetAddress,
     string Evidence);
 
+internal interface IAarch64NonReturningCallEvidenceProvider
+{
+    bool TryResolveCall(
+        ulong sourceAddress,
+        ulong? targetAddress,
+        out Aarch64NonReturningCallResolution? resolution);
+}
+
 public sealed record Aarch64BasicBlock(
     ulong StartAddress,
     IReadOnlyList<Aarch64FunctionInstruction> Instructions,
@@ -307,6 +315,7 @@ public sealed class Aarch64FunctionAnalyzer
     private readonly AsmStoneAdapter decoder;
     private readonly IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider;
     private readonly IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider;
+    private readonly IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider;
 
     public Aarch64FunctionAnalyzer(AsmStoneAdapter? decoder = null)
     {
@@ -315,13 +324,14 @@ public sealed class Aarch64FunctionAnalyzer
 
     internal Aarch64FunctionAnalyzer(
         AsmStoneAdapter? decoder,
-        IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
-        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null)
+        IAarch64UnwindFdeOwnerEvidenceProvider? unwindFdeOwnerEvidenceProvider,
+        IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null,
+        IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null)
         : this(decoder)
     {
-        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider
-            ?? throw new ArgumentNullException(nameof(unwindFdeOwnerEvidenceProvider));
+        this.unwindFdeOwnerEvidenceProvider = unwindFdeOwnerEvidenceProvider;
         this.indirectCallFunctionOwnerEvidenceProvider = indirectCallFunctionOwnerEvidenceProvider;
+        this.nonReturningCallEvidenceProvider = nonReturningCallEvidenceProvider;
     }
 
     public Aarch64FunctionAnalysis Analyze(
@@ -991,7 +1001,7 @@ public sealed class Aarch64FunctionAnalyzer
         };
     }
 
-    private static bool TryResolveBoundedIndirectBranch(
+    private bool TryResolveBoundedIndirectBranch(
         IReadOnlyList<Aarch64FunctionInstruction> instructions,
         int branchIndex,
         ulong functionStart,
@@ -1069,7 +1079,8 @@ public sealed class Aarch64FunctionAnalyzer
                 file,
                 out jumpTableResolution,
                 out failure,
-                out var recognized)
+                out var recognized,
+                nonReturningCallEvidenceProvider)
             && recognized)
         {
             return true;

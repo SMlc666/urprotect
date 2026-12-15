@@ -44,6 +44,8 @@ public sealed record ProtectedImageProducerOptions(
 {
     /// <summary>Trusted host-only provider input; never copied into artifact operations.</summary>
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
+
+    internal Func<ElfFile, ProtectedImageProfile, string, Aarch64HostContextProofContext?>? HostContextProofContextProviderFactory { get; init; }
 }
 
 public sealed record ProtectedImageRoleRecord(
@@ -223,16 +225,38 @@ public sealed class ProtectedImageProducer
 
         var analysisStarted = Stopwatch.GetTimestamp();
         var parsedSource = ElfParser.Parse(sourceSnapshot);
-        var proofContext = parsedSource.IsSuccess && parsedSource.File is not null
-            ? HostContextProofContextFactory.TryCreate(
-                parsedSource.File,
-                producerOptions.Profile,
-                HostContextContract.EntrySymbol)
-            : null;
         var normalizedRequest = new FunctionProtectionOptions(selectors, passes)
         {
             FallbackPolicy = request.FallbackPolicy,
         };
+        Aarch64HostContextProofContext? proofContext = null;
+        if (parsedSource.IsSuccess && parsedSource.File is { } parsedFile
+            && FunctionProtectionRequestValidator.TryValidate(
+                normalizedRequest,
+                new DiagnosticBag(),
+                out var selectorSnapshot,
+                out _))
+        {
+            var selection = FunctionSelectorResolver.Resolve(parsedFile, selectorSnapshot);
+            if (selection.IsSuccess)
+            {
+                var rangeDiagnostics = new DiagnosticBag();
+                FunctionProtectionSelectionValidator.ValidateSelectedRanges(
+                    parsedFile,
+                    selection.Functions,
+                    rangeDiagnostics);
+                if (!rangeDiagnostics.HasErrors)
+                {
+                    proofContext = HostContextProofContextFactory.TryCreateForSelectedFunctionDemand(
+                        parsedFile,
+                        producerOptions.Profile,
+                        HostContextContract.EntrySymbol,
+                        selection.Functions,
+                        producerOptions.HostContextProofContextProviderFactory);
+                }
+            }
+        }
+
         var workflowPlan = externalProviderFacts is null || externalProviderExtension is null
             ? workflow.Plan(sourceSnapshot, normalizedRequest, proofContext)
             : workflow.PlanWithExternalProvider(
