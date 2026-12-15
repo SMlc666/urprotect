@@ -51,7 +51,12 @@ public sealed class LinuxSafeFileInputTests
         var fifoPath = directory.Path("provider.fifo");
         Assert.Equal(0, MakeFifo(fifoPath, 0x180)); // 0600
 
-        var read = Task.Run(() => FileSystemAdapter.ReadBoundedPrivateSnapshot(fifoPath, 64));
+        // Keep ThreadPool queue latency out of the promptness measurement.
+        var read = Task.Factory.StartNew(
+            () => FileSystemAdapter.ReadBoundedPrivateSnapshot(fifoPath, 64),
+            CancellationToken.None,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
         Assert.True(read.Wait(TimeSpan.FromSeconds(2)), "Opening a FIFO input must not block waiting for a writer.");
         AssertRejectedSanitized(fifoPath, read.GetAwaiter().GetResult());
     }
