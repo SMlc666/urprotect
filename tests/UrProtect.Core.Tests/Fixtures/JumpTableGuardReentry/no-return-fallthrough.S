@@ -3,6 +3,7 @@
 .global main
 .type main, %function
 main:
+    stp x29, x30, [sp, #-16]!
     adrp x9, guard_reentry_table
     add x9, x9, :lo12:guard_reentry_table
     cmp w1, #0
@@ -19,9 +20,12 @@ main:
 .Ltarget_base:
 .Lcase0:
     mov w0, #0
-    ret
+    bl guard_returning
+    b .Lreturn
 .Lcase1:
     mov w0, #1
+.Lreturn:
+    ldp x29, x30, [sp], #16
     ret
 .size main, .-main
 
@@ -30,6 +34,12 @@ main:
 guard_noreturn:
     b guard_noreturn
 .size guard_noreturn, .-guard_noreturn
+
+.balign 4
+.type guard_returning, %function
+guard_returning:
+    ret
+.size guard_returning, .-guard_returning
 
 .section .rodata
 .balign 2
