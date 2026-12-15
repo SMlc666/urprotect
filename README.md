@@ -1257,10 +1257,13 @@ completed successfully at exact code head `b6edb07`; `managed-tests`,
 records 18 validated positives and 16 rejections among 34 selected projects;
 the other 66 are ineligible, the retained-evidence checker passed all 100
 projects, and no new positive was added. It includes the formal re-review-2
-fixes and remains the latest fully green hosted run. The later run
-#49504125985 passed `real-sample-matrix` with unchanged 18/16 totals but failed
-`managed-tests` on the known FIFO timeout described below. No selector broadening,
-support promotion, or impossibility finding is claimed. The Git RELATIVE slot remains outside
+fixes. It was superseded as the latest fully green run by
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337),
+which passed every non-skipped job at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`; `managed-tests` passed 1,503/1,503.
+Run #49504125985 remains the intervening matrix-pass / known FIFO timeout
+record described below. No selector broadening, support promotion, or
+impossibility finding is claimed. The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
 unbounded by retained evidence. Caddy and Git-LFS retain their exact
 `runtime.rt0_go` owners, and `child.general-ownership` remains open.
@@ -1278,14 +1281,16 @@ build passed with zero warnings/errors; 18 focused direct invocations passed.
 Hosted run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
 at `b6edb07` confirms these review-2 changes.
 
-The latest hosted real-samples artifact is run
-[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
-at `9648867`. `real-sample-matrix` passed; its artifact retains the **18
-validated positives / 16 rejections** total, the same 18 positive projects as
-run #49472328039, and no new positive. Its Slice 11 records remain
-candidate-stage rejections. The overall run was not fully green because
-`managed-tests` hit the known FIFO promptness timeout described below; the
-latest fully green hosted run remains #49472328039.
+The latest fully green hosted artifact is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Every non-skipped job passed, including `managed-tests` (1,503/1,503) and
+`real-sample-matrix`. The artifact retains **18 validated positives / 16
+rejections** among 34 selected projects, with 66 ineligible, and the same 18
+positive projects as run #49472328039. No new positive was added. Its Slice 11
+records remain candidate-stage rejections. The local Luna re-review-4 code
+checkpoints described below postdate this hosted head and are not verified by
+this run.
 The row-level disposition history remains attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
@@ -1332,8 +1337,9 @@ does pass publication and source revalidation.
 
 These local producer observations are not behavior validations. The latest
 hosted real-sample artifact, from run
-[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
-at `9648867`, records all three rows as `CandidateNeedsValidation` /
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`,
+records all three rows as `CandidateNeedsValidation` /
 `IndirectTargetUnresolved`: apache2 at 260,672, neovim at 554,460, and nginx
 at 153,140. Each stopped at candidate generation with `CandidateUnavailable`;
 no candidate, Protected Image, or Native Image was produced, so rehydration and
@@ -1366,8 +1372,44 @@ same bounded assertion on a dedicated long-running worker. The Release test
 project built, but filtered VSTest could not connect to testhost within 90
 seconds. A temporary direct invoker executed the exact FIFO test method 100/100
 times successfully; this is focused method evidence, not a VSTest-suite pass.
-Run #49472328039 remains the latest fully green hosted observation, and hosted
-verification of `7c1997a` remains open. No push was performed.
+Run #49515641337 at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc` supersedes that status and verifies
+`7c1997a`; all non-skipped jobs passed. The local re-review-4 code checkpoints
+postdate that run and remain pending hosted verification. No push was performed.
+
+## Luna re-review 4 — demand-gated HostContext inventory
+
+The review's eager-inventory finding was traced across both production factory
+call sites and the rehydration consumers. Rehydration now validates the source
+profile before building source proof providers, decodes and validates the
+canonical semantic snapshot before requesting HostContext proof, and constructs
+the whole-image inventory only when a selected HostContext entry has an
+indirect call requiring closed-entry evidence. The callback validator checks
+call applicability before requesting that context. Producer planning now
+resolves and validates selectors/ranges before applying the same selected-entry
+call-demand gate. Missing proof still fails closed; no candidate or support
+claim is inferred from absent evidence.
+
+Red-first regressions observed one factory call under emulated eager ordering
+for a snapshotless artifact and for a selected entry with no BLR; after the fix,
+those cases make zero calls, while a selected HostContext indirect-call case
+constructs the context once. The Release test-project build passed with zero
+warnings/errors. The full local Rehydration-category fallback directly invoked
+all 24 cases from 21 methods successfully. Standard VSTest could not connect
+to testhost within 90 seconds, so this is not reported as a VSTest-suite pass.
+Code checkpoints are `daa9fff`, `1386b1c`, and `631863f`.
+
+The latest green hosted evidence remains run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Its artifact records 18 validated positives / 16 rejections among 34 selected
+projects and 66 ineligible projects, with no new positive versus run
+#49472328039. Apache2, Neovim, and Nginx remain candidate-stage
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` failures at offsets
+260,672, 554,460, and 153,140; no candidate, Protected Image, Native Image,
+rehydration, or behavior result exists for those rows. The run predates the
+three local review-4 code checkpoints, so hosted verification of those changes
+remains open. Slice 11 remains in progress; no support promotion is claimed.
 
 ## CI Cache Policy
 

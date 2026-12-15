@@ -685,8 +685,30 @@ tests plus the relevant malformed-input path:
   VSTest could not connect to testhost within 90 seconds. A temporary direct
   invoker ran the exact test method 100/100 times successfully; this is focused
   method evidence, not a VSTest-suite pass. Run #49504125985 predates `7c1997a`;
-  the latest fully green hosted run remains #49472328039, so hosted verification
-  of the harness change remains open. No support promotion is claimed.
+  the later fully green hosted run #49515641337 at exact code/evidence head
+  `f33db58976f80788e44c28d5d788dcab5de94fcc` verifies the harness change.
+  Every non-skipped job passed, including 1,503/1,503 managed tests. Its
+  artifact retains 18 validated positives / 16 rejections among 34 selected
+  projects, 66 ineligible projects, and no new positive. It records the same
+  three Slice 11 candidate-stage rejections. No support promotion is claimed.
+- Luna re-review 4 found HostContext inventory construction ran before source
+  profile/snapshot rejection and before selected-entry demand. Rehydration now
+  validates source profile and canonical semantic snapshot before lazily
+  constructing the whole-image inventory for a selected HostContext indirect
+  call requiring closed-entry evidence. The callback validator determines
+  call applicability before requesting that context. Producer planning also
+  resolves selectors and validates selected ranges before applying the
+  selected-entry call gate. Missing or unavailable proof remains fail-closed.
+  Red-first regressions reproduce factory invocation under eager ordering for a
+  snapshotless artifact and a selected entry with no indirect call; after the
+  fix those paths make zero factory calls, while a demanded callback path makes
+  one. Release build passed with zero warnings/errors, and direct invocation
+  passed all 24 Rehydration-category cases from 21 methods. VSTest could not
+  connect to testhost within 90 seconds, so no VSTest-suite pass is claimed.
+  Local code checkpoints `daa9fff`, `1386b1c`, and `631863f` postdate run
+  #49515641337 at `f33db58976f80788e44c28d5d788dcab5de94fcc`; hosted
+  verification of those follow-up changes remains open. Slice 11 remains in
+  progress, and no support promotion is claimed.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

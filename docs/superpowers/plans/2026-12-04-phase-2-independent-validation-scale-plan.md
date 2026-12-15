@@ -2874,10 +2874,11 @@ Verified code checkpoint `501f653` contains these fixes and tests. These are
 focused local results; no full VSTest suite pass is claimed.
 
 Documentation in the root README, real-samples fixture README, backend quality
-guidelines, and this plan now records run
+guidelines, and this plan retains run
 [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-at `b6edb07` as green with 18 validated positives / 16 rejections, no new
-positive, and all non-skipped jobs passed. The run's artifact records apache2
+at `b6edb07` as the historical review-2 baseline: green with 18 validated
+positives / 16 rejections, no new positive, and all non-skipped jobs passed.
+Its artifact records apache2
 `dynsym:3347`, neovim `dynsym:2543`, and nginx `dynsym:1073` as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved`; each first failed at
 candidate generation with `CandidateUnavailable`, so no candidate, Protected
@@ -2897,11 +2898,15 @@ support claim is promoted.
 - [x] Refresh all four documents to the verified hosted baseline and preserve
   the distinction between candidate-stage hosted outcomes and local review-3
   verification.
-- [ ] Hosted verification of the review-3 code checkpoint remains open. The
-  real-sample matrix in run #49504125985 at `9648867` includes this code and
-  passes, but the run is not fully green and the three Slice 11 rows stop at
-  candidate generation, so it does not exercise the tail rehydration paths.
-  Do not push or promote runtime/support claims.
+- [x] Hosted verification of the review-3 code checkpoint is complete through
+  run [#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+  at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+  Every non-skipped job passed, including 1,503/1,503 managed tests; the
+  artifact retains 18 validated positives / 16 rejections among 34 selected
+  projects, 66 ineligible projects, and no new positive. All three Slice 11
+  rows remain candidate-stage rejections, so their tail paths were not hosted
+  exercised. This closes only the review-3 hosted-verification item; Slice 11
+  remains in progress. Do not promote runtime/support claims.
 
 ## PR #64 hosted run 49504125985 — managed FIFO promptness timeout
 
@@ -2925,9 +2930,60 @@ The Release test project built, but filtered VSTest could not connect to
 testhost within 90 seconds, so no VSTest-suite pass is claimed. A temporary
 direct invoker ran the exact FIFO test method 100/100 times successfully; this
 is focused method evidence. Run #49504125985 predates `7c1997a`; its matrix
-artifact confirms the same 18 validated positives / 16
-rejections among 34 selected projects, identical positive-project set to run
-#49472328039, and no new positive. Apache2, Neovim, and Nginx remain
+artifact confirms the same 18 validated positives / 16 rejections among 34
+selected projects and no new positive. The later green run #49515641337
+verifies `7c1997a` at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`; every non-skipped job passed,
+including 1,503/1,503 managed tests. Apache2, Neovim, and Nginx remain
 candidate-stage `CandidateNeedsValidation` / `IndirectTargetUnresolved`
-rejections. Run #49472328039 remains the latest fully green hosted run. Keep
-managed-test verification open; do not push.
+rejections. Do not push.
+
+## PR #64 Luna re-review 4 — demand-gated HostContext inventory
+
+The complete review was read. The sibling production paths were enumerated:
+rehydration builds HostContext proof context before semantic snapshot/profile
+rejection and passes that context to closed-entry, callback, RELATIVE, GLOB_DAT,
+in-image, static-call, external-provider, and materialization checks; producer
+planning also built the same full-image context before selector resolution.
+Rehydration now runs source profile validation first, decodes and validates the
+canonical semantic snapshot before any lazy context request, and constructs the
+whole-image inventory only when a selected HostContext entry has an indirect
+call needing closed-entry evidence. Callback validation checks call
+applicability before asking for the context. Producer planning resolves
+selectors and validates ranges before its selected-entry call-demand gate.
+Unavailable proof remains fail-closed.
+
+Red-first regression evidence reproduced a factory call for a snapshotless
+artifact and a no-indirect-call selected entry under the reviewed eager
+ordering; both now make zero calls. A selected HostContext indirect-call path
+constructs its context once. Release build passed with zero warnings/errors.
+The local Rehydration-category fallback directly invoked all 24 cases from 21
+methods successfully. Standard VSTest could not connect to testhost within 90
+seconds, so no VSTest-suite pass is claimed. Code checkpoints are `daa9fff`,
+`1386b1c`, and `631863f`.
+
+Latest green hosted evidence is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`.
+Every non-skipped job passed, including 1,503/1,503 managed tests. Its
+real-sample artifact records 18 validated positives / 16 rejections among 34
+selected projects, 66 ineligible projects, and no new positive versus run
+#49472328039. Apache2, Neovim, and Nginx remain candidate-stage
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
+554,460, and 153,140, with no candidate or later stage. This run predates the
+review-4 code checkpoints, so hosted verification of those follow-up changes
+remains open. Slice 11 remains in progress; no support promotion or claim
+change is made.
+
+- [x] Enumerate both proof-context factory paths and every rehydration consumer;
+  add red-first demand and rejection-order regressions.
+- [x] Gate rehydration and producer inventory construction on source/profile,
+  semantic snapshot, selector/range, and selected-entry call demand; preserve
+  fail-closed results when proof is absent.
+- [x] Build Release and directly execute all 24 Rehydration-category cases
+  from 21 methods; record VSTest's testhost connection failure separately.
+- [x] Refresh the four documentation sources to the latest green hosted
+  run/head while preserving the open Slice 11 status and no-promotion rule.
+- [ ] Hosted verification of code checkpoints `daa9fff`, `1386b1c`, and
+  `631863f` remains open. Run #49515641337 verifies only
+  `f33db58976f80788e44c28d5d788dcab5de94fcc`; do not attribute it to later code.

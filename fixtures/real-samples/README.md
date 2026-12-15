@@ -1217,17 +1217,16 @@ starting without reporting discovery or results and is not counted as a suite
 pass.
 
 Hosted run
-[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
-passed `real-sample-matrix` at exact code head `9648867`. Its artifact confirms
-18 validated positives / 16 rejections among 34 selected projects; the other
-66 are ineligible, the retained-evidence checker passed all 100 projects, and
-the same 18 projects remain positive as in run #49472328039. No new positive
-was added.
-The overall run was not fully green: `managed-tests` failed only on the known
-two-second FIFO promptness timeout, and `ci-quality-gate` failed because of
-that result. Run #49472328039 remains the latest fully green observation. The
-newer matrix records the three Slice 11 candidate-stage rejections and
-includes the local formal re-review-3 changes, but no row reached rehydration.
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+passed every non-skipped job at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc`, including `managed-tests`
+(1,503/1,503) and `real-sample-matrix`. Its artifact confirms 18 validated
+positives / 16 rejections among 34 selected projects; the other 66 are
+ineligible, the retained-evidence checker passed all 100 projects, and the
+same 18 projects remain positive as in run #49472328039. No new positive was
+added. Apache2, Neovim, and Nginx remain candidate-stage rejections; no row
+reached rehydration. This run is the latest green hosted observation for code
+through `f33db589`; the local review-4 commits below postdate it.
 No selector broadening, support promotion, or impossibility finding is claimed.
 The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
@@ -1237,8 +1236,9 @@ unbounded by retained evidence. Caddy and Git-LFS retain their exact
 
 The latest hosted artifact retains **18 validated positives / 16 rejections**
 and records no new positive at run
-[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
-(`9648867`). The row-level disposition history remains attributed to
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+(`f33db58976f80788e44c28d5d788dcab5de94fcc`). The row-level disposition
+history remains attributed to
 director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
@@ -1279,8 +1279,10 @@ manifest was emitted. Row-level rehydration was not run because no Protected
 Image artifact exists. The retained no-return fixture does pass publication
 and source revalidation. These local results do not change the hosted
 **18 validated positives / 16 rejections** total, whose row-count evidence
-is run [#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
-at `9648867`. Its artifact records apache2, neovim, and nginx as
+is run
+[#49515641337](https://github.com/SMlc666/urprotect/actions/runs/49515641337)
+at exact code/evidence head `f33db58976f80788e44c28d5d788dcab5de94fcc`. Its
+artifact records apache2, neovim, and nginx as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
 554,460, and 153,140 respectively. Each stopped at candidate generation with
 `CandidateUnavailable`; no candidate, Protected Image, or Native Image exists,
@@ -1308,5 +1310,20 @@ worker so ThreadPool queue latency is outside the timed interval. The Release
 test project built, but filtered VSTest could not connect to testhost within
 90 seconds. A temporary direct invoker ran the exact test method 100/100 times
 successfully; this is focused method evidence, not a VSTest-suite pass. Run
-#49472328039 remains the latest fully green hosted observation, and `7c1997a`
-awaits fresh hosted verification.
+#49515641337 at exact code/evidence head
+`f33db58976f80788e44c28d5d788dcab5de94fcc` supersedes that status and verifies
+`7c1997a`; all non-skipped jobs passed. The review-4 local code commits
+postdate this run and await hosted verification.
+
+Luna re-review 4 found eager HostContext inventory construction before source
+profile/snapshot rejection and before selected-entry demand. The rehydrator
+now checks profile and canonical snapshot validity before lazily constructing
+the inventory for an exact selected HostContext indirect call. Producer
+planning resolves and validates selection/ranges before the same demand gate.
+Unavailable proof remains fail-closed. Release build passed with zero
+warnings/errors, and direct invocation passed all 24 Rehydration-category
+cases from 21 methods. VSTest still could not connect to testhost within 90
+seconds; no VSTest-suite pass is claimed. Local code checkpoints `daa9fff`,
+`1386b1c`, and `631863f` postdate hosted run #49515641337. Slice 11 remains
+in progress; its three candidate-stage rows remain unchanged, with no new
+positive and no support promotion.
