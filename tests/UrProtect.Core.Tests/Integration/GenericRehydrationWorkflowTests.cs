@@ -377,6 +377,30 @@ public sealed class GenericRehydrationTests
         Assert.DoesNotContain(decodedSnapshot.Snapshot!.Extensions.OfType<SemanticIndirectTargetExtension>(), extension =>
             extension.Target.RuntimeBinding?.StartsWith("aarch64:host-context:", StringComparison.Ordinal) == true);
 
+        var rehydrationContextFactoryCalls = 0;
+        var rehydrated = GenericRehydrationEngine.Rehydrate(
+            source,
+            producer.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceHash,
+                producer.Role.RequestSha256,
+                UnitId,
+                ProtectedImageProfile.HostContextEntry,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+            {
+                HostContextProofContextProviderFactory = (_, _, _) =>
+                {
+                    rehydrationContextFactoryCalls++;
+                    return null;
+                },
+            });
+        Assert.True(rehydrated.IsSuccess, string.Join(Environment.NewLine, rehydrated.Diagnostics));
+        Assert.Equal(0, rehydrationContextFactoryCalls);
+
         var validatorDiagnostics = new DiagnosticBag();
         Assert.True(HostContextCallbackOwnerValidator.ValidateSourceElf(
             file,
@@ -1103,6 +1127,40 @@ public sealed class GenericRehydrationTests
             && fixup.Target.SourceAddress is { } target
             && (target.Value < entry.Value || target.Value >= entry.Value + entry.Size));
 
+        var snapshotlessArtifact = ProtectedImageCodec.Encode(decoded.Image with
+        {
+            Operations = decoded.Image.Operations
+                .Where(operation => operation is not ProtectedImageSemanticPlanSnapshot)
+                .ToArray(),
+        });
+        Assert.True(snapshotlessArtifact.IsSuccess, string.Join(Environment.NewLine, snapshotlessArtifact.Diagnostics));
+        var rejectedContextFactoryCalls = 0;
+        var rejected = GenericRehydrationEngine.Rehydrate(
+            source,
+            snapshotlessArtifact.ArtifactBytes!,
+            new RehydrationOptions(
+                sourceSha256,
+                requestSha256,
+                unitId,
+                profile,
+                ProducerId,
+                ProducerBuild,
+                ConsumerId,
+                ConsumerBuild,
+                ExpectedEntrySymbol: HostContextContract.EntrySymbol)
+            {
+                HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+                {
+                    rejectedContextFactoryCalls++;
+                    return null;
+                },
+            });
+        Assert.False(rejected.IsSuccess);
+        Assert.Null(rejected.NativeImage);
+        Assert.Equal(0, rejectedContextFactoryCalls);
+        Assert.Contains(rejected.Diagnostics, diagnostic => diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
+
+        var contextFactoryCalls = 0;
         var options = new RehydrationOptions(
             sourceSha256,
             requestSha256,
@@ -1117,10 +1175,16 @@ public sealed class GenericRehydrationTests
                 : null)
         {
             IndirectCallOwnerEvidenceProviderFactory = providerFactory,
+            HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+            {
+                contextFactoryCalls++;
+                return HostContextProofContextFactory.TryCreate(file, expectedProfile, entrySymbol);
+            },
         };
         var result = GenericRehydrationEngine.Rehydrate(source, emitted.ArtifactBytes!, options);
 
         Assert.True(result.IsSuccess, string.Join(Environment.NewLine, result.Diagnostics));
+        Assert.Equal(1, contextFactoryCalls);
         Assert.NotNull(result.NativeImage);
         Assert.Equal(RehydrationRecord.PassedStatus, result.Record.Status);
         Assert.True(ElfParser.Parse(result.NativeImage!.Bytes).IsSuccess);
@@ -1129,12 +1193,16 @@ public sealed class GenericRehydrationTests
     [Theory]
     [InlineData("source-digest")]
     [InlineData("artifact-decode")]
+    [InlineData("source-profile")]
     [Trait("Category", "Rehydration")]
     public void RejectedHostContextRehydrationDoesNotConstructSourceProofProviders(string rejection)
     {
-        var source = File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, HostContextDynamicImportFixturePath));
+        var source = rejection == "source-profile"
+            ? ElfFixture.TlsStaticRelocationPie()
+            : File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory, HostContextDynamicImportFixturePath));
         var sourceSha256 = Sha256(source);
         var providerFactoryCalls = 0;
+        var hostContextFactoryCalls = 0;
         var unitId = "rejected-host-context-proof-work";
         var selectors = new[] { "rejected-entry-a", "rejected-entry-b" };
         var passes = new[] { ProtectionPass.ControlFlowFlattening };
@@ -1176,19 +1244,27 @@ public sealed class GenericRehydrationTests
                 providerFactoryCalls++;
                 return new IndirectCallFunctionOwnerEvidenceProvider(new UnwindFdeOwnerEvidenceProvider(file));
             },
+            HostContextProofContextProviderFactory = (_, _, _) =>
+            {
+                hostContextFactoryCalls++;
+                return null;
+            },
         };
 
-        var artifactBytes = rejection == "source-digest"
-            ? encodedArtifact.ArtifactBytes!
-            : new byte[128];
+        var artifactBytes = rejection == "artifact-decode"
+            ? new byte[128]
+            : encodedArtifact.ArtifactBytes!;
         var result = GenericRehydrationEngine.Rehydrate(source, artifactBytes, options);
 
         Assert.False(result.IsSuccess);
         Assert.Null(result.NativeImage);
         Assert.Equal(0, providerFactoryCalls);
+        Assert.Equal(0, hostContextFactoryCalls);
         Assert.Contains(result.Diagnostics, diagnostic => rejection == "source-digest"
             ? diagnostic.Code == DiagnosticCode.ProtectedImageSourceMismatch
-            : diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
+            : rejection == "source-profile"
+                ? diagnostic.Code == DiagnosticCode.UnsupportedPackInput
+                : diagnostic.Code == DiagnosticCode.ProtectedImageMalformed);
     }
 
     [Fact]

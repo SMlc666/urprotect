@@ -43,6 +43,8 @@ public sealed record RehydrationOptions(
     public ExternalJumpTableProviderInput? ExternalJumpTableProviderInput { get; init; }
 
     internal Func<ElfFile, IAarch64IndirectCallFunctionOwnerEvidenceProvider>? IndirectCallOwnerEvidenceProviderFactory { get; init; }
+
+    internal Func<ElfFile, ProtectedImageProfile, string, Aarch64HostContextProofContext?>? HostContextProofContextProviderFactory { get; init; }
 }
 
 public sealed record NativeImageDescriptor(
@@ -255,59 +257,69 @@ public static class GenericRehydrationEngine
         IAarch64NonReturningCallEvidenceProvider? nonReturningCallEvidenceProvider = null;
         IAarch64IndirectCallFunctionOwnerEvidenceProvider? indirectCallFunctionOwnerEvidenceProvider = null;
         Aarch64HostContextProofContext? hostContextProofContext = null;
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy = null;
+        var sourceProfileValid = false;
         if (document is not null && sourceFile is not null && profilePolicy is not null && !diagnostics.HasErrors)
         {
-            sourceUnwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(sourceFile);
-            nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
-                sourceFile,
-                new AsmStoneAdapter(),
-                sourceUnwindFdeOwnerEvidenceProvider);
-            indirectCallFunctionOwnerEvidenceProvider = options.IndirectCallOwnerEvidenceProviderFactory?.Invoke(sourceFile)
-                ?? new IndirectCallFunctionOwnerEvidenceProvider(sourceUnwindFdeOwnerEvidenceProvider);
-            hostContextProofContext = options.ExpectedProfile == ProtectedImageProfile.HostContextEntry
-                ? HostContextProofContextFactory.TryCreate(
+            sourceProfileValid = profilePolicy.ValidateSource(sourceFile, options, diagnostics);
+            if (sourceProfileValid && options.ExpectedProfile == ProtectedImageProfile.HostContextEntry)
+            {
+                var factory = options.HostContextProofContextProviderFactory
+                    ?? HostContextProofContextFactory.TryCreate;
+                hostContextProofContextLazy = new Lazy<Aarch64HostContextProofContext?>(() => factory(
                     sourceFile,
                     options.ExpectedProfile,
-                    options.ExpectedEntrySymbol ?? HostContextContract.EntrySymbol)
-                : null;
+                    options.ExpectedEntrySymbol ?? HostContextContract.EntrySymbol));
+            }
 
-            semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
-                sourceFile,
-                document,
-                diagnostics,
-                sourceUnwindFdeOwnerEvidenceProvider,
-                nonReturningCallEvidenceProvider,
-                indirectCallFunctionOwnerEvidenceProvider,
-                hostContextProofContext,
-                options.ExpectedProfile,
-                options.ExpectedEntrySymbol);
-            if (semanticSnapshot is not null && !diagnostics.HasErrors
-                && ValidateTerminalCalls(
-                    sourceFile,
-                    document,
-                    semanticSnapshot,
-                    terminalCalls,
-                    diagnostics,
-                    nonReturningCallEvidenceProvider!))
+            if (sourceProfileValid)
             {
-                SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
+                sourceUnwindFdeOwnerEvidenceProvider = new UnwindFdeOwnerEvidenceProvider(sourceFile);
+                nonReturningCallEvidenceProvider = new NonReturningCallEvidenceProvider(
+                    sourceFile,
+                    new AsmStoneAdapter(),
+                    sourceUnwindFdeOwnerEvidenceProvider);
+                indirectCallFunctionOwnerEvidenceProvider = options.IndirectCallOwnerEvidenceProviderFactory?.Invoke(sourceFile)
+                    ?? new IndirectCallFunctionOwnerEvidenceProvider(sourceUnwindFdeOwnerEvidenceProvider);
+
+                semanticSnapshot = ValidateSemanticPlanSnapshotPresence(
                     sourceFile,
                     document,
-                    semanticSnapshot,
-                    options.ExternalJumpTableProviderInput,
                     diagnostics,
-                    out externalConsumerAnalysis,
-                    hostContextProofContext,
                     sourceUnwindFdeOwnerEvidenceProvider,
+                    nonReturningCallEvidenceProvider,
                     indirectCallFunctionOwnerEvidenceProvider,
-                    nonReturningCallEvidenceProvider);
+                    hostContextProofContextLazy,
+                    options.ExpectedProfile,
+                    options.ExpectedEntrySymbol);
+                hostContextProofContext = GetCachedHostContextProofContext(hostContextProofContextLazy);
+                if (semanticSnapshot is not null && !diagnostics.HasErrors
+                    && ValidateTerminalCalls(
+                        sourceFile,
+                        document,
+                        semanticSnapshot,
+                        terminalCalls,
+                        diagnostics,
+                        nonReturningCallEvidenceProvider!))
+                {
+                    SemanticExternalJumpTablePublicationValidator.ValidateSourceAndProvider(
+                        sourceFile,
+                        document,
+                        semanticSnapshot,
+                        options.ExternalJumpTableProviderInput,
+                        diagnostics,
+                        out externalConsumerAnalysis,
+                        hostContextProofContext,
+                        sourceUnwindFdeOwnerEvidenceProvider,
+                        indirectCallFunctionOwnerEvidenceProvider,
+                        nonReturningCallEvidenceProvider);
+                }
             }
         }
 
         if (document is not null && sourceFile is not null && profilePolicy is not null && !diagnostics.HasErrors)
         {
-            var sourceValid = profilePolicy.ValidateSource(sourceFile, options, diagnostics);
-            var layoutResult = sourceValid
+            var layoutResult = sourceProfileValid
                 ? Materialize(
                     sourceBytes,
                     sourceFile,
@@ -433,7 +445,7 @@ public static class GenericRehydrationEngine
         IAarch64UnwindFdeOwnerEvidenceProvider unwindFdeOwnerEvidenceProvider,
         IAarch64NonReturningCallEvidenceProvider nonReturningCallEvidenceProvider,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
-        Aarch64HostContextProofContext? hostContextProofContext,
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy,
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol)
     {
@@ -492,7 +504,7 @@ public static class GenericRehydrationEngine
                 expectedProfile,
                 expectedEntrySymbol,
                 indirectCallFunctionOwnerEvidenceProvider,
-                hostContextProofContext,
+                hostContextProofContextLazy,
                 diagnostics)
             || !HostContextCallbackOwnerValidator.ValidateSourceElf(
                 source,
@@ -502,7 +514,8 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider,
-                hostContextProofContext)
+                GetCachedHostContextProofContext(hostContextProofContextLazy),
+                hostContextProofContextLazy is null ? null : () => hostContextProofContextLazy.Value)
             || !SemanticRelativeRelocationOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -510,7 +523,7 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider,
-                hostContextProofContext)
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticGlobDatObjectImportOwnerContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -518,7 +531,7 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider,
-                hostContextProofContext)
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticDynamicImportCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -529,7 +542,7 @@ public static class GenericRehydrationEngine
                 diagnostics,
                 indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider,
-                hostContextProofContext)
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticStaticFunctionPointerCallContract.ValidateSourceElf(
                 source,
                 decoded.Snapshot,
@@ -537,7 +550,7 @@ public static class GenericRehydrationEngine
                 unwindFdeOwnerEvidenceProvider,
                 indirectCallFunctionOwnerEvidenceProvider,
                 nonReturningCallEvidenceProvider,
-                hostContextProofContext)
+                GetCachedHostContextProofContext(hostContextProofContextLazy))
             || !SemanticStaticFunctionPointerPublicationValidator.ValidateLogicalOutputMap(
                 document,
                 decoded.Snapshot,
@@ -570,7 +583,7 @@ public static class GenericRehydrationEngine
                     unwindFdeOwnerEvidenceProvider,
                     indirectCallFunctionOwnerEvidenceProvider,
                     nonReturningCallEvidenceProvider,
-                    hostContextProofContext)
+                    GetCachedHostContextProofContext(hostContextProofContextLazy))
                 ? decoded.Snapshot : null;
         }
 
@@ -788,8 +801,14 @@ public static class GenericRehydrationEngine
             unwindFdeOwnerEvidenceProvider,
             indirectCallFunctionOwnerEvidenceProvider,
             nonReturningCallEvidenceProvider,
-            hostContextProofContext)
+            GetCachedHostContextProofContext(hostContextProofContextLazy))
             ? decoded.Snapshot : null;
+    }
+
+    private static Aarch64HostContextProofContext? GetCachedHostContextProofContext(
+        Lazy<Aarch64HostContextProofContext?>? proofContext)
+    {
+        return proofContext is { IsValueCreated: true } ? proofContext.Value : null;
     }
 
     private static bool ValidateJumpTableOwnerReferences(
@@ -1805,7 +1824,7 @@ public static class GenericRehydrationEngine
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
-        Aarch64HostContextProofContext? hostContextProofContext,
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy,
         DiagnosticBag diagnostics)
     {
         var selectedRanges = new List<SemanticSourceRange>();
@@ -1875,7 +1894,7 @@ public static class GenericRehydrationEngine
             expectedProfile,
             expectedEntrySymbol,
             indirectCallFunctionOwnerEvidenceProvider,
-            hostContextProofContext);
+            hostContextProofContextLazy);
     }
 
     private static bool ValidateClosedEntryForSelectedIndirectCalls(
@@ -1887,7 +1906,7 @@ public static class GenericRehydrationEngine
         ProtectedImageProfile expectedProfile,
         string? expectedEntrySymbol,
         IAarch64IndirectCallFunctionOwnerEvidenceProvider indirectCallFunctionOwnerEvidenceProvider,
-        Aarch64HostContextProofContext? hostContextProofContext)
+        Lazy<Aarch64HostContextProofContext?>? hostContextProofContextLazy)
     {
         var functionEntries = snapshot.AddressMap.Functions
             .DistinctBy(entry => (entry.SourceRange.VirtualAddress.Value, entry.SourceRange.Size))
@@ -1959,6 +1978,9 @@ public static class GenericRehydrationEngine
             var isExactHostContextEntry = expectedProfile == ProtectedImageProfile.HostContextEntry
                 && sourceSymbols.Any(symbol => symbol.IsDynamic
                     && string.Equals(symbol.Name, hostContextEntrySymbol, StringComparison.Ordinal));
+            var hostContextProofContext = isExactHostContextEntry
+                ? hostContextProofContextLazy?.Value
+                : null;
             var hostContextEntryEvidence = isExactHostContextEntry
                 && hostContextProofContext is { } context
                 && context.MatchesSource(source)
