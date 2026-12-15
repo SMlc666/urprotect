@@ -2505,9 +2505,9 @@ hosted 18 validated positives / 16 rejections or claim row-level validation.
 
 | Row | Guard and selected BR | Exact out-of-range edge | Proof needed |
 |---|---|---|---|
-| apache2 | `CMP` `0x3fa28`; `B.HI` `0x3fa2c`; selected `BR` `0x3fa40` | The taken `B.HI` edge reaches the loop head at `0x3fa08`. That path calls `apr_getopt@plt` at `0x3fa18`, reloads the option byte at `0x3fa20`, and executes the same `CMP/B.HI` pair before the indexed `LDRH` at `0x3fa34`. | Follow an external direct call only through its in-function return continuation; then require the exact compare and guard to execute again before the load. The checked index is reloaded after the call. |
-| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Separately, `CBNZ` at `0x89fe8` branches directly to `0x875b8`, the start of the B.LS fallthrough interval, and must prove the same terminal call before table-base setup or `LDRH` at `0x875d0`. | Re-derive exact source-bound no-return call evidence; only that proved call may terminate the edge. An unproved or returning call before `LDRH` remains a rejection. |
-| nginx | `CMP` `0x255fc`; `B.LS` `0x25600`; selected `BR` `0x25634` | The in-range taken edge reaches the indexed `LDRH` at `0x25628`. The out-of-range fallthrough calls `ngx_log_stderr` at `0x25610`, then branches at `0x25624` to `0x25578`, the function's stack-check/return path. | Continue through the returning external call to the exact following instruction; prove the subsequent direct branch and all its successors exit without reaching the indexed load or re-entering the guard without a fresh compare. |
+| apache2 | `CMP` `0x3fa28`; `B.HI` `0x3fa2c`; selected `BR` `0x3fa40` | The taken `B.HI` edge reaches loop head `0x3fa08`, calls `apr_getopt@plt` at `0x3fa18`, and returns to `CBNZ W0` at `0x3fa1c`. Its taken edge to `0x3fc84` bypasses the option reload and repeated `CMP/B.HI`; that route can reach unresolved `BLR X2` at `0x3ffa0`. Only the zero-return edge reloads at `0x3fa20` and rechecks at `0x3fa28/0x3fa2c` before `LDRH` `0x3fa34`. | The resolver follows the external call continuation and explores both `CBNZ` routes. It cannot prove the indirect-call route safe because the source-bound closed-entry inventory is unavailable (`function-owner-data-pointer-or-loader-mutation`); preserve `IndirectTargetUnresolved`. |
+| neovim | `CMP` `0x875b0`; `B.LS` `0x875b4`; selected `BR` `0x875dc` | The in-range taken edge reaches table-base setup at `0x875c8`. The out-of-range fallthrough calls `0x1eeb00` at `0x875c4`; that uniquely owned bounded helper reaches `os_exit` and has no normal return. Separately, `CBNZ` at `0x89fe8` branches directly to `0x875b8`, the start of the B.LS fallthrough interval, and reaches that same terminal call. The indexed `LDRH` is at `0x875d0`. | The exact source-bound no-return proof discharges both guard paths. The later dispatch-return route still fails closed at `RET X30` `0x88974`; the bounded jump-table proof does not establish the stack restore after `ADD SP,SP,#0x410`. |
+| nginx | `CMP` `0x255fc`; `B.LS` `0x25600`; selected `BR` `0x25634` | The in-range taken edge reaches the indexed `LDRH` at `0x25628`. The out-of-range fallthrough calls returning `ngx_log_stderr` at `0x25610`, then branches at `0x25624` to `0x25578`, the function's stack-check/return path. | Continue through the returning external call and direct branch. The route reaches `RET X30` `0x255a8` after stack adjustment and `LDP X29,X30`; the current bounded proof cannot establish restored entry-X30 provenance and preserves `IndirectTargetUnresolved`. |
 
 ### Enumerated sibling proof surface
 
@@ -2552,6 +2552,32 @@ no-return claims, stale NZCV, changed index, and paths to the indexed load
 without a fresh guard remain rejected. Source rehydration must independently
 rederive the same guard and no-return facts.
 
+### Post-extension local replay
+
+Release `protect` and `protect-image` replay used the exact selected dynamic
+symbol indices and source bytes whose SHA-256 values match the policy:
+apache2 `e3e2ccf3248791b8541a0913b16d2ca7ea49bff634d319133225868182a44887`,
+neovim `4f350bd91187b9ba4392cb48c8bc8f9d33bdba96e357540c2eb9e2032ff90ba4`,
+and nginx `0d4a817a083056083c1edd2e349312820a78f7ea5aa0d14b2e1d5509f34d67fb`.
+All three remain local
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` rows:
+
+| Row | Local diagnostic offset | Terminal proof blocker |
+|---|---:|---|
+| apache2 `dynsym:3347` | 260,672 | The B.HI proof rejects the alternate `apr_getopt` return route through `CBNZ W0` and unresolved `BLR X2` `0x3ffa0`; closed-entry inventory is unavailable. |
+| neovim `dynsym:2543` | 554,460 | Dispatch route reaches `RET X30` `0x88974` without proven entry-X30 restoration. |
+| nginx `dynsym:1073` | 153,140 | Dispatch route reaches `RET X30` `0x255a8` without proven entry-X30 restoration. |
+
+Each `protect-image` stage failed at `protected-image-producer` with
+`publicationComplete=false`; no Protected Image, role, or evidence manifest
+was emitted. Rehydration was not run because there is no Protected Image
+artifact to consume. The retained no-return fixture workflow independently
+passes Protected Image publication and source revalidation. These local
+results do not replace the hosted row outcomes or alter the hosted total of 18
+validated positives / 16 rejections; apache2's hosted projection remains
+`Unknown` / `ProducerOutcomeUnavailable`. No new positive or support claim is
+made.
+
 - [x] Reacquire the three locked Debian packages, verify their locked archive
   digests, disassemble the exact selected `main` BR and predecessor guard, and
   enumerate the resolver/test sibling surface above.
@@ -2588,15 +2614,20 @@ rederive the same guard and no-return facts.
   returning-call positives, fail-closed call/continuation negatives, and the
   no-return fixture publication/revalidation workflow. VSTest remains blocked
   before discovery because its testhost connection does not complete. The
-  verified implementation checkpoint is committed separately from docs.
-- [ ] Replay the three exact locked rows locally through the Release CLI and
-  publication/rehydration checks. Record each terminal classification and
-  diagnostic. These local checks do not count as hosted behavior validation.
-- [ ] Update root README, `fixtures/real-samples/README.md`, backend quality
+  verified implementation checkpoint is commit `9c6eeb9`, separate from docs.
+- [x] Replay the three exact locked rows locally through the Release CLI and
+  Protected Image producer boundary. Record each terminal classification and
+  diagnostic above. All three fail before publication, so a row-level
+  rehydration invocation is inapplicable; the accepted fixture separately
+  passes source revalidation. These local checks do not count as hosted
+  behavior validation.
+- [x] Update root README, `fixtures/real-samples/README.md`, backend quality
   guidelines, and this plan with exact local/hosted provenance and unchanged
-  hosted totals until complete row-level validation is retained. Run focused
-  documentation/fixture checks and `git diff --check`; commit the verified
-  documentation checkpoint.
+  hosted totals until complete row-level validation is retained. The new local
+  outcomes remain separate from run #48914386014's hosted 18/16 totals. The
+  retained fixture digest matches its README/plan record, focused source-
+  revalidation coverage passes, and `git diff --check` is clean. Commit the
+  verified documentation checkpoint.
 - [ ] Run the relevant broader managed and real-sample evidence checks when
   available. Record unavailable commands as blocked, not passing. Do not push
   or promote runtime/support claims from resolver-only results.

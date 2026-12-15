@@ -1270,6 +1270,38 @@ rejections** record remains at
 (`a424d30`). Nightly, release, and support promotion remain open; no support
 classification is promoted by these PR-tier records.
 
+### Elimination Slice 11: jump-table guard re-entry
+
+The bounded signed-16x4 resolver now follows returning external direct calls
+through their exact in-function continuation, keeps local call targets in the
+proof, and uses an exact source-bound no-return result only to remove that
+call's return edge. The same evidence provider is used during source
+rehydration. Direct branch entry into a guarded interval is accepted only when
+the bounded route reaches a fresh compare or terminates before the indexed load.
+Unknown indirect calls and unproven X30 restoration remain fail-closed.
+
+Release `protect` and `protect-image` replay used the three policy-locked
+members and exact selectors. Apache2 `dynsym:3347` remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offset 260,672: its
+B.HI edge reaches loop head `0x3fa08`, and the returning `apr_getopt` route can
+take `CBNZ W0` at `0x3fa1c` to `0x3fc84` and reach unresolved `BLR X2` at
+`0x3ffa0` before the repeated compare. Neovim `dynsym:2543` remains
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460 because a
+dispatch route reaches `RET X30` at `0x88974` without proven entry-X30
+restoration. Nginx `dynsym:1073` remains `CandidateNeedsValidation` /
+`IndirectTargetUnresolved` at 153,140 because its B.LS return route reaches
+`RET X30` at `0x255a8` without proven entry-X30 restoration. Each Protected
+Image producer failed with `publicationComplete=false`; no Protected Image was
+emitted, so row-level rehydration was not run. The retained no-return fixture
+does pass publication and source revalidation.
+
+These are local producer observations, not behavior validations. The hosted
+row-count record remains **18 validated positives / 16 rejections**, attributed
+to run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`. Apache2's hosted projection remains `Unknown` /
+`ProducerOutcomeUnavailable`; no hosted Slice 11 row result or new support
+claim is recorded.
+
 ## CI Cache Policy
 
 CI caches NuGet packages from the pinned project lock files, while

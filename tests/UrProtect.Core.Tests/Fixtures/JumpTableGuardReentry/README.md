@@ -8,7 +8,9 @@ inside the guarded interval. The in-range cases return through the original
 X30 value. The managed workflow regression checks analysis and Protected Image
 publication, including source revalidation. A bounded hidden object symbol
 retains the exact table range in section-linked relocation evidence. The
-fixture is test input and does not establish runtime support.
+fixture is test input and does not establish runtime support. The retained
+linked ELF SHA-256 is
+`d6b0bcf32636b66ae5db42f4a686114ee94569cf69f2f18eccce849a756d90f9`.
 
 Rebuild the retained ELF with the AArch64 binutils:
 

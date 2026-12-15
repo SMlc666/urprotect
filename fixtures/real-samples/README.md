@@ -1231,3 +1231,28 @@ on `986bec0` and the baseline at
 [run #48424666886](https://github.com/SMlc666/urprotect/actions/runs/48424666886)
 on `a424d30`. Nightly, release, and support promotion remain open; these
 PR-tier records do not promote support classifications.
+
+### Elimination Slice 11 — local jump-table guard re-entry replay
+
+The exact policy-locked source members were replayed with the Release CLI and
+their selected `dynsym` indices. The source SHA-256 values match
+`protection-policy.json`: apache2 `e3e2ccf3248791b8541a0913b16d2ca7ea49bff634d319133225868182a44887`,
+neovim `4f350bd91187b9ba4392cb48c8bc8f9d33bdba96e357540c2eb9e2032ff90ba4`,
+and nginx `0d4a817a083056083c1edd2e349312820a78f7ea5aa0d14b2e1d5509f34d67fb`.
+
+| Project | Selector | Local `protect` / `protect-image` result |
+|---|---|---|
+| apache2 | `dynsym:3347` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 260,672. The B.HI route through `apr_getopt` can take `CBNZ W0` at `0x3fa1c` to `0x3fc84` and reach unresolved `BLR X2` at `0x3ffa0` before the repeated compare; the closed-entry inventory is unavailable. |
+| neovim | `dynsym:2543` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 554,460. The guard re-entry path is proven through the exact no-return helper; a later dispatch route reaches `RET X30` at `0x88974` without proven entry-X30 restoration. |
+| nginx | `dynsym:1073` | `CandidateNeedsValidation` / `IndirectTargetUnresolved` at 153,140. The B.LS return path passes through the returning log call and exit branch, then reaches `RET X30` at `0x255a8` without proven entry-X30 restoration. |
+
+All three Protected Image producer stages failed with
+`publicationComplete=false`; no Protected Image, role, or raw evidence
+manifest was emitted. Row-level rehydration was not run because no Protected
+Image artifact exists. The retained no-return fixture does pass publication
+and source revalidation. These local results do not change the hosted
+**18 validated positives / 16 rejections** total, whose row-count evidence
+remains run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
+at `6dc68f7`. Apache2's hosted projection remains `Unknown` /
+`ProducerOutcomeUnavailable`; no new hosted row result or support promotion is
+claimed.

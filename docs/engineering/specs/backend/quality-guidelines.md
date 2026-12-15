@@ -228,6 +228,19 @@ tests plus the relevant malformed-input path:
   that forge owner, relocation, GOT, instruction-link, diagnostic, or stage
   facts. This negative establishes fail-closed behavior only and does not claim
   external-table support or widen indirect-call admission.
+- Bounded jump-table guard re-entry proofs may follow a returning external
+  direct call only through its decoded in-function continuation. A local call
+  keeps its bounded callee route; an exact source-bound no-return proof may
+  remove only the call-return continuation. A direct branch entry into the
+  guarded interval is safe only when every modeled route reaches the exact
+  compare and guard again or terminates before the indexed load. Calls
+  invalidate checked index, NZCV, table-base, and X30 provenance as required
+  by their contracts. Unknown indirect calls, missing continuations, stale
+  guard state, and unproven X30 restoration remain fail-closed. Source
+  rehydration must independently rederive the same jump-table and no-return
+  facts. A local resolver result does not count as a validated positive or
+  promote runtime support; a new positive or support claim requires complete
+  retained publication, rehydration, and behavior evidence.
 - Generic BLR target provenance requires source-digest-bound closed-entry
   evidence covering incoming direct-control-flow, call/return, lifecycle, and
   exception/unwind landing-pad routes; symbol extents, FDE ownership, and
