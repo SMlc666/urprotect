@@ -216,6 +216,14 @@ reviews `dynsym:6681` → `main` (`0x249a278`, size 8) against ELF SHA-256
 Release CLI static validation passes. The function-protection CLI stops at
 exit 4 with `InvalidInput` / `UnwindMetadataMalformed` at offset 20,016,920; no
 candidate was published and no transformed-function acceptance is claimed.
+On 2026-12-15, the original pool URLs for this Node.js archive, Alpine
+`apk-tools 2.14.13-r0`, and Alpine OpenSSH `10.0_p1-r11` returned 404. The
+manifest and Node.js lock now use TUNA and Huawei Cloud mirror URLs for those
+same archives. Each mirror copy was downloaded, checked against the existing
+archive size and full SHA-256, and safely extracted; the declared member hashes
+also matched. This is an archive-availability repair only: package identities,
+source-index provenance, expected results, selectors, and runtime claims are
+unchanged.
 Run #48051287790 is historical for the closure's earlier ICU 78.3 pin: it
 recorded `libicui18n.so.79 not found`, which the 79.1 archive corrected. Run
 #48059085142 then recorded the libc++ 29/30 symbol mismatch. Run

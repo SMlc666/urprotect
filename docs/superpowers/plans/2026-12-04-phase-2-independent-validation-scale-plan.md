@@ -2635,3 +2635,49 @@ made.
   requires GitHub Actions and native AArch64; this local host cannot run that
   gate. No hosted Slice 11 replay is claimed. Do not push or promote
   runtime/support claims from resolver-only results.
+
+## Hosted PR #64 failure follow-up
+
+Hosted run [#49437534702](https://github.com/SMlc666/urprotect/actions/runs/49437534702),
+at head `8c32d401ada4669dc9d09e40a450f9192694cc16`, failed only `managed-tests`
+and `real-sample-matrix` among the reviewed jobs. The managed lane had 1,494
+passes and one failed row: `OutOfRangeWalkRequiresBothCallEdges` expected
+`false` for `BL` word `0x94000005`. That call target is exactly the function
+end; the resolver follows the in-function continuation, which is `RET`. The
+expectation was stale after the external-call continuation contract. The test
+now expects `true` and names both local-target and external-continuation paths
+(checkpoint `8ca1ba0`). The C# projects compiled locally, but the focused VSTest
+host timed out connecting before discovery. The hosted assertion is
+deterministic; neither the failed test nor its log shows a FIFO symptom. A
+temporary direct invocation of the updated theory passed all four rows; this
+does not count as a VSTest-suite result.
+
+The real-sample job's first failures were acquisition 404s for `nodejs`,
+`alpine-apk-tools`, and `alpine-openssh`; missing runtime closures and aggregate
+evidence errors for these rows were downstream. The original mirrors no longer
+serve the exact locked filenames. Verified TUNA and Huawei Cloud mirrors serve
+identical bytes: Node.js 26.14.0 (10,598,752 bytes; SHA-256
+`04d8939b6fc4ff3d7c42d46c9700a214813e51e1385451eb2d52725bf269618c`), apk-tools
+2.14.13-r0 (35,821 bytes; SHA-256
+`d10c8d46cec91a67fbfec3f28bf4b3a7edcc6b9b0c479df5bdaa560719a0bf3f`), and
+OpenSSH 10.0_p1-r11 (368,797 bytes; SHA-256
+`8df7c09e340fefe4c0e46a9af5eb41be6f40fff7eb35906d8e0258b477f50063`). Bounded
+extraction reproduced each already-locked member SHA-256. Only archive URLs and
+their current digest owners changed; project identities, package hashes,
+source-index provenance, selectors, and execution expectations remain intact.
+
+- [x] Correct the stale external-call test expectation, compile the managed
+  test project, and directly invoke all four rows in the updated theory (4/4).
+  VSTest remains blocked by its local testhost connection failure.
+- [x] Replace the three dead archive URLs with verified mirror locations;
+  synchronize the candidate ledger, Node.js source lock, runtime-lock digest,
+  manifest digest, tests, and fixture README. No raw archive was added to the
+  repository. Bounded archive extraction and all three locked member hashes
+  matched. Focused validation passed 27 real-sample manifest tests and 17
+  Node.js runtime-lock tests; the real-sample registry, runtime-closure, and
+  Bionic-lock validators also passed.
+- [ ] Re-run the focused managed test and the complete real-sample matrix in
+  hosted CI. The local host cannot complete VSTest discovery or the native
+  AArch64/GitHub Actions matrix. No FIFO failure was observed in the two failed
+  job logs, no runtime result is inferred from source reacquisition, and no
+  changes were pushed.
