@@ -20,6 +20,46 @@ public static class HostContextProofContextFactory
         string entrySymbol) =>
         TryCreateCore(file, profile, entrySymbol);
 
+    internal static Aarch64HostContextProofContext? TryCreateForSelectedFunctionDemand(
+        ElfFile file,
+        ProtectedImageProfile profile,
+        string entrySymbol,
+        IReadOnlyList<ElfFunctionSymbol> selectedFunctions,
+        Func<ElfFile, ProtectedImageProfile, string, Aarch64HostContextProofContext?>? proofContextProvider = null)
+    {
+        ArgumentNullException.ThrowIfNull(file);
+        ArgumentNullException.ThrowIfNull(entrySymbol);
+        ArgumentNullException.ThrowIfNull(selectedFunctions);
+        if (profile != ProtectedImageProfile.HostContextEntry
+            || !HostContextContract.TryValidateEntryName(entrySymbol, out _))
+        {
+            return null;
+        }
+
+        var entries = file.FunctionSymbols
+            .Where(symbol => symbol.IsDynamic
+                && string.Equals(symbol.Name, entrySymbol, StringComparison.Ordinal)
+                && symbol.Size > 0
+                && symbol.TryGetEnd(out _))
+            .ToArray();
+        if (entries.Length != 1)
+        {
+            return null;
+        }
+
+        var entry = entries[0];
+        if (!selectedFunctions.Any(selected => selected.Table == entry.Table
+                && selected.TableIndex == entry.TableIndex
+                && selected.Value == entry.Value
+                && selected.Size == entry.Size)
+            || !ContainsIndirectCall(file, entry))
+        {
+            return null;
+        }
+
+        return (proofContextProvider ?? TryCreate)(file, profile, entrySymbol);
+    }
+
     private static Aarch64HostContextProofContext? TryCreateCore(
         ElfFile file,
         ProtectedImageProfile profile,
@@ -86,5 +126,41 @@ public static class HostContextProofContextFactory
                 (ulong)HostContextCapability.ThreadLifetime,
                 closedEntryEvidence,
                 closedEntryFailureDiagnostic);
+    }
+
+    private static bool ContainsIndirectCall(ElfFile file, ElfFunctionSymbol entry)
+    {
+        if (file.Bytes.Length is 0 or > HostContextClosedEntryInventory.MaximumSourceBytes
+            || entry.Size == 0
+            || entry.Size > HostContextClosedEntryInventory.MaximumExecutableBytes
+            || entry.Size % sizeof(uint) != 0
+            || !file.LoadMap.TryVirtualAddressToFileOffset(
+                new VirtualAddress(entry.Value),
+                entry.Size,
+                out var fileOffset)
+            || fileOffset.Value > (ulong)file.Bytes.Length
+            || entry.Size > (ulong)file.Bytes.Length - fileOffset.Value)
+        {
+            return false;
+        }
+
+        var containsIndirectCall = false;
+        var decoder = new AsmStoneAdapter();
+        for (ulong relative = 0; relative < entry.Size; relative += sizeof(uint))
+        {
+            var address = checked(entry.Value + relative);
+            var sourceOffset = checked(fileOffset.Value + relative);
+            var encoding = System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(
+                file.Bytes.Span.Slice(checked((int)sourceOffset), sizeof(uint)));
+            var decoded = decoder.Decode(encoding, address);
+            if (!decoded.IsSuccess || decoded.Instruction is null)
+            {
+                return false;
+            }
+
+            containsIndirectCall |= decoded.Instruction.IsIndirectCall;
+        }
+
+        return containsIndirectCall;
     }
 }

@@ -227,6 +227,7 @@ public sealed class GenericRehydrationTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producerContextFactoryCalls = 0;
         var producer = new ProtectedImageProducer(new ProtectionWorkflow(
             new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
             source,
@@ -238,8 +239,16 @@ public sealed class GenericRehydrationTests
                 ProducerBuild,
                 ConsumerId,
                 sourceHash,
-                requestHash));
+                requestHash)
+            {
+                HostContextProofContextProviderFactory = (file, profile, entrySymbol) =>
+                {
+                    producerContextFactoryCalls++;
+                    return HostContextProofContextFactory.TryCreate(file, profile, entrySymbol);
+                },
+            });
         Assert.False(producer.IsSuccess);
+        Assert.Equal(1, producerContextFactoryCalls);
         Assert.Null(producer.ArtifactBytes);
         Assert.Contains(producer.Diagnostics, diagnostic =>
             diagnostic.Code == DiagnosticCode.IndirectTargetUnresolved
@@ -352,6 +361,7 @@ public sealed class GenericRehydrationTests
             new[] { ProtectionPass.ControlFlowFlattening });
         var sourceHash = Sha256(source);
         var requestHash = ProtectedImageCodec.ComputeRequestSha256(request.Selectors, request.Passes);
+        var producerContextFactoryCalls = 0;
         var producer = new ProtectedImageProducer(new ProtectionWorkflow(
             new FunctionProtectionService(SyntheticClosedEntryEvidenceProvider.CreateFactory()))).Emit(
             source,
@@ -363,8 +373,16 @@ public sealed class GenericRehydrationTests
                 ProducerBuild,
                 ConsumerId,
                 sourceHash,
-                requestHash));
+                requestHash)
+            {
+                HostContextProofContextProviderFactory = (_, _, _) =>
+                {
+                    producerContextFactoryCalls++;
+                    return null;
+                },
+            });
         Assert.True(producer.IsSuccess, string.Join(Environment.NewLine, producer.Diagnostics));
+        Assert.Equal(0, producerContextFactoryCalls);
         var decodedImage = ProtectedImageCodec.Decode(
             producer.ArtifactBytes!,
             sourceHash,
@@ -1100,6 +1118,7 @@ public sealed class GenericRehydrationTests
             profile == ProtectedImageProfile.HostContextEntry
                 ? HostContextOnlyClosedEntryEvidenceProvider.CreateFactory()
                 : SyntheticClosedEntryEvidenceProvider.CreateFactory();
+        var producerContextFactoryCalls = 0;
         var emitted = new ProtectedImageProducer(new ProtectionWorkflow(
                 new FunctionProtectionService(providerFactory)))
             .Emit(
@@ -1112,8 +1131,16 @@ public sealed class GenericRehydrationTests
                     ProducerBuild,
                     ConsumerId,
                     sourceSha256,
-                    requestSha256));
+                    requestSha256)
+                {
+                    HostContextProofContextProviderFactory = (file, expectedProfile, entrySymbol) =>
+                    {
+                        producerContextFactoryCalls++;
+                        return HostContextProofContextFactory.TryCreate(file, expectedProfile, entrySymbol);
+                    },
+                });
         Assert.True(emitted.IsSuccess, string.Join(Environment.NewLine, emitted.Diagnostics));
+        Assert.Equal(profile == ProtectedImageProfile.HostContextEntry ? 1 : 0, producerContextFactoryCalls);
 
         var decoded = ProtectedImageCodec.Decode(emitted.ArtifactBytes!, sourceSha256, requestSha256);
         Assert.True(decoded.IsSuccess, string.Join(Environment.NewLine, decoded.Diagnostics));
