@@ -622,11 +622,11 @@ tests plus the relevant malformed-input path:
   is not counted as a suite pass. Hosted run
   [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
   completed successfully at exact code head `fb4f379`; `managed-tests` and
-  `real-sample-matrix` passed. Its artifact confirms 18 existing positives and
-  no new positives. It is the latest fully green hosted row-count observation
-  and includes formal review-1 fix `ff214e1`. It predates the local formal
-  re-review-2 changes below. No fresh six-row replay, selector broadening,
-  support promotion, or impossibility finding is claimed. The Git RELATIVE
+  `real-sample-matrix` passed. Its artifact confirmed 18 existing positives
+  and no new positives. It included formal review-1 fix `ff214e1`; the
+  subsequent hosted run #49472328039 below supersedes its row-count and review
+  currency. No fresh six-row replay, selector broadening, support promotion,
+  or impossibility finding is claimed. The Git RELATIVE
   slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser
   callback sets remain unbounded by retained evidence. Caddy and Git-LFS retain
   their exact `runtime.rt0_go` owners, and `child.general-ownership` remains
@@ -642,9 +642,32 @@ tests plus the relevant malformed-input path:
   rehydration, GLOB_DAT-only plus external-tail revalidation in both profiles,
   and incomplete static analysis with and without owner evidence. The Release
   test-project build passed with zero warnings/errors and 18 focused direct
-  invocations passed. This local correction is not covered by hosted run
-  `49459153597`; the hosted row count remains 18 positives / 16 rejections,
-  with no new positive or support promotion.
+  invocations passed. Hosted run
+  [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+  completed successfully at exact code head `b6edb07`; every non-skipped job
+  passed. Its artifact retains 18 validated positives / 16 rejections among
+  34 selected projects, with the other 66 ineligible, retained evidence
+  checked for all 100 projects, and no new positive. It confirms the review-2
+  fixes and records apache2, neovim, and nginx as candidate-stage
+  `CandidateNeedsValidation` / `IndirectTargetUnresolved` rejections; all
+  stopped before Protected Image and rehydration. `Unknown` /
+  `ProducerOutcomeUnavailable` is the Graphviz result in both the current and
+  preceding artifacts. No support promotion is claimed.
+- Sol re-review 3 found pinned external-table consumers with owned tail
+  branches failed rehydration: the pinned-consumer analyzer omitted unwind
+  evidence and tail revalidation discarded its independently validated
+  provider facts. It also found HostContext whole-image instruction analysis
+  ran after artifact or source-digest rejection. Red-first symbol-owned and
+  FDE-owned tail tests reproduced `SemanticFixupMalformed` and
+  `AddressUnmapped`; digest-mismatch and malformed-artifact cases observed
+  source-proof provider construction before the fix. Rehydration now derives
+  pinned consumer analysis with the same source owner providers and carries its
+  exact result into tail validation. HostContext proof construction now runs
+  only after artifact decoding, identity checks, and source parsing succeed;
+  callback validation no longer retries the whole-image scan. Release build
+  passed with zero warnings/errors, and eight focused direct invocations
+  passed. These local review-3 changes postdate hosted run `49472328039`; no
+  hosted result for them is claimed.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

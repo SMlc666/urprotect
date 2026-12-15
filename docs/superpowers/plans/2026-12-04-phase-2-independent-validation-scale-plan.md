@@ -2572,13 +2572,16 @@ and confirms the no-return fact is rederived and rejected. The standalone
 full resolver acceptance still depends on dispatch-route and entry-X30 checks.
 
 The latest hosted run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-passed at `fb4f379`, including `managed-tests` and `real-sample-matrix`. Its
-real-samples artifact retains **18 validated positives / 16 rejections** and
-records no new positive. It includes local formal-review-1 fix `ff214e1`, but
-predates the formal-review-2 changes below and does not record a hosted Slice
-11 row result. The three rows remain local fail-closed observations, and
-Apache2's hosted projection remains `Unknown` / `ProducerOutcomeUnavailable`.
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+passed at `b6edb07`; `managed-tests`, `real-sample-matrix`, and every
+non-skipped job passed. Its artifact retains **18 validated positives / 16
+rejections** among 34 selected projects, with the other 66 ineligible; the
+retained-evidence checker passed all 100 projects, and no new positive was
+added. This run includes the formal-review-2 changes and records all three
+Slice 11 rows as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at
+candidate generation. No Protected Image or rehydration stage ran for these
+rows. `Unknown` / `ProducerOutcomeUnavailable` is the Graphviz result, not
+apache2. The local review-3 changes below postdate this hosted run.
 
 ### Acceptance and steps
 
@@ -2611,10 +2614,14 @@ Each `protect-image` stage failed at `protected-image-producer` with
 was emitted. Rehydration was not run because there is no Protected Image
 artifact to consume. The retained no-return fixture workflow independently
 passes Protected Image publication and source revalidation. These local
-results do not replace the hosted row outcomes or alter the hosted total of 18
-validated positives / 16 rejections; apache2's hosted projection remains
-`Unknown` / `ProducerOutcomeUnavailable`. No new positive or support claim is
-made.
+results do not alter the hosted total of 18 validated positives / 16
+rejections. Hosted run #49472328039 at `b6edb07` records apache2, neovim, and
+nginx as `CandidateNeedsValidation` / `IndirectTargetUnresolved` at their
+reviewed offsets; each stopped at candidate generation with
+`CandidateUnavailable`, and Protected Image, rehydration, and behavior stages
+are `not-run`. In both the current and preceding artifacts, `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz. No new positive or support
+claim is made.
 
 - [x] Reacquire the three locked Debian packages, verify their locked archive
   digests, disassemble the exact selected `main` BR and predecessor guard, and
@@ -2674,11 +2681,15 @@ made.
   [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
   at `fb4f379`: `managed-tests`, `real-sample-matrix`, and every non-skipped
   job passed. The artifact retains 18 validated positives / 16 rejections and
-  no new positive. This run does not record a Slice 11 row result.
-- [ ] Hosted verification of the local formal-review-2 fix remains open.
-  `scripts/run-real-sample-matrix.sh` requires hosted GitHub Actions and native
-  AArch64. Do not push or promote runtime/support claims from resolver-only
-  results.
+  no new positive. This historical run does not record Slice 11 row results.
+- [x] Hosted verification of formal-review-2 fix completed in run
+  [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+  at `b6edb07`: every non-skipped job passed; the artifact retains 18 validated
+  positives / 16 rejections and no new positive. It records apache2, neovim,
+  and nginx as candidate-stage `CandidateNeedsValidation` /
+  `IndirectTargetUnresolved` rejections. No Protected Image or rehydration
+  stage ran. The local formal-review-3 changes remain outside this hosted run.
+  Do not push or promote runtime/support claims from resolver-only results.
 
 ## Hosted PR #64 failure follow-up
 
@@ -2762,18 +2773,18 @@ static function-pointer revalidation, and direct-call route tests. A fresh
 filtered VSTest run timed out at 60 seconds after `Starting test execution`
 without reporting discovery or test results; it is not counted as a pass.
 
-Documentation now records hosted run #49459153597 at `fb4f379` as green with
-18 existing positives, 16 rejections, and no new positives; it explicitly
-states that this run includes `ff214e1` but contains no hosted Slice 11 row
-result. The real-sample registry-only aggregate was regenerated to match the
-current manifest, including the `alpine-7zip` accepted-and-runs expectation and
-the updated environment failure count. README Slice 11 scope names both
-`relative-signed32` and `relative-signed16-scaled4`. The README now documents
+Documentation at that checkpoint recorded hosted run #49459153597 at
+`fb4f379` as green with 18 existing positives, 16 rejections, and no new
+positives; that run included `ff214e1` but had no hosted Slice 11 row result.
+Run #49472328039 at `b6edb07` later confirms the formal-review-2 changes and
+records the hosted Slice 11 candidate-stage outcomes below. The real-sample
+registry-only aggregate was regenerated to match the current manifest,
+including the `alpine-7zip` accepted-and-runs expectation and the updated
+environment failure count. README Slice 11 scope names both
+`relative-signed32` and `relative-signed16-scaled4`. The README also documents
 all five CLI commands, the legal program-header-table relocation path, and a
 verified Protected Image-to-Native Image example; the related Phase 5 README
-acceptance is complete. At this checkpoint, formal review 1 had not received
-hosted verification. Run #49459153597 later verifies that checkpoint; the
-formal-review-2 changes below remain unverified by hosted CI.
+acceptance is complete.
 
 ## PR #64 formal re-review 2 — closed-entry proof context propagation
 
@@ -2814,12 +2825,78 @@ full-suite result is claimed.
 Fixture documentation records the checked-in DSO SHA-256 and its GLOB_DAT-only
 relocation shape. Root README, fixture README, quality guidelines, and this
 plan now identify hosted run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-at `fb4f379` as green: `managed-tests`, `real-sample-matrix`, and every
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` as green: `managed-tests`, `real-sample-matrix`, and every
 non-skipped job passed; the artifact confirms 18 validated positives / 16
-rejections and no new positive. That run includes review-1 changes but predates
-this re-review-2 fix. Slice 11 remains in progress: apache2, neovim, and nginx
-remain local fail-closed rows, apache2's hosted projection remains `Unknown` /
-`ProducerOutcomeUnavailable`, and no support claim is promoted. The local
-formal-review-2 change remains open for hosted verification; nothing was
-pushed.
+rejections and no new positive. It includes review-1 and review-2 changes.
+Slice 11 remains in progress: apache2, neovim, and nginx are hosted
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` candidate-stage
+rejections with no Protected Image or rehydration stage. `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz. No support claim is
+promoted; nothing was pushed.
+
+## PR #64 Sol re-review 3 — pinned external-table tail revalidation
+
+The complete review was read. Before editing, sibling source-analysis paths
+were enumerated: producer analysis already receives provider facts derived from
+the pinned provider; RELATIVE, GLOB_DAT, in-image, static-call, and HostContext
+rehydration validators receive the review-2 source-bound evidence; the pinned
+external-consumer validator alone rebuilt its analyzer without unwind/owner
+evidence; and `RevalidateExternalTailFixups` reran plain analysis even though
+the earlier pinned-consumer validator had already produced a complete,
+source-derived analysis. The demand-driven sibling search found that
+`GenericRehydrationEngine` constructed source proof providers and the
+HostContext whole-image inventory before checking whether artifact decoding,
+identity validation, and source parsing had succeeded, while
+`HostContextCallbackOwnerValidator` could retry that inventory when passed a
+null context.
+
+Red-first regressions reproduce both review cases through successful producer
+emission. Symbol-owned tail rehydration fails with
+`SemanticFixupMalformed` because plain analysis loses the external table facts;
+FDE-owned tail rehydration fails with `AddressUnmapped` because the pinned
+consumer analysis lacks unwind ownership. Valid-artifact source-digest mismatch
+and malformed-artifact requests both invoke the source-proof provider factory
+before the fix. The rehydrator now supplies unwind, indirect-owner, and
+non-returning-call providers to pinned-consumer analysis and carries its exact
+complete validated result into matching tail-fixup revalidation. Proof-provider
+and HostContext inventory construction now waits until the artifact is decoded,
+identity-bound, and the bounded source ELF parses without errors; callback
+validation no longer retries HostContext inventory construction without the
+validated context.
+
+After the fix, the Release test-project build passed with zero warnings/errors.
+Eight focused direct invocations passed: symbol- and FDE-owned tails, pinned
+provider positive/missing/mismatched controls, digest/artifact rejection gates,
+and the GLOB_DAT external-tail control under both profiles. The HostContext
+entry without a selected BLR also passes without requiring callback inventory.
+Verified code checkpoint `501f653` contains these fixes and tests. These are
+focused local results; no full VSTest suite pass is claimed.
+
+Documentation in the root README, real-samples fixture README, backend quality
+guidelines, and this plan now records run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` as green with 18 validated positives / 16 rejections, no new
+positive, and all non-skipped jobs passed. The run's artifact records apache2
+`dynsym:3347`, neovim `dynsym:2543`, and nginx `dynsym:1073` as
+`CandidateNeedsValidation` / `IndirectTargetUnresolved`; each first failed at
+candidate generation with `CandidateUnavailable`, so no candidate, Protected
+Image, Native Image, rehydration, or behavior stage exists. Graphviz owns the
+artifact's `Unknown` / `ProducerOutcomeUnavailable` result. This hosted run
+predates the local re-review-3 code fixes. No row becomes a positive, and no
+support claim is promoted.
+
+- [x] Enumerate every sibling proof path, add red regressions for symbol/FDE
+  owned tails and rejected-request proof work, and observe the named failure
+  modes before changing production code.
+- [x] Preserve pinned provider facts and unwind ownership across selected
+  consumer and external-tail revalidation; defer source proof construction
+  until artifact, identity, and source gates pass.
+- [x] Build Release and run focused direct invocations for both new tail
+  variants plus adjacent provider, GLOB_DAT-tail, and HostContext controls.
+- [x] Refresh all four documents to the verified hosted baseline and preserve
+  the distinction between candidate-stage hosted outcomes and local review-3
+  verification.
+- [ ] Hosted verification of the review-3 code checkpoint remains open. The
+  current hosted run verifies through `b6edb07`, before these fixes. Do not
+  push or promote runtime/support claims.

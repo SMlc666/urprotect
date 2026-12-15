@@ -1251,14 +1251,15 @@ starting without reporting discovery or results, so it is not counted as a
 suite pass.
 
 Hosted run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-completed successfully at exact code head `fb4f379`; `managed-tests` and
-`real-sample-matrix` passed, as did every non-skipped job. Its real-samples
-artifact confirms 18 existing positives and no new positives. This is the
-latest fully green hosted row-count observation. It includes formal review-1
-checkpoint `ff214e1`, but predates the local formal re-review-2 changes below.
-No fresh six-row replay, selector broadening, positive or support promotion, or
-impossibility finding is claimed. The Git RELATIVE slot remains outside
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+completed successfully at exact code head `b6edb07`; `managed-tests`,
+`real-sample-matrix`, and every other non-skipped job passed. Its artifact
+records 18 validated positives and 16 rejections among 34 selected projects;
+the other 66 are ineligible, the retained-evidence checker passed all 100
+projects, and no new positive was added. It includes the formal re-review-2
+fixes and is the latest hosted observation for the three Slice 11 rows. It
+predates the local formal re-review-3 fixes below. No selector broadening,
+support promotion, or impossibility finding is claimed. The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
 unbounded by retained evidence. Caddy and Git-LFS retain their exact
 `runtime.rt0_go` owners, and `child.general-ownership` remains open.
@@ -1273,12 +1274,14 @@ regressions cover an untouched positive rehydration, a GLOB_DAT-only import
 followed by an external Branch26 tail under both profiles, and incomplete
 static-call analysis with and without owner evidence. The Release test-project
 build passed with zero warnings/errors; 18 focused direct invocations passed.
-This local change has no hosted verification yet.
+Hosted run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` confirms these review-2 changes.
 
 The latest hosted real-samples artifact retains the **18 validated positives /
 16 rejections** total and records no new positive at run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-(`fb4f379`). Its result does not promote any of the three local Slice 11 rows.
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+(`b6edb07`). Its Slice 11 records are candidate-stage rejections; the local
+review-3 code changes below are not covered by this run.
 The row-level disposition history remains attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
@@ -1323,12 +1326,28 @@ Image producer failed with `publicationComplete=false`; no Protected Image was
 emitted, so row-level rehydration was not run. The retained no-return fixture
 does pass publication and source revalidation.
 
-These are local producer observations, not behavior validations. The hosted
-row-count record remains **18 validated positives / 16 rejections**, confirmed
-by run [#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-at `fb4f379`. Apache2's hosted projection remains `Unknown` /
-`ProducerOutcomeUnavailable`; no hosted Slice 11 row result or new support
-claim is recorded.
+These local producer observations are not behavior validations. Hosted run
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07` records all three rows as `CandidateNeedsValidation` /
+`IndirectTargetUnresolved`: apache2 at 260,672, neovim at 554,460, and nginx
+at 153,140. Each stopped at candidate generation with `CandidateUnavailable`;
+no candidate, Protected Image, or Native Image was produced, so rehydration and
+behavior validation did not run. In both the current and preceding hosted
+artifacts, `Unknown` / `ProducerOutcomeUnavailable` belongs to Graphviz, not
+apache2. The hosted total remains **18 validated positives / 16 rejections**
+with no new positive or support claim.
+
+Sol re-review 3 found that pinned external-table consumer reanalysis dropped
+unwind evidence for FDE-owned tails, external-tail revalidation discarded the
+already validated pinned-table analysis, and rejected requests could still
+construct source-wide HostContext proofs. The rehydrator now carries the pinned
+consumer analysis through tail-fixup validation, rederives it with the source
+owner evidence providers, and defers proof construction until artifact identity
+and source parsing pass. Red-first regressions reproduced both symbol- and
+FDE-owned tail failures and verified digest/artifact rejection gates. The
+Release test-project build passed with zero warnings/errors and eight focused
+direct invocations passed. These local review-3 changes are newer than hosted
+run `49472328039`; no hosted result for them is claimed.
 
 ## CI Cache Policy
 

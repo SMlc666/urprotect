@@ -1217,14 +1217,16 @@ starting without reporting discovery or results and is not counted as a suite
 pass.
 
 Hosted run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-completed successfully at exact code head `fb4f379`; `managed-tests` and
-`real-sample-matrix` passed, as did every non-skipped job. Its artifact
-confirms 18 existing positives and no new positives. This is the latest fully
-green hosted row-count observation recorded here. It includes formal review-1
-fix `ff214e1`, but predates the local formal re-review-2 changes documented in
-the root README. No selector broadening, positive or support promotion, or
-impossibility finding is claimed. The Git RELATIVE slot remains outside
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+completed successfully at exact code head `b6edb07`; `managed-tests`,
+`real-sample-matrix`, and every other non-skipped job passed. Its artifact
+confirms 18 validated positives / 16 rejections among 34 selected projects;
+the other 66 are ineligible, the retained-evidence checker passed all 100
+projects, and no new positive was added. It includes the formal re-review-2
+fixes and records the three Slice 11 candidate-stage rejections. The local
+formal re-review-3 changes described in the root README postdate this run. No
+selector broadening, support promotion, or impossibility finding is claimed.
+The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
 unbounded by retained evidence. Caddy and Git-LFS retain their exact
 `runtime.rt0_go` owners, and
@@ -1232,8 +1234,8 @@ unbounded by retained evidence. Caddy and Git-LFS retain their exact
 
 The latest hosted artifact retains **18 validated positives / 16 rejections**
 and records no new positive at run
-[#49459153597](https://github.com/SMlc666/urprotect/actions/runs/49459153597)
-(`fb4f379`). The row-level disposition history remains attributed to
+[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+(`b6edb07`). The row-level disposition history remains attributed to
 director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
@@ -1274,7 +1276,20 @@ manifest was emitted. Row-level rehydration was not run because no Protected
 Image artifact exists. The retained no-return fixture does pass publication
 and source revalidation. These local results do not change the hosted
 **18 validated positives / 16 rejections** total, whose row-count evidence
-remains run [#48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
-at `6dc68f7`. Apache2's hosted projection remains `Unknown` /
-`ProducerOutcomeUnavailable`; no new hosted row result or support promotion is
-claimed.
+is run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
+at `b6edb07`. Its artifact records apache2, neovim, and nginx as
+`CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
+554,460, and 153,140 respectively. Each stopped at candidate generation with
+`CandidateUnavailable`; no candidate, Protected Image, or Native Image exists,
+so rehydration and behavior validation did not run. `Unknown` /
+`ProducerOutcomeUnavailable` belongs to Graphviz in both the current and
+preceding hosted artifacts. No new positive or support promotion is claimed.
+
+Sol re-review 3 found pinned external-table tail revalidation omitted owner
+evidence and rejected requests could construct HostContext source proofs. The
+rehydrator now carries validated pinned-consumer analysis into tail validation
+and gates proof construction on successful artifact identity and source
+parsing. Red-first symbol/FDE tail and rejected-request regressions pass after
+the fix; the Release test-project build passed with zero warnings/errors and
+eight focused direct invocations passed. This local fix postdates run
+`49472328039` and has no hosted verification yet.
