@@ -1217,15 +1217,18 @@ starting without reporting discovery or results and is not counted as a suite
 pass.
 
 Hosted run
-[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-completed successfully at exact code head `b6edb07`; `managed-tests`,
-`real-sample-matrix`, and every other non-skipped job passed. Its artifact
-confirms 18 validated positives / 16 rejections among 34 selected projects;
-the other 66 are ineligible, the retained-evidence checker passed all 100
-projects, and no new positive was added. It includes the formal re-review-2
-fixes and records the three Slice 11 candidate-stage rejections. The local
-formal re-review-3 changes described in the root README postdate this run. No
-selector broadening, support promotion, or impossibility finding is claimed.
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+passed `real-sample-matrix` at exact code head `9648867`. Its artifact confirms
+18 validated positives / 16 rejections among 34 selected projects; the other
+66 are ineligible, the retained-evidence checker passed all 100 projects, and
+the same 18 projects remain positive as in run #49472328039. No new positive
+was added.
+The overall run was not fully green: `managed-tests` failed only on the known
+two-second FIFO promptness timeout, and `ci-quality-gate` failed because of
+that result. Run #49472328039 remains the latest fully green observation. The
+newer matrix records the three Slice 11 candidate-stage rejections and
+includes the local formal re-review-3 changes, but no row reached rehydration.
+No selector broadening, support promotion, or impossibility finding is claimed.
 The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
 unbounded by retained evidence. Caddy and Git-LFS retain their exact
@@ -1234,8 +1237,8 @@ unbounded by retained evidence. Caddy and Git-LFS retain their exact
 
 The latest hosted artifact retains **18 validated positives / 16 rejections**
 and records no new positive at run
-[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-(`b6edb07`). The row-level disposition history remains attributed to
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+(`9648867`). The row-level disposition history remains attributed to
 director-verified [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and
@@ -1276,8 +1279,8 @@ manifest was emitted. Row-level rehydration was not run because no Protected
 Image artifact exists. The retained no-return fixture does pass publication
 and source revalidation. These local results do not change the hosted
 **18 validated positives / 16 rejections** total, whose row-count evidence
-is run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-at `b6edb07`. Its artifact records apache2, neovim, and nginx as
+is run [#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+at `9648867`. Its artifact records apache2, neovim, and nginx as
 `CandidateNeedsValidation` / `IndirectTargetUnresolved` at offsets 260,672,
 554,460, and 153,140 respectively. Each stopped at candidate generation with
 `CandidateUnavailable`; no candidate, Protected Image, or Native Image exists,
@@ -1291,5 +1294,17 @@ rehydrator now carries validated pinned-consumer analysis into tail validation
 and gates proof construction on successful artifact identity and source
 parsing. Red-first symbol/FDE tail and rejected-request regressions pass after
 the fix; the Release test-project build passed with zero warnings/errors and
-eight focused direct invocations passed. This local fix postdates run
-`49472328039` and has no hosted verification yet.
+eight focused direct invocations passed. Run #49504125985 includes these code
+changes and the matrix passed; all three Slice 11 rows remained candidate-stage
+rejections, so their rehydration-tail paths were not exercised.
+
+Run #49504125985 failed `managed-tests` only because
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` timed out
+at its two-second bound. This is the known timing flake: the same assertion
+failed in runs #47267103195 and #48735300773, while earlier isolated runs
+passed three times and 100/100 times. The production open already uses Linux
+`O_NONBLOCK`; checkpoint `7c1997a` changes the test to a dedicated long-running
+worker so ThreadPool queue latency is outside the timed interval. The focused
+test could not run locally because `dotnet` is unavailable. Run #49472328039
+remains the latest fully green hosted observation, and `7c1997a` awaits fresh
+hosted verification.

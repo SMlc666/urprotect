@@ -666,8 +666,25 @@ tests plus the relevant malformed-input path:
   only after artifact decoding, identity checks, and source parsing succeed;
   callback validation no longer retries the whole-image scan. Release build
   passed with zero warnings/errors, and eight focused direct invocations
-  passed. These local review-3 changes postdate hosted run `49472328039`; no
-  hosted result for them is claimed.
+  passed. Hosted run
+  [#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+  at `9648867` passed `real-sample-matrix` and every lane except
+  `managed-tests`; the quality gate failed only because of that managed-test
+  result. Its artifact retains the same 18 validated positives / 16 rejections
+  among 34 selected projects, the same 18 positive projects as run
+  #49472328039, and 66 ineligible projects. The hosted evidence gate checked
+  all 100 projects and all layers. The three Slice 11 rows remain
+  candidate-stage `IndirectTargetUnresolved` rejections. The sole managed-test
+  failure was `RejectsFifoPromptlyWithoutAnExternalWriter` expiring at its
+  two-second bound. The same assertion timed out in runs #47267103195 and
+  #48735300773; prior isolated runs passed three times and 100/100 times.
+  `LinuxSafeFileInput.OpenReadOnly` already passes Linux `O_NONBLOCK`; the
+  timed `Task.Run` also included ThreadPool queue latency. Checkpoint `7c1997a`
+  moves the test to a dedicated long-running worker while preserving its bound
+  and rejection assertions. The local image has no `dotnet` executable, so
+  this change has not been built or run locally. Run #49504125985 predates
+  `7c1997a`; it is not verification of the test-harness change. The latest
+  fully green hosted run remains #49472328039. No support promotion is claimed.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
@@ -1474,7 +1491,8 @@ internal static FileSnapshot ReadFromOpenedHandle(
 - `LinuxSafeFileInputTests.ReadsRegularFileWithinExactLimitAndRejectsMaximumPlusOne`
   asserts exact bytes versus limit diagnostic/empty failure bytes.
 - `RejectsDirectoryAndFinalSymlinkWithoutFollowingTheSymlink`,
-  `RejectsFifoPromptlyWithoutAnExternalWriter` (two-second bound) and
+  `RejectsFifoPromptlyWithoutAnExternalWriter` (two-second bound on a dedicated
+  worker thread, excluding ThreadPool queue latency) and
   `RejectsCharacterDeviceInput` assert `InputIoFailure` and path-redacted messages.
 - `DescriptorRemainsBoundToOriginalRegularFileIfPathIsReplaced` replaces the
   path at `afterInitialSizeValidation`; assert original snapshot and distinct

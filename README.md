@@ -1257,8 +1257,9 @@ completed successfully at exact code head `b6edb07`; `managed-tests`,
 records 18 validated positives and 16 rejections among 34 selected projects;
 the other 66 are ineligible, the retained-evidence checker passed all 100
 projects, and no new positive was added. It includes the formal re-review-2
-fixes and is the latest hosted observation for the three Slice 11 rows. It
-predates the local formal re-review-3 fixes below. No selector broadening,
+fixes and remains the latest fully green hosted run. The later run
+#49504125985 passed `real-sample-matrix` with unchanged 18/16 totals but failed
+`managed-tests` on the known FIFO timeout described below. No selector broadening,
 support promotion, or impossibility finding is claimed. The Git RELATIVE slot remains outside
 `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback sets remain
 unbounded by retained evidence. Caddy and Git-LFS retain their exact
@@ -1277,11 +1278,14 @@ build passed with zero warnings/errors; 18 focused direct invocations passed.
 Hosted run [#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
 at `b6edb07` confirms these review-2 changes.
 
-The latest hosted real-samples artifact retains the **18 validated positives /
-16 rejections** total and records no new positive at run
-[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-(`b6edb07`). Its Slice 11 records are candidate-stage rejections; the local
-review-3 code changes below are not covered by this run.
+The latest hosted real-samples artifact is run
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+at `9648867`. `real-sample-matrix` passed; its artifact retains the **18
+validated positives / 16 rejections** total, the same 18 positive projects as
+run #49472328039, and no new positive. Its Slice 11 records remain
+candidate-stage rejections. The overall run was not fully green because
+`managed-tests` hit the known FIFO promptness timeout described below; the
+latest fully green hosted run remains #49472328039.
 The row-level disposition history remains attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI and CLEAN PR status): it added **gawk, irssi, tig, and
@@ -1326,9 +1330,10 @@ Image producer failed with `publicationComplete=false`; no Protected Image was
 emitted, so row-level rehydration was not run. The retained no-return fixture
 does pass publication and source revalidation.
 
-These local producer observations are not behavior validations. Hosted run
-[#49472328039](https://github.com/SMlc666/urprotect/actions/runs/49472328039)
-at `b6edb07` records all three rows as `CandidateNeedsValidation` /
+These local producer observations are not behavior validations. The latest
+hosted real-sample artifact, from run
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+at `9648867`, records all three rows as `CandidateNeedsValidation` /
 `IndirectTargetUnresolved`: apache2 at 260,672, neovim at 554,460, and nginx
 at 153,140. Each stopped at candidate generation with `CandidateUnavailable`;
 no candidate, Protected Image, or Native Image was produced, so rehydration and
@@ -1346,8 +1351,22 @@ owner evidence providers, and defers proof construction until artifact identity
 and source parsing pass. Red-first regressions reproduced both symbol- and
 FDE-owned tail failures and verified digest/artifact rejection gates. The
 Release test-project build passed with zero warnings/errors and eight focused
-direct invocations passed. These local review-3 changes are newer than hosted
-run `49472328039`; no hosted result for them is claimed.
+direct invocations passed. Run #49504125985 at `9648867` includes these
+changes and its real-sample matrix passed, but all three rows remained
+candidate-stage rejections; their rehydration-tail paths were not exercised.
+
+The same hosted run's only failed lane was `managed-tests`: the existing
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` assertion
+timed out at exactly two seconds. This is the previously observed FIFO timing
+flake: the same assertion failed in runs #47267103195 and #48735300773, while
+prior isolated executions passed three replays and 100/100 invocations. The
+bounded open already uses Linux `O_NONBLOCK`; its test previously included
+ThreadPool scheduling in the measured interval. Checkpoint `7c1997a` runs the
+same bounded assertion on a dedicated long-running worker. The filtered test
+could not run locally because `dotnet` is not installed, so local build/test
+verification and hosted verification of `7c1997a` remain open. Run
+#49472328039 remains the latest fully green hosted observation. No push was
+performed.
 
 ## CI Cache Policy
 

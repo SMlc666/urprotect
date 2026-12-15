@@ -2898,5 +2898,35 @@ support claim is promoted.
   the distinction between candidate-stage hosted outcomes and local review-3
   verification.
 - [ ] Hosted verification of the review-3 code checkpoint remains open. The
-  current hosted run verifies through `b6edb07`, before these fixes. Do not
-  push or promote runtime/support claims.
+  real-sample matrix in run #49504125985 at `9648867` includes this code and
+  passes, but the run is not fully green and the three Slice 11 rows stop at
+  candidate generation, so it does not exercise the tail rehydration paths.
+  Do not push or promote runtime/support claims.
+
+## PR #64 hosted run 49504125985 — managed FIFO promptness timeout
+
+Read the failed `managed-tests` log from run
+[#49504125985](https://github.com/SMlc666/urprotect/actions/runs/49504125985)
+at code head `9648867`. It failed exactly one of 1,503 managed tests:
+`LinuxSafeFileInputTests.RejectsFifoPromptlyWithoutAnExternalWriter` expired
+at its two-second wait. The other managed tests passed; all other required
+validation lanes passed, including `real-sample-matrix`.
+
+This is the known FIFO timing flake, supported by the same assertion timing
+out in runs #47267103195 and #48735300773 and earlier isolated passes (three
+replays and 100/100 invocations). The product path passes Linux `O_NONBLOCK`
+to `open` before descriptor-type validation. The test used `Task.Run`, making
+its deadline include ThreadPool queue latency along with the file operation.
+Checkpoint `7c1997a` moves the operation to a dedicated long-running worker
+while preserving the two-second bound, FIFO rejection, empty-byte, and
+redacted-diagnostic assertions.
+
+The filtered `dotnet test` command cannot run in this local image because
+`dotnet` is not installed; only `git diff --check` passed locally. Therefore
+the harness change is not claimed verified. Run #49504125985 predates
+`7c1997a`; its matrix artifact confirms the same 18 validated positives / 16
+rejections among 34 selected projects, identical positive-project set to run
+#49472328039, and no new positive. Apache2, Neovim, and Nginx remain
+candidate-stage `CandidateNeedsValidation` / `IndirectTargetUnresolved`
+rejections. Run #49472328039 remains the latest fully green hosted run. Keep
+managed-test verification open; do not push.
