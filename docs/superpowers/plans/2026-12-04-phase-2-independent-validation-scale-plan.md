@@ -2628,6 +2628,10 @@ made.
   retained fixture digest matches its README/plan record, focused source-
   revalidation coverage passes, and `git diff --check` is clean. Commit the
   verified documentation checkpoint.
-- [ ] Run the relevant broader managed and real-sample evidence checks when
-  available. Record unavailable commands as blocked, not passing. Do not push
-  or promote runtime/support claims from resolver-only results.
+- [ ] Broader managed and real-sample checks remain blocked in this
+  environment. The standard VSTest testhost has repeatedly failed its
+  connection before discovery, so the focused direct-invocation results above
+  are not a full-suite pass. `scripts/run-real-sample-matrix.sh` explicitly
+  requires GitHub Actions and native AArch64; this local host cannot run that
+  gate. No hosted Slice 11 replay is claimed. Do not push or promote
+  runtime/support claims from resolver-only results.
