@@ -1206,20 +1206,33 @@ owner-proof boundaries. Focused direct invocation passed 16 cases across 12
 methods, and the Debug test-project build passed with zero warnings/errors.
 Those are local results; they do not include a fresh six-row locked replay.
 
-Hosted run
-[#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
-completed with CI green at `c7a0a9f`. Its real-samples artifact verifies 18
-existing positives and no new positives. It is the latest fully green hosted
-row-count observation recorded here. Its head includes predecessor checkpoint
-`a67cc38` but predates `63a1c7b`, so it does not verify the review-9 local fix.
-No selector broadening, new positive,
-support promotion, or impossibility finding is claimed. The Git RELATIVE slot
-remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser callback
-sets remain unbounded by retained evidence. Caddy and Git-LFS retain their
-exact `runtime.rt0_go` owners, and `child.general-ownership` remains open.
+Formal review-1 checkpoint `ff214e1` passes one source-bound no-return evidence
+provider through all seven production rehydration source-reanalysis siblings.
+The retained fixture covers RELATIVE and GLOB_DAT owner validation and an
+external Branch26 tail fixup; a source-mutation regression confirms
+rehydration rejects the changed no-return loop. The Release test-project and
+full solution builds passed with zero warnings/errors. Focused direct
+invocation passed 15 cases across 12 methods. Filtered VSTest timed out after
+starting without reporting discovery or results and is not counted as a suite
+pass.
 
-The row-level **18 validated positives / 16 rejections** result remains
-attributed to director-verified
+Hosted run
+[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+completed successfully at exact code head `fc7823d`; `managed-tests` and
+`real-sample-matrix` passed, as did every non-skipped job. Its artifact
+confirms 18 existing positives and no new positives. This is the latest fully
+green hosted row-count observation recorded here. It predates local formal
+review-1 fix `ff214e1` and does not verify that rehydration correction. No
+selector broadening, positive or support promotion, or impossibility finding
+is claimed. The Git RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's
+vtable and cpio/gnu-tar parser callback sets remain unbounded by retained
+evidence. Caddy and Git-LFS retain their exact `runtime.rt0_go` owners, and
+`child.general-ownership` remains open.
+
+The latest hosted artifact retains **18 validated positives / 16 rejections**
+and records no new positive at run
+[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+(`fc7823d`). The row-level disposition history remains attributed to director-verified
 [run #48914386014](https://github.com/SMlc666/urprotect/actions/runs/48914386014)
 at `6dc68f7` (green CI, CLEAN PR status); it added **gawk, irssi, tig, and
 perl** with none of the prior 14 positives lost (`gawk`, `irssi`, `tig`, and

@@ -2512,7 +2512,7 @@ hosted 18 validated positives / 16 rejections or claim row-level validation.
 ### Enumerated sibling proof surface
 
 Before implementation, the related surface was enumerated across the complete
-bounded signed-16x4 resolver:
+bounded signed32 and signed-16x4 relative jump-table resolver:
 
 - `TryGetBoundedRelativeJumpTable` distinguishes taken out-of-range `B.HI`
   from taken in-range `B.LS`, constrains the successful straight-line edge,
@@ -2541,6 +2541,44 @@ bounded signed-16x4 resolver:
   `FunctionProtectionTests` cover call-entry bypass, direct load bypass,
   flag clobber, missing continuation, indexed-load fallthrough, dispatch
   cycles, and no-publication on rejected proofs. Keep these negatives intact.
+
+### Rehydration source-analysis siblings
+
+Formal review 1 traced every source re-analysis that can encounter a bounded
+jump table. The exact sibling paths are RELATIVE relocation-owner validation
+(triggered by any `R_AARCH64_RELATIVE` row), GLOB_DAT object-owner validation
+(any `R_AARCH64_GLOB_DAT` row), external `Branch26` tail-fixup validation,
+static function-pointer owner reconstruction, static-call ownership
+completeness, in-image indirect-call owner reconstruction, and HostContext
+callback owner reconstruction. Rehydration now creates one source-bound
+`IAarch64NonReturningCallEvidenceProvider` and passes it through all seven
+paths, as well as jump-table owner-reference and terminal-call revalidation.
+The static-call completeness path was found by enumerating all analyzer
+factories; it was an additional sibling beyond the six listed in the review.
+
+Two provider-free analyses remain intentional: `NonReturningCallEvidenceProvider`
+does not pass itself into its own bounded target analysis, and the external
+jump-table publication validator retains its strict straight-line provider
+consumer. Neither path participates in production Slice 11 jump-table
+`Analyze()` rehydration.
+
+The retained fixture includes both dynamic relocation triggers and a selected
+external `Branch26` tail fixup. Its red-first publication test failed before
+the provider plumbing with `IndirectTargetUnresolved` followed by
+`SemanticPlanMalformed` at RELATIVE-owner revalidation; it passes after the
+fix. A source-mutation rehydration regression changes the helper loop to `RET`
+and confirms the no-return fact is rederived and rejected. The standalone
+`CanReachOnlyAfterRechecking` contract is documented as guard-recurrence only;
+full resolver acceptance still depends on dispatch-route and entry-X30 checks.
+
+The latest hosted run
+[#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+passed at `fc7823d`, including `managed-tests` and `real-sample-matrix`. Its
+real-samples artifact retains **18 validated positives / 16 rejections** and
+records no new positive. This run predates local formal-review-1 fix
+`ff214e1`; it does not verify that change or record a hosted Slice 11 row
+result. The three rows remain local fail-closed observations, and Apache2's
+hosted projection remains `Unknown` / `ProducerOutcomeUnavailable`.
 
 ### Acceptance and steps
 
@@ -2604,12 +2642,15 @@ made.
   nginx remains fail-closed at its corresponding return-provenance gate. The
   retained fixture exercises only the proved no-return branch-entry shape and
   has SHA-256
-  `d6b0bcf32636b66ae5db42f4a686114ee94569cf69f2f18eccce849a756d90f9`.
+  `1abcc003ec3ae68b7d42024bbb227c337bd1f6a042f9b84fbc87131145e4d132`.
 - [x] Extend the resolver through an explicit source-bound no-return provider;
   model ordinary external calls only through their in-function continuation,
   retain local call-target exploration, and terminate only calls independently
   proved non-returning. Source rehydration independently constructs the same
-  evidence provider and reruns jump-table resolution. Core and test projects
+  evidence provider and reruns jump-table resolution. Formal review 1 then
+  threaded one source-bound provider through every sibling source-reanalysis
+  path, including relocation owners, tail fixups, static and runtime call
+  owners, and HostContext callbacks. Core and test projects
   build with zero warnings/errors. Direct focused invocation passes the two
   returning-call positives, fail-closed call/continuation negatives, and the
   no-return fixture publication/revalidation workflow. VSTest remains blocked
@@ -2628,13 +2669,16 @@ made.
   retained fixture digest matches its README/plan record, focused source-
   revalidation coverage passes, and `git diff --check` is clean. Commit the
   verified documentation checkpoint.
-- [ ] Broader managed and real-sample checks remain blocked in this
-  environment. The standard VSTest testhost has repeatedly failed its
-  connection before discovery, so the focused direct-invocation results above
-  are not a full-suite pass. `scripts/run-real-sample-matrix.sh` explicitly
-  requires GitHub Actions and native AArch64; this local host cannot run that
-  gate. No hosted Slice 11 replay is claimed. Do not push or promote
-  runtime/support claims from resolver-only results.
+- [ ] Broad managed and real-sample verification of the current local
+  formal-review-1 fix remains open. The Release test-project build passed with
+  zero warnings/errors, and focused direct invocation passed 15 cases across
+  12 methods. The filtered VSTest process timed out after 60 seconds following
+  “Starting test execution”; it emitted no test result and is not counted as a
+  suite pass. The latest hosted run below passed at `fc7823d`, before local
+  checkpoint `ff214e1`. `scripts/run-real-sample-matrix.sh` requires hosted
+  GitHub Actions and native AArch64. No hosted verification of `ff214e1` or
+  Slice 11 row result is claimed. Do not push or promote runtime/support
+  claims from resolver-only results.
 
 ## Hosted PR #64 failure follow-up
 
@@ -2676,8 +2720,56 @@ source-index provenance, selectors, and execution expectations remain intact.
   matched. Focused validation passed 27 real-sample manifest tests and 17
   Node.js runtime-lock tests; the real-sample registry, runtime-closure, and
   Bionic-lock validators also passed.
-- [ ] Re-run the focused managed test and the complete real-sample matrix in
-  hosted CI. The local host cannot complete VSTest discovery or the native
-  AArch64/GitHub Actions matrix. No FIFO failure was observed in the two failed
-  job logs, no runtime result is inferred from source reacquisition, and no
-  changes were pushed.
+- [x] Re-run the focused managed test and complete real-sample matrix in
+  hosted CI. Run
+  [#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+  completed successfully at code head `fc7823d`; `managed-tests` and
+  `real-sample-matrix` passed, as did every non-skipped job. The artifact
+  retains 18 existing positives and no new positives (18 validated positives
+  / 16 rejections). This verifies the recovery from the earlier hosted
+  failures at that code head; it predates local formal-review-1 fix
+  `ff214e1`. No FIFO failure was observed in the two failed job logs, no
+  runtime result is inferred from source reacquisition, and no changes were
+  pushed.
+
+## PR #64 formal review 1 — rehydration proof propagation and documentation
+
+The review was read in full. Its six reported rehydration analyzer siblings
+were traced, and a seventh sibling was found in
+`ValidateSourceCallOwnershipCompleteness`. Commit `ff214e1` creates one
+source-scoped non-returning-call provider in `GenericRehydrationEngine` and
+passes it into RELATIVE and GLOB_DAT owner checks, external `Branch26` tail
+fixup revalidation, both static function-pointer reanalysis paths, in-image
+owner revalidation, HostContext callback revalidation, jump-table owner
+revalidation, and terminal-call revalidation. The provider-free no-return
+provider self-analysis and strict external-provider-table validator remain
+unchanged.
+
+The fixture and regression now cover `R_AARCH64_RELATIVE`,
+`R_AARCH64_GLOB_DAT`, and an external `Branch26` tail fixup in the same selected
+function. Before the fix, the Protected Image publication regression failed at
+rehydration with `IndirectTargetUnresolved` and `SemanticPlanMalformed` during
+RELATIVE-owner validation. After the fix, publication and rehydration pass. A
+negative test changes the source-proved no-return loop into `RET`, refreshes
+the Protected Image source binding, and verifies that rehydration rejects the
+changed control flow. The narrow guard-recurrence helper contract is documented
+and its test name no longer implies full jump-table safety.
+
+The local Release test-project build passed with zero warnings/errors. Focused
+direct invocation passed 15 cases across 12 methods, including the new
+publication/tamper regressions, HostContext and in-image owner revalidation,
+static function-pointer revalidation, and direct-call route tests. A fresh
+filtered VSTest run timed out at 60 seconds after `Starting test execution`
+without reporting discovery or test results; it is not counted as a pass.
+
+Documentation now records hosted run #49446090517 at `fc7823d` as green with
+18 existing positives, 16 rejections, and no new positives; it explicitly
+states that this run predates `ff214e1` and contains no hosted Slice 11 row
+result. The real-sample registry-only aggregate was regenerated to match the
+current manifest, including the `alpine-7zip` accepted-and-runs expectation and
+the updated environment failure count. README Slice 11 scope names both
+`relative-signed32` and `relative-signed16-scaled4`. The README now documents
+all five CLI commands, the legal program-header-table relocation path, and a
+verified Protected Image-to-Native Image example; the related Phase 5 README
+acceptance is complete. These local review fixes have not received hosted
+verification, and the working branch was not pushed.

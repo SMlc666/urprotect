@@ -142,7 +142,7 @@
       },
       "feature": "elf.class.ELF64",
       "firstFailureLayers": {
-        "environment": 3
+        "environment": 4
       },
       "identityCount": 100,
       "identityKeys": [
@@ -481,7 +481,7 @@
       },
       "feature": "elf.data.little-endian",
       "firstFailureLayers": {
-        "environment": 3
+        "environment": 4
       },
       "identityCount": 100,
       "identityKeys": [
@@ -820,7 +820,7 @@
       },
       "feature": "elf.machine.AArch64",
       "firstFailureLayers": {
-        "environment": 3
+        "environment": 4
       },
       "identityCount": 100,
       "identityKeys": [
@@ -1159,7 +1159,7 @@
       },
       "feature": "elf.type.ET_DYN",
       "firstFailureLayers": {
-        "environment": 3
+        "environment": 4
       },
       "identityCount": 96,
       "identityKeys": [
@@ -1792,7 +1792,7 @@
       },
       "feature": "loader./lib/ld-musl-aarch64.so.1",
       "firstFailureLayers": {
-        "environment": 1
+        "environment": 2
       },
       "identityCount": 21,
       "identityKeys": [
@@ -1906,9 +1906,15 @@
     }
   ],
   "firstFailureLayers": {
-    "environment": 3
+    "environment": 4
   },
   "firstFailures": [
+    {
+      "artifact": "alpine-7zip/result.json",
+      "firstFailureLayer": "environment",
+      "identityKey": "7-Zip",
+      "projectId": "alpine-7zip"
+    },
     {
       "artifact": "busybox/result.json",
       "firstFailureLayer": "environment",
@@ -6566,13 +6572,13 @@
         "loader./lib/ld-musl-aarch64.so.1"
       ],
       "fingerprintSource": "registry-baseline",
-      "firstFailureLayer": null,
+      "firstFailureLayer": "environment",
       "identityKey": "7-Zip",
       "layers": {
         "baseline": {
           "actual": "not-applicable",
           "actualSource": "registry-baseline",
-          "expected": "not-applicable",
+          "expected": "accepted-and-runs",
           "reason": "Metadata-only registry baseline; no process was executed for this layer.",
           "status": "metadata-only"
         },
@@ -6586,7 +6592,7 @@
         "outerWrapper": {
           "actual": "not-applicable",
           "actualSource": "registry-baseline",
-          "expected": "not-applicable",
+          "expected": "accepted-and-runs",
           "reason": "Metadata-only registry baseline; no process was executed for this layer.",
           "status": "metadata-only"
         },
@@ -7642,6 +7648,24 @@
       "identityKey": "Node.js",
       "layer": "outerWrapper",
       "projectId": "nodejs"
+    },
+    {
+      "actual": "not-applicable",
+      "artifact": "alpine-7zip/result.json",
+      "diagnostic": null,
+      "expected": "accepted-and-runs",
+      "identityKey": "7-Zip",
+      "layer": "baseline",
+      "projectId": "alpine-7zip"
+    },
+    {
+      "actual": "not-applicable",
+      "artifact": "alpine-7zip/result.json",
+      "diagnostic": null,
+      "expected": "accepted-and-runs",
+      "identityKey": "7-Zip",
+      "layer": "outerWrapper",
+      "projectId": "alpine-7zip"
     }
   ]
 }

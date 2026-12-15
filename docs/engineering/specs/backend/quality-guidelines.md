@@ -612,18 +612,25 @@ tests plus the relevant malformed-input path:
   remain inventoried but do not pass the canonical-BLR owner gate or the
   consumer's independent gate. The Debug test-project build passed with zero
   warnings/errors and focused direct invocation passed 16 cases across 12
-  methods. Hosted run
-  [#49330170336](https://github.com/SMlc666/urprotect/actions/runs/49330170336)
-  completed with CI green at `c7a0a9f`; its artifact verifies 18 existing
-  positives and no new positives. It is the latest fully green hosted
-  row-count observation recorded here. Its head includes predecessor
-  checkpoint `a67cc38` but predates `63a1c7b`, so it does not verify the local
-  review-9 correction. No fresh six-row replay, selector
-  broadening, support promotion, or impossibility finding is claimed. The Git
-  RELATIVE slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar
-  parser callback sets remain unbounded by retained evidence. Caddy and
-  Git-LFS retain their exact `runtime.rt0_go` owners, and
-  `child.general-ownership` remains open.
+  methods. Formal review-1 checkpoint `ff214e1` then threaded a single
+  source-bound non-returning-call provider through all seven production
+  rehydration source-reanalysis siblings. Its RELATIVE/GLOB_DAT/Branch26
+  fixture and source-tamper rejection regression passed through direct
+  invocation. The Release test-project and full solution builds passed with
+  zero warnings/errors; 15 focused cases across 12 methods passed. Filtered
+  VSTest timed out after starting without reporting discovery or results and
+  is not counted as a suite pass. Hosted run
+  [#49446090517](https://github.com/SMlc666/urprotect/actions/runs/49446090517)
+  completed successfully at exact code head `fc7823d`; `managed-tests` and
+  `real-sample-matrix` passed. Its artifact confirms 18 existing positives and
+  no new positives. It is the latest fully green hosted row-count observation.
+  It predates local formal review-1 fix `ff214e1` and does not verify that
+  rehydration correction. No fresh six-row replay, selector broadening,
+  support promotion, or impossibility finding is claimed. The Git RELATIVE
+  slot remains outside `PT_GNU_RELRO`; aria2's vtable and cpio/gnu-tar parser
+  callback sets remain unbounded by retained evidence. Caddy and Git-LFS retain
+  their exact `runtime.rt0_go` owners, and `child.general-ownership` remains
+  open.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR
