@@ -681,10 +681,12 @@ tests plus the relevant malformed-input path:
   `LinuxSafeFileInput.OpenReadOnly` already passes Linux `O_NONBLOCK`; the
   timed `Task.Run` also included ThreadPool queue latency. Checkpoint `7c1997a`
   moves the test to a dedicated long-running worker while preserving its bound
-  and rejection assertions. The local image has no `dotnet` executable, so
-  this change has not been built or run locally. Run #49504125985 predates
-  `7c1997a`; it is not verification of the test-harness change. The latest
-  fully green hosted run remains #49472328039. No support promotion is claimed.
+  and rejection assertions. The Release test project built, but filtered
+  VSTest could not connect to testhost within 90 seconds. A temporary direct
+  invoker ran the exact test method 100/100 times successfully; this is focused
+  method evidence, not a VSTest-suite pass. Run #49504125985 predates `7c1997a`;
+  the latest fully green hosted run remains #49472328039, so hosted verification
+  of the harness change remains open. No support promotion is claimed.
 - Native CFI promotion must retain genuine typed C++ throw/catch execution
   through the transformed target FDE and register-call assembly frame. Keep the
   C `setjmp`/`longjmp` observation separately named; require the exact BLR

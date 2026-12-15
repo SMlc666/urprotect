@@ -1362,11 +1362,12 @@ flake: the same assertion failed in runs #47267103195 and #48735300773, while
 prior isolated executions passed three replays and 100/100 invocations. The
 bounded open already uses Linux `O_NONBLOCK`; its test previously included
 ThreadPool scheduling in the measured interval. Checkpoint `7c1997a` runs the
-same bounded assertion on a dedicated long-running worker. The filtered test
-could not run locally because `dotnet` is not installed, so local build/test
-verification and hosted verification of `7c1997a` remain open. Run
-#49472328039 remains the latest fully green hosted observation. No push was
-performed.
+same bounded assertion on a dedicated long-running worker. The Release test
+project built, but filtered VSTest could not connect to testhost within 90
+seconds. A temporary direct invoker executed the exact FIFO test method 100/100
+times successfully; this is focused method evidence, not a VSTest-suite pass.
+Run #49472328039 remains the latest fully green hosted observation, and hosted
+verification of `7c1997a` remains open. No push was performed.
 
 ## CI Cache Policy
 

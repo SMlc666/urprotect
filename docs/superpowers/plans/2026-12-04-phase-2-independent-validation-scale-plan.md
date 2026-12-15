@@ -2921,10 +2921,11 @@ Checkpoint `7c1997a` moves the operation to a dedicated long-running worker
 while preserving the two-second bound, FIFO rejection, empty-byte, and
 redacted-diagnostic assertions.
 
-The filtered `dotnet test` command cannot run in this local image because
-`dotnet` is not installed; only `git diff --check` passed locally. Therefore
-the harness change is not claimed verified. Run #49504125985 predates
-`7c1997a`; its matrix artifact confirms the same 18 validated positives / 16
+The Release test project built, but filtered VSTest could not connect to
+testhost within 90 seconds, so no VSTest-suite pass is claimed. A temporary
+direct invoker ran the exact FIFO test method 100/100 times successfully; this
+is focused method evidence. Run #49504125985 predates `7c1997a`; its matrix
+artifact confirms the same 18 validated positives / 16
 rejections among 34 selected projects, identical positive-project set to run
 #49472328039, and no new positive. Apache2, Neovim, and Nginx remain
 candidate-stage `CandidateNeedsValidation` / `IndirectTargetUnresolved`

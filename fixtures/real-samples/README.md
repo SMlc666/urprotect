@@ -1304,7 +1304,9 @@ at its two-second bound. This is the known timing flake: the same assertion
 failed in runs #47267103195 and #48735300773, while earlier isolated runs
 passed three times and 100/100 times. The production open already uses Linux
 `O_NONBLOCK`; checkpoint `7c1997a` changes the test to a dedicated long-running
-worker so ThreadPool queue latency is outside the timed interval. The focused
-test could not run locally because `dotnet` is unavailable. Run #49472328039
-remains the latest fully green hosted observation, and `7c1997a` awaits fresh
-hosted verification.
+worker so ThreadPool queue latency is outside the timed interval. The Release
+test project built, but filtered VSTest could not connect to testhost within
+90 seconds. A temporary direct invoker ran the exact test method 100/100 times
+successfully; this is focused method evidence, not a VSTest-suite pass. Run
+#49472328039 remains the latest fully green hosted observation, and `7c1997a`
+awaits fresh hosted verification.
